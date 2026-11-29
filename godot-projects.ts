@@ -178,13 +178,18 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
 
   if (name === 'motion_godot_get_project') {
     const directory = await projectDirectory(workspace, args.id);
-    const metadata = JSON.parse(await readFile(path.join(directory, 'project.json'), 'utf8'));
+    const metadataFile = await safeTarget(directory, 'project.json');
+    const metadata = JSON.parse(await readFile(metadataFile, 'utf8'));
     return { ...metadata, relativeDirectory: path.relative(workspace, directory), files: await inventory(directory) };
   }
 
   if (name === 'motion_godot_read_file') {
     const directory = await projectDirectory(workspace, args.id);
-    const target = await safeTarget(directory, args.path);
+    const relative = cleanRelativePath(args.path);
+    if (!WRITABLE_EXTENSIONS.has(path.extname(relative).toLowerCase())) {
+      throw new Error('Unsupported UTF-8 source file extension');
+    }
+    const target = await safeTarget(directory, relative);
     const info = await lstat(target);
     if (!info.isFile() || info.size > MAX_FILE_BYTES) throw new Error('File is not a readable UTF-8 source file or exceeds 8 MiB');
     return { id: args.id, path: cleanRelativePath(args.path), content: await readFile(target, 'utf8'), size: info.size };
