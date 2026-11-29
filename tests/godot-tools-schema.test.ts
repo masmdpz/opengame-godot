@@ -25,6 +25,7 @@ test('Android extension installation requires both artifacts and a valid entry s
   assert.ok(tool);
   assert.deepEqual(tool.inputSchema.required, [
     'id', 'extensionName', 'entrySymbol', 'sourceDebugPath', 'sourceReleasePath',
+    'planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId',
   ]);
   assert.equal(tool.inputSchema.properties.sourceDebugPath.type, 'string');
   assert.equal(tool.inputSchema.properties.sourceReleasePath.type, 'string');

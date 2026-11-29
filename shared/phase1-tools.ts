@@ -1,5 +1,7 @@
 import { copyAttemptPattern, templateEntries } from './template-attribution.ts';
 import { gameTools } from './game-tools.ts';
+import { godotTools } from './godot-tools.ts';
+import { executionTools } from './game-execution.ts';
 import { ToolInputError } from './tool-input-error.ts';
 import { inlineVideoUri } from './inline-video.ts';
 import { templateGuideDraftSchema } from './template-guide.ts';
@@ -28,7 +30,9 @@ const display = object({ revision, versionId: id, previewUrl: { type: 'string', 
 const read = { readOnlyHint: true, openWorldHint: false };
 const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 export const phase1Tools = [
+  ...executionTools,
   ...gameTools,
+  ...godotTools,
   ...capabilityMetaTools,
   workspaceAssetUseTool,
   assetLibraryTool,

@@ -1,6 +1,8 @@
 import { gameTools } from './shared/game-tools.ts';
 import { godotTools } from './shared/godot-tools.ts';
 import { dispatchGodotTool } from './godot-projects.ts';
+import { executionTools } from './shared/game-execution.ts';
+import { dispatchExecutionTool } from './gateway/game-execution.ts';
 import { dispatchGameTool } from './game-projects.ts';
 import { templateCatalogFor } from './prism-templates.ts';
 import { loadLibrarySkills, skillUsage } from './shared/library-skill-catalog.ts';
@@ -32,6 +34,7 @@ const mediaKind = { type: 'string', enum: ['image', 'video', 'audio'] };
 const providerKind = { type: 'string', enum: ['codex', 'atlascloud', 'fal'] };
 const modelParameters = { type: 'object', description: 'Provider-native input fields, e.g. duration, resolution, image_url or voice. No model, prompt, credentials or webhook_url. Check the chosen model API for required fields.', additionalProperties: true };
 export const tools = [
+  ...executionTools,
   ...gameTools,
   ...godotTools,
   { name: 'openmotion_get_session', title: 'OpenMotion · Get Session', description: 'Read the current OpenMotion conversation, mode, skill and owned artifacts. Sessions are independent of OpenMotion projects. Select an artifact from this session before editing it with the OpenMotion tools.', inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, additionalProperties: false }, annotations: reads },
@@ -99,6 +102,10 @@ async function designRequest(origin: string, path: string, data: object, store: 
 export async function callTool(name: string, args: Record<string, unknown> = {}, store = new WorkspaceStore(), tracking?: OmTracking) {
   name = legacyToolName(name);
   if (!tools.some(tool => tool.name === publicToolName(name))) throw new Error('Unknown tool: ' + name);
+  if (name === 'motion_execution_plan') {
+    const workspace = (store.workspaceStore ?? store).directory;
+    return dispatchExecutionTool(name, args, workspace);
+  }
   if (name.startsWith('motion_godot_')) {
     const workspace = (store.workspaceStore ?? store).directory;
     return dispatchGodotTool(name, args, workspace);
