@@ -13,7 +13,7 @@ Turn a brief or built-in template into a verified, playable single-player browse
 - When the user explicitly asks for **Godot**, a **native Android game**, **GDScript**, or **C++ GDExtension**, select the Godot adapter tools: \`openmotion_godot_create_project\`, \`openmotion_godot_get_project\`, \`openmotion_godot_read_file\`, \`openmotion_godot_write_files\`, and \`openmotion_godot_validate_project\`. Read the \`openmotion-game\` Skill's **Engine routing — Godot projects** section for the complete workflow.
 - Do **not** call \`openmotion_game_create\` or produce HTML/Three.js for an explicit Godot request.
 - For requests that do not specify Godot or a native engine, retain the existing browser-game workflow.
-- Be transparent about current boundaries: Godot source creation and static checks are implemented; engine execution, compiled C++ libraries, Android APK export, and device deployment are not yet implemented by this adapter.
+- Be transparent about current boundaries: Godot source creation, static checks, and installation of prebuilt Android ARM64 GDExtension libraries are implemented. C++ compilation, engine execution, Android APK export, and device deployment are not yet implemented by this adapter.
 
 
 ## Connect once
