@@ -15,6 +15,8 @@ import type { Page, Browser, KeyInput } from 'puppeteer-core';
 import { assetHttp } from './gateway/asset-http.ts';
 import { buildMediaSettingsHandoff } from './gateway/media-use.ts';
 import { buildPublishBundle } from './gateway/web-publish-bundle.ts';
+import { AssetLibrary } from './gateway/asset-library.ts';
+import { GameExecutionStore } from './gateway/game-execution.ts';
 import { WorkspaceStore } from './workspace.ts';
 import { ensureRuntime, execute, pluginRoot, HYPERFRAMES_VERSION } from './hyperframes.ts';
 import { verificationBinaries } from './scripts/verify-export.ts';
@@ -985,8 +987,12 @@ export class GameProjects {
     try { return await run(); }
     catch (error) { await rm(dir, { recursive: true, force: true }).catch(() => undefined); throw error; }
   }
-  async create(raw: GameBrief): Promise<GameCreated> { return this.mutate(async () => {
-    const brief = briefInput(raw), id = randomUUID(), dir = path.join(this.root, id), now = new Date().toISOString();
+  async create(raw: GameBrief, forcedId?: string): Promise<GameCreated> { return this.mutate(async () => {
+    const brief = briefInput(raw), id = forcedId ? idPart(forcedId) : randomUUID(), dir = path.join(this.root, id), now = new Date().toISOString();
+    if (forcedId) {
+      const existing = await lstat(dir).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (existing) throw new GameError('Game already exists: ' + id, 409);
+    }
     // Append canonical portrait-layout and playable-ad paragraphs; the card keeps orientation/playableAd metadata for stage & tags.
     const rawPrompt = formatGameBriefPrompt(brief.prompt, brief);
     const game: StoredGame = { rawPrompt, orientation: brief.orientation, ...(brief.playableAd ? { playableAd: true } : {}), id, title: brief.prompt.slice(0,80), description: brief.prompt, genre: brief.genre ?? 'casual', style: brief.style, setting: brief.setting, multiplayer: brief.multiplayer, maxPlayers: brief.multiplayer ? 4 : 1, status: 'draft', cover: null, playUrl: `/api/games/${id}/play/index.html`, plays: 0, likes: 0, dislikes: 0, reaction: 0, favorite: false, source: 'mine', remixOf: null, controls: '', createdAt: now, updatedAt: now };
@@ -1091,7 +1097,17 @@ export class GameProjects {
     const { dir } = await this.locate(id, true); await rm(dir, { recursive: true });
     const state = await jsonFile<Record<string, Viewer>>(path.join(this.root, '.state.json'), {}); delete state[id]; await saveJson(path.join(this.root, '.state.json'), state); return { deleted: true, id };
   }); }
-  async detail(id: string) { const game = await this.get(id); return { ...game, files: await inventory((await this.locate(id)).dir) }; }
+  async revision(id: string): Promise<string> {
+    const { dir } = await this.locate(id);
+    const files = [];
+    for (const file of await inventory(dir)) {
+      if (isPublishRecord(file.path) || file.path.startsWith('assets/playtests/') || file.path === 'assets/cover.png') continue;
+      const data = await readFile(await safeFile(dir, file.path));
+      files.push({ path: file.path, bytes: file.bytes, hash: createHash('sha256').update(data).digest('hex') });
+    }
+    return createHash('sha256').update(JSON.stringify(files)).digest('hex');
+  }
+  async detail(id: string) { const game = await this.get(id); return { ...game, revision: await this.revision(id), files: await inventory((await this.locate(id)).dir) }; }
   async exportZip(id: string): Promise<{ filename: string; data: Buffer }> {
     const offlineServeScript = `import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -1229,7 +1245,7 @@ server.listen(port, '127.0.0.1', () => {
       syncLocalizedTitles(stored);
     }
     let bytes = 0;
-    const targets: { file: string; content: string; previous: boolean }[] = [];
+    const targets: { file: string; content: string; previous: boolean; beforeHash: string | null; afterHash: string }[] = [];
     const names = files.map(file => cleanGamePath(file?.path).toLowerCase());
     for (let i = 0; i < names.length; i++) for (let j = 0; j < i; j++) {
       if (names[i] === names[j] || names[i].startsWith(names[j] + '/') || names[j].startsWith(names[i] + '/')) throw new GameError('Conflicting or duplicate source paths');
@@ -1245,13 +1261,16 @@ server.listen(port, '127.0.0.1', () => {
       const target = await safeFile(dir, file.path, true);
       const info = await lstat(target).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
       if (info && !info.isFile()) throw new GameError('Source path conflicts with an existing directory');
-      targets.push({ file: target, content, previous: !!info });
+      targets.push({ file: target, content, previous: !!info, beforeHash: info ? createHash('sha256').update(await readFile(target)).digest('hex') : null, afterHash: createHash('sha256').update(content).digest('hex') });
     }
     stored.updatedAt = new Date().toISOString();
     if (title === undefined) {
       delete stored.pristineTemplateCopy;
       if (stored.status === 'published' || stored.status === 'ready') stored.status = 'building';
     }
+    const metadataBeforeHash = createHash('sha256').update(await readFile(path.join(dir, 'game.json'))).digest('hex');
+    const { reaction: _metadataReaction, favorite: _metadataFavorite, trailer: _metadataTrailer, ...metadataStored } = stored;
+    const metadataAfterHash = createHash('sha256').update(JSON.stringify({ ...metadataStored, id }, null, 2)).digest('hex');
     const staging = await mkdtemp(path.join(dir, '.write-')), committed: number[] = [], directories: string[] = [];
     let keepRecovery = false, metadataAttempted = false;
     try {
@@ -1269,18 +1288,30 @@ server.listen(port, '127.0.0.1', () => {
           missing.push(parent);
         }
         for (const parent of missing.reverse()) { await mkdir(parent); directories.push(parent); }
+        const currentHash = await readFile(target.file).then(data => createHash('sha256').update(data).digest('hex')).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+        if (currentHash !== target.beforeHash) throw new GameError('PROJECT_REVISION_CONFLICT: source changed during write', 409);
         await rename(path.join(staging, 'new-' + i), target.file); committed.push(i);
       }
       // Metadata is the final commit step; a failure restores the entire source batch.
       metadataAttempted = true;
+      const metadataCurrentHash = createHash('sha256').update(await readFile(path.join(dir, 'game.json'))).digest('hex');
+      if (metadataCurrentHash !== metadataBeforeHash) throw new GameError('PROJECT_REVISION_CONFLICT: metadata changed during write', 409);
       await this.save(id, stored);
       return await this.detail(id);
     } catch (error) {
       const failures: unknown[] = [];
-      if (metadataAttempted) try { await rename(path.join(staging, 'metadata'), path.join(dir, 'game.json')); } catch (failure) { failures.push(failure); }
+      if (metadataAttempted) try {
+        const metadataCurrentHash = await readFile(path.join(dir, 'game.json')).then(data => createHash('sha256').update(data).digest('hex')).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+        if (metadataCurrentHash !== metadataBeforeHash && metadataCurrentHash !== metadataAfterHash) throw new GameError('RECOVERY_CONFLICT: metadata changed during rollback', 409);
+        if (metadataCurrentHash === metadataAfterHash) await rename(path.join(staging, 'metadata'), path.join(dir, 'game.json'));
+      } catch (failure) { failures.push(failure); }
       for (const i of committed.reverse()) try {
-        if (targets[i].previous) await rename(path.join(staging, 'old-' + i), targets[i].file);
-        else await rm(targets[i].file, { force: true });
+        const currentHash = await readFile(targets[i].file).then(data => createHash('sha256').update(data).digest('hex')).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+        if (currentHash !== targets[i].beforeHash && currentHash !== targets[i].afterHash) throw new GameError('RECOVERY_CONFLICT: source changed during rollback', 409);
+        if (currentHash === targets[i].afterHash) {
+          if (targets[i].previous) await rename(path.join(staging, 'old-' + i), targets[i].file);
+          else await rm(targets[i].file, { force: true });
+        }
       } catch (failure) { failures.push(failure); }
       for (const parent of directories.reverse()) try { await rmdir(parent); } catch (failure) { failures.push(failure); }
       if (failures.length) { keepRecovery = true; throw new AggregateError([error, ...failures], 'Source rollback failed; recovery backups retained in ' + staging); }
@@ -1395,6 +1426,26 @@ server.listen(port, '127.0.0.1', () => {
       const hasFixedLogicTick = (logic !== null && !isUnusedStarterLogic)
         || [...moduleGraph.moduleSources.values()].some(src => /\btickRate\b|1\s*\/\s*(?:20|30)\b/.test(src));
       warnings.push(...inspect3dKinematicsWarnings(moduleGraph.moduleSources, { hasFixedLogicTick }));
+    }
+    const assetRefs = new Map<string, { assetId: string; versionId: string; path: string }>();
+    for (const file of await inventory(dir)) {
+      if (!textExtensions.test(file.path) || file.bytes > LIMIT) continue;
+      const text = await readFile(await safeFile(dir, file.path), 'utf8').catch(() => '');
+      for (const match of text.matchAll(/(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)?\/(?:motion-api|api)\/assets\/([A-Za-z0-9_-]+)\/versions\/([A-Za-z0-9_-]+)\/(?:file|media)/g)) {
+        assetRefs.set(`${match[1]}/${match[2]}`, { assetId: match[1], versionId: match[2], path: file.path });
+      }
+    }
+    if (assetRefs.size) {
+      const library = new AssetLibrary(new WorkspaceStore(path.dirname(this.root)));
+      for (const ref of assetRefs.values()) {
+        try {
+          const resolved = await library.resolve({ assetId: ref.assetId, versionId: ref.versionId });
+          const hash = createHash('sha256').update(await readFile(resolved.filename)).digest('hex');
+          if (hash !== resolved.version.sha256) diagnostics.push({ path: ref.path, message: `Pinned asset ${ref.assetId}/${ref.versionId} hash mismatch` });
+        } catch (error) {
+          diagnostics.push({ path: ref.path, message: `Pinned asset ${ref.assetId}/${ref.versionId} is unavailable: ${(error as Error).message}` });
+        }
+      }
     }
     return { id, passed: diagnostics.length === 0, diagnostics, warnings };
   }
@@ -1916,27 +1967,111 @@ export function gameProjectsFor(workspace: string, runtimeRoot?: string) {
 /** publish/ holds this computer's publish records (WeChat AppID, preview code): never served, exported or remixed. */
 function isPublishRecord(relative: string) { return /^publish(?:\/|$)/i.test(path.posix.normalize(relative.replace(/\\/g, '/')).replace(/^(?:\.\/|\/)+/, '')); }
 
+function webGate(args: any, projectId: string) {
+  const gate = {
+    planId: args?.planId,
+    taskId: args?.taskId,
+    planRevision: args?.planRevision,
+    expectedRevision: args?.expectedRevision,
+    requestId: args?.requestId,
+    projectId,
+    engine: 'web' as const,
+  };
+  if (typeof gate.planId !== 'string' || typeof gate.taskId !== 'string' || !Number.isInteger(gate.planRevision) || typeof gate.requestId !== 'string') {
+    throw new GameError('EXECUTION_GATE_REQUIRED: planId, taskId, planRevision, expectedRevision, and requestId are required', 409);
+  }
+  return gate;
+}
+
+function stripWebGate(args: any) {
+  const { planId: _planId, taskId: _taskId, planRevision: _planRevision, expectedRevision: _expectedRevision, requestId: _requestId, ...rest } = args ?? {};
+  return rest;
+}
+
 export async function dispatchGameTool(name: string, args: any, workspace: string, runtimeRoot?: string) {
   const service = gameProjectsFor(workspace, runtimeRoot);
-  switch (name.replace(/^(?:openmotion|motion)_game_/,'')) {
-    case 'create': return createSinglePlayerGame(service, args?.brief ?? args);
+  const store = new GameExecutionStore(workspace);
+  const operation = name.replace(/^(?:openmotion|motion)_game_/,'');
+  const run = async (op: string, projectId: string, task: () => Promise<any>, options: { completeTask?: boolean; evidence?: (result: any, revision: string) => { kind: 'validation' | 'simulation' | 'playtest'; passed: boolean; diagnostics?: unknown[]; warnings?: string[]; details?: unknown } } = {}) => {
+    const gate = webGate(args, projectId);
+    const input = { operation: op, args: stripWebGate(args) };
+    const { result, replayed } = await store.runMutation({
+      scope: `web:${projectId}:${op}`,
+      gate,
+      input,
+      currentRevision: () => service.revision(projectId),
+      completeTask: options.completeTask,
+      operation: async () => {
+        const value = await task();
+        const projectRevision = await service.revision(projectId);
+        return value && typeof value === 'object' ? { ...value, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision } } : value;
+      },
+    });
+    if (!replayed && options.evidence) {
+      const revision = await service.revision(projectId);
+      const evidence = options.evidence(result, revision);
+      await store.recordEvidenceAndComplete({ gate, projectRevision: revision, ...evidence });
+    }
+    return replayed && result && typeof result === 'object' ? { ...result, replayed: true } : result;
+  };
+  switch (operation) {
+    case 'create': {
+      const source = args?.brief ?? args;
+      assertSinglePlayerAuthoring(source?.multiplayer !== undefined && source.multiplayer !== false);
+      const planId = source?.planId;
+      if (typeof planId !== 'string') throw new GameError('EXECUTION_GATE_REQUIRED: planId, taskId, planRevision, and requestId are required', 409);
+      const plan = await store.getPlan(planId);
+      const gate = { ...webGate(source, plan.projectId), expectedRevision: '0'.repeat(64) };
+      const { result, replayed } = await store.runMutation({
+        scope: `web:${plan.projectId}:create`,
+        gate,
+        input: { operation: 'create', args: stripWebGate(source) },
+        currentRevision: async () => '0'.repeat(64),
+        completeTask: true,
+        operation: async () => {
+          const created = await service.create({ ...stripWebGate(source), multiplayer: false }, plan.projectId);
+          return { ...created, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: await service.revision(plan.projectId) } };
+        },
+      });
+      return replayed ? { ...result, replayed: true } : result;
+    }
     case 'get': return service.detail(args.id);
     case 'read_file': return service.read(args.id,args.path);
     case 'write_files':
       assertSinglePlayerAuthoring((await service.get(args.id)).multiplayer);
-      return service.write(args.id,args.files);
-    case 'capture_cover': return service.captureCover(args.id,args);
-    case 'trailer': if(args.action==='start')return service.startTrailer(args.id);if(args.action==='status')return service.trailer(args.id);throw new GameError('Trailer action must be start or status');
-    case 'simulate': return service.simulate(args.id,args);
-    case 'playtest': return service.playtest(args.id,args);
-    case 'update_meta': { const { id, ...patch } = args; return service.updateMeta(id,patch); }
-    case 'validate': return service.validate(args.id);
-    case 'set_status':
+      return run('write_files', args.id, () => service.write(args.id,args.files));
+    case 'capture_cover': return run('capture_cover', args.id, () => service.captureCover(args.id,stripWebGate(args)));
+    case 'trailer':
+      if (args.action === 'start') return run('trailer_start', args.id, () => service.startTrailer(args.id));
+      if (args.action === 'status') return service.trailer(args.id);
+      throw new GameError('Trailer action must be start or status');
+    case 'simulate': return run('simulate', args.id, () => service.simulate(args.id,stripWebGate(args)), {
+      evidence: result => ({ kind: 'simulation', passed: args.scripts === 'idle' ? !result.result.over : Boolean(result.result.over), details: { players: result.players, maxTicks: result.maxTicks, result: result.result } }),
+    });
+    case 'playtest': return run('playtest', args.id, () => service.playtest(args.id,stripWebGate(args)), {
+      evidence: result => {
+        const assertions = (result.clients ?? []).flatMap((client: any) => client.assertions ?? []);
+        const passed = assertions.length > 0 && assertions.every((assertion: any) => assertion.passed || assertion.skipped);
+        return { kind: 'playtest', passed, diagnostics: assertions.filter((assertion: any) => !assertion.passed && !assertion.skipped), details: { clients: result.clients?.length ?? 0, durationMs: result.durationMs } };
+      },
+    });
+    case 'update_meta': { const { id, ...patch } = stripWebGate(args); return run('update_meta', id, () => service.updateMeta(id,patch)); }
+    case 'validate': return run('validate', args.id, () => service.validate(args.id), {
+      evidence: result => ({ kind: 'validation', passed: Boolean(result.passed), diagnostics: result.diagnostics ?? [], warnings: result.warnings ?? [], details: { diagnostics: result.diagnostics?.length ?? 0, warnings: result.warnings?.length ?? 0 } }),
+    });
+    case 'set_status': {
       if (args.status === 'building') assertSinglePlayerAuthoring((await service.get(args.id)).multiplayer);
-      return service.status(args.id,args.status);
+      if (args.status === 'ready') {
+        const gate = webGate(args, args.id);
+        await store.requireEvidence({ gate, projectRevision: await service.revision(args.id), kinds: ['validation'], anyOf: ['simulation', 'playtest'] });
+      }
+      return run('set_status', args.id, () => service.status(args.id,args.status), { completeTask: args.status === 'ready' });
+    }
     case 'publish': {
+      const gate = webGate(args, args.id);
+      await store.requireEvidence({ gate, projectRevision: await service.revision(args.id), kinds: ['validation'], anyOf: ['simulation', 'playtest'] });
       try {
-        return await service.publish(args.id);
+        return await run('publish', args.id, () => service.publish(args.id), { completeTask: true });
       } catch (error) {
         const raw = error instanceof Error ? error.message : String(error);
         if (raw.startsWith('OPENDESIGN_SIGN_IN_REQUIRED') || (error as { code?: unknown })?.code === 'OPENDESIGN_SIGN_IN_REQUIRED') {
@@ -1949,7 +2084,11 @@ export async function dispatchGameTool(name: string, args: any, workspace: strin
         throw error;
       }
     }
-    case 'wechat': return (await import('./gateway/wechat-minigame.ts')).wechatMinigameFor(workspace).action(args);
+    case 'wechat': {
+      const wechat = (await import('./gateway/wechat-minigame.ts')).wechatMinigameFor(workspace);
+      if (args.action === 'status') return wechat.action(args);
+      return run('wechat', args.id, () => wechat.action(stripWebGate(args)));
+    }
     default: throw new GameError('Unknown game tool');
   }
 }

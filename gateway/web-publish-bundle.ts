@@ -302,11 +302,15 @@ export async function buildPublishBundle(input: {
     let resolved;
     try {
       resolved = await getAssetLibrary().resolve({ assetId, versionId });
-    } catch {
+    } catch (error) {
+      if (input.kind === 'game') throw new Error(`ASSET_NOT_FOUND: pinned asset ${assetId}/${versionId} is unavailable: ${(error as Error).message}`);
       return null;
     }
     const rawBytes = await readFile(resolved.filename).catch(() => null);
-    if (!rawBytes) return null;
+    if (!rawBytes) {
+      if (input.kind === 'game') throw new Error(`ASSET_NOT_FOUND: pinned asset ${assetId}/${versionId} bytes are unavailable`);
+      return null;
+    }
     originalBytes += rawBytes.length;
 
     const rawExt = path.extname(resolved.version.filename || '') || MIME_EXTENSIONS[resolved.version.mimeType || ''] || '';

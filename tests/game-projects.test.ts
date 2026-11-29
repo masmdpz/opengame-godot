@@ -1,4 +1,5 @@
 import { AssetLibrary } from '../gateway/asset-library.ts';
+import { GameExecutionStore } from '../gateway/game-execution.ts';
 import { mcpRegistry } from '../mcp.ts';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,6 +33,37 @@ async function fixture(run: (service: GameProjects, workspace: string) => Promis
     await run(service,dir);
   }
   finally { await rm(dir,{recursive:true,force:true}); }
+}
+
+let executionRequest = 0;
+async function webExecution(service: GameProjects, workspace: string, projectId?: string, completeCreate = false) {
+  const store = new GameExecutionStore(workspace);
+  const plan = await store.createPlan({
+    engine: 'web', projectId, title: 'Test execution plan', requestId: `plan-${++executionRequest}`,
+    tasks: [
+      { id: 'create', title: 'Create', dependsOn: [] },
+      { id: 'build', title: 'Build', dependsOn: ['create'] },
+      { id: 'verify', title: 'Verify', dependsOn: ['create'] },
+      { id: 'simulate', title: 'Simulate', dependsOn: ['create'] },
+      { id: 'playtest', title: 'Playtest', dependsOn: ['create'] },
+      { id: 'meta', title: 'Metadata', dependsOn: ['create'] },
+      { id: 'cover', title: 'Cover', dependsOn: ['create'] },
+      { id: 'ready', title: 'Ready', dependsOn: ['verify'] },
+      { id: 'publish', title: 'Publish', dependsOn: ['ready'] },
+      { id: 'trailer', title: 'Trailer', dependsOn: ['create'] },
+    ],
+  });
+  for (const task of plan.tasks) {
+    await store.approveTask({ planId: plan.id, taskId: task.id, planRevision: plan.revision, projectId: plan.projectId, engine: 'web', requestId: `approve-${task.id}-${++executionRequest}` });
+  }
+  if (completeCreate) {
+    await store.completeTask({ planId: plan.id, taskId: 'create', planRevision: plan.revision, projectId: plan.projectId, engine: 'web', requestId: `complete-create-${++executionRequest}` });
+  }
+  return {
+    plan,
+    createGate: { planId: plan.id, taskId: 'create', planRevision: plan.revision, requestId: `create-${++executionRequest}` },
+    gate: async (taskId: string) => ({ planId: plan.id, taskId, planRevision: plan.revision, expectedRevision: await service.revision(plan.projectId), requestId: `${taskId}-${++executionRequest}` }),
+  };
 }
 
 test('renaming a game updates the entry title and preserves it across Agent edits', () => fixture(async service => {
@@ -162,11 +194,12 @@ test('multiplayer validation, determinism, contract errors, CDN rules and public
 test('MCP game tools author single-player games and preserve access to existing multiplayer games',()=>fixture(async(service,workspace)=>{
   assert.equal(gameTools.length,13);
   for(const tool of gameTools) assert.match(tool.title,/^OpenMotion · /);
-  validateInput(gameTools[0].inputSchema,brief);
-  validateInput(gameTools[0].inputSchema,{prompt:brief.prompt});
-  validateInput(gameTools[0].inputSchema,normalizeToolInput(gameTools[0].inputSchema,{prompt:brief.prompt,genre:null,style:null,setting:null}));
-  assert.throws(()=>validateInput(gameTools[0].inputSchema,{...brief,genre:'invalid'}));
-  assert.throws(()=>validateInput(gameTools[0].inputSchema,{...brief,multiplayer:'yes'}));
+  const schemaGate={planId:'plan-1',taskId:'create',planRevision:1,requestId:'create-1'};
+  validateInput(gameTools[0].inputSchema,{...brief,...schemaGate});
+  validateInput(gameTools[0].inputSchema,{prompt:brief.prompt,...schemaGate});
+  validateInput(gameTools[0].inputSchema,normalizeToolInput(gameTools[0].inputSchema,{prompt:brief.prompt,genre:null,style:null,setting:null,...schemaGate}));
+  assert.throws(()=>validateInput(gameTools[0].inputSchema,{...brief,...schemaGate,genre:'invalid'}));
+  assert.throws(()=>validateInput(gameTools[0].inputSchema,{...brief,...schemaGate,multiplayer:'yes'}));
   // Gemini function declarations reject non-string or empty enum values (e.g. null, false).
   const checkEnums = (node: unknown, path: string) => {
     if (!node || typeof node !== 'object') return;
@@ -187,7 +220,8 @@ test('MCP game tools author single-player games and preserve access to existing 
   ] as const) {
     await assert.rejects(dispatchGameTool(name,args,workspace),/single-player games only/);
   }
-  const solo=await dispatchGameTool('openmotion_game_create',{prompt:brief.prompt},workspace);
+  const soloPlan=await webExecution(service,workspace);
+  const solo=await dispatchGameTool('openmotion_game_create',{prompt:brief.prompt,...soloPlan.createGate},workspace);
   assert.equal(solo.game.multiplayer,false);
   const existing=(await service.create({...brief,multiplayer:true})).game;
   await assert.rejects(dispatchGameTool('openmotion_game_write_files',{id:existing.id,files:[{path:'index.html',content:'unwritten'}]},workspace),/single-player games only/);
@@ -195,12 +229,15 @@ test('MCP game tools author single-player games and preserve access to existing 
   const existingCard=await dispatchGameTool('openmotion_game_get',{id:existing.id},workspace);
   assert.equal(existingCard.multiplayer,true);
   assert.equal(existingCard.status,'draft');
-  const created:any=await dispatchGameTool('motion_game_create',brief,workspace);
+  const createdPlan=await webExecution(service,workspace);
+  const created:any=await dispatchGameTool('motion_game_create',{...brief,...createdPlan.createGate},workspace);
   const detail:any=await dispatchGameTool('openmotion_game_get',{id:created.game.id},workspace);
   assert.equal(detail.id,created.game.id); assert.equal(detail.files[0].path,'index.html');
-  assert.equal((await dispatchGameTool('motion_game_validate',{id:detail.id},workspace) as any).passed,true);
-  await dispatchGameTool('motion_game_set_status',{id:detail.id,status:'ready'},workspace);
-  assert.equal((await dispatchGameTool('motion_game_publish',{id:detail.id},workspace) as any).game.status,'published');
+  await dispatchGameTool('motion_game_write_files',{id:detail.id,files:[{path:'logic.js',content:starterLogic}],...await createdPlan.gate('build')},workspace);
+  assert.equal((await dispatchGameTool('motion_game_validate',{id:detail.id,...await createdPlan.gate('verify')},workspace) as any).passed,true);
+  await dispatchGameTool('motion_game_simulate',{id:detail.id,players:1,scripts:'idle',maxTicks:10,...await createdPlan.gate('simulate')},workspace);
+  await dispatchGameTool('motion_game_set_status',{id:detail.id,status:'ready',...await createdPlan.gate('ready')},workspace);
+  assert.equal((await dispatchGameTool('motion_game_publish',{id:detail.id,...await createdPlan.gate('publish')},workspace) as any).game.status,'published');
 }));
 
 async function listen(t: any, server: ReturnType<typeof createServer>) {
@@ -689,17 +726,18 @@ test('metadata tool persists safe owned fields and locale merges, preserves coun
   const initial=await service.publish(game.id);assert.equal(initial.game.status,'published');assert.equal(initial.warnings.length,2);
   await service.interact(game.id,'play');
   await service.write(game.id,[{path:'assets/cover.svg',content:'<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"/>'}]);
-  const patch={id:game.id,title:'Orbit Guard',description:'Defend the orbital gate.',controls:'WASD or touch joystick',cover:'assets/cover.svg',i18n:{'zh-CN':{title:'轨道守卫',description:'守住轨道大门。',controls:'键盘或触控摇杆'}}};
+  const metaPlan=await webExecution(service,workspace,game.id,true);
+  const patch={id:game.id,...await metaPlan.gate('meta'),title:'Orbit Guard',description:'Defend the orbital gate.',controls:'WASD or touch joystick',cover:'assets/cover.svg',i18n:{'zh-CN':{title:'轨道守卫',description:'守住轨道大门。',controls:'键盘或触控摇杆'}}};
   const tool=gameTools.find(t=>t.name==='openmotion_game_update_meta')!;validateInput(tool.inputSchema,patch);
   assert.throws(()=>validateInput(tool.inputSchema,{...patch,i18n:{'zh-CN':{unknown:'bad'}}}));
   const updated:any=await dispatchGameTool(tool.name,patch,workspace);assert.equal(updated.title,patch.title);assert.equal(updated.plays,1);
   assert.equal(updated.cover,`/api/games/${game.id}/play/assets/cover.svg`);assert.deepEqual(updated.i18n,patch.i18n);assert.equal(updated.rawPrompt,undefined);
   const stored=JSON.parse(await readFile(path.join(service.root,game.id,'game.json'),'utf8'));assert.equal(stored.cover,'assets/cover.svg');assert.equal(stored.rawPrompt,brief.prompt);
   await service.publish(game.id);
-  const translated=await dispatchGameTool('motion_game_update_meta',{id:game.id,i18n:{'zh-CN':{controls:'触控移动'},en:{title:'Orbit Guard'}}},workspace) as any;
+  const translated=await dispatchGameTool('motion_game_update_meta',{id:game.id,...await metaPlan.gate('meta'),i18n:{'zh-CN':{controls:'触控移动'},en:{title:'Orbit Guard'}}},workspace) as any;
   assert.equal(translated.i18n['zh-CN'].title,'轨道守卫');assert.equal(translated.i18n['zh-CN'].controls,'触控移动');assert.equal(translated.status,'published');
   assert.deepEqual((await service.publish(game.id)).warnings,[]);
-  await dispatchGameTool(tool.name,{id:game.id,title:brief.prompt},workspace);
+  await dispatchGameTool(tool.name,{id:game.id,...await metaPlan.gate('meta'),title:brief.prompt},workspace);
   assert.equal((await service.publish(game.id)).warnings.length,1); // description edits must not hide raw-prompt titles
   const before=await readFile(path.join(service.root,game.id,'game.json'),'utf8');
   for(const bad of [{title:''},{title:'x'.repeat(201)},{description:42},{controls:null},{status:'published'},{cover:'../secret.png'},{cover:'/cover.png'},{cover:'https://foreign.example/a.png'},{cover:'client.js'},{cover:'assets/missing.png'},{cover:'assets/cover.svg?bad'}, {i18n:[]},{i18n:{'zh-CN':{title:7}}},{i18n:{'../bad':{title:'bad'}}}]) {
@@ -822,6 +860,25 @@ test('metadata rejects small and browser-window-shaped covers without changing s
   assert.equal((await service.get(game.id)).cover,null);
 }));
 
+
+test('execution gate rejects unapproved and stale Web mutations and requires revision-bound evidence for ready',()=>fixture(async(service,workspace)=>{
+  const store=new GameExecutionStore(workspace);
+  const plan=await store.createPlan({engine:'web',title:'Gate test',requestId:'gate-plan',tasks:[{id:'create',title:'Create',dependsOn:[]},{id:'build',title:'Build',dependsOn:['create']},{id:'verify',title:'Verify',dependsOn:['create']},{id:'simulate',title:'Simulate',dependsOn:['create']},{id:'ready',title:'Ready',dependsOn:['verify']}]});
+  await store.approveTask({planId:plan.id,taskId:'create',planRevision:plan.revision,projectId:plan.projectId,engine:'web',requestId:'gate-approve-create'});
+  const created:any=await dispatchGameTool('openmotion_game_create',{prompt:brief.prompt,planId:plan.id,taskId:'create',planRevision:plan.revision,requestId:'gate-create'},workspace);
+  const revision=await service.revision(created.game.id);
+  await assert.rejects(dispatchGameTool('openmotion_game_write_files',{id:created.game.id,planId:plan.id,taskId:'build',planRevision:plan.revision,expectedRevision:revision,requestId:'gate-write-unapproved',files:[{path:'notes.txt',content:'blocked'}]},workspace),/TASK_NOT_APPROVED/);
+  await store.approveTask({planId:plan.id,taskId:'build',planRevision:plan.revision,projectId:plan.projectId,engine:'web',requestId:'gate-approve-build'});
+  await assert.rejects(dispatchGameTool('openmotion_game_write_files',{id:created.game.id,planId:plan.id,taskId:'build',planRevision:plan.revision,expectedRevision:'0'.repeat(64),requestId:'gate-write-stale',files:[{path:'notes.txt',content:'blocked'}]},workspace),/PROJECT_REVISION_CONFLICT/);
+  await dispatchGameTool('openmotion_game_write_files',{id:created.game.id,planId:plan.id,taskId:'build',planRevision:plan.revision,expectedRevision:revision,requestId:'gate-write',files:[{path:'client.js',content:'const sprite = "/motion-api/assets/missing-asset/versions/missing-version/media";'}]},workspace);
+  const nextRevision=await service.revision(created.game.id);
+  for (const taskId of ['verify','simulate','ready']) await store.approveTask({planId:plan.id,taskId,planRevision:plan.revision,projectId:plan.projectId,engine:'web',requestId:`gate-approve-${taskId}`});
+  await assert.rejects(dispatchGameTool('openmotion_game_set_status',{id:created.game.id,status:'ready',planId:plan.id,taskId:'ready',planRevision:plan.revision,expectedRevision:nextRevision,requestId:'gate-ready-early'},workspace),/EVIDENCE_REQUIRED/);
+  const validation:any=await dispatchGameTool('openmotion_game_validate',{id:created.game.id,planId:plan.id,taskId:'verify',planRevision:plan.revision,expectedRevision:nextRevision,requestId:'gate-validate'},workspace);
+  assert.equal(validation.passed,false);
+  assert.ok(validation.diagnostics.some((item:any)=>/Pinned asset missing-asset/.test(item.message)));
+}));
+
 test('headless scripts are bounded key/mouse/wait actions rather than JavaScript or desktop commands',()=>{
   const script=[{type:'key',key:'w',event:'down'},{type:'wait',ms:200},{type:'key',key:'w',event:'up'},{type:'mouse',event:'click',selector:'#nova'},{type:'mouse',event:'move',x:10,y:20}];
   assert.deepEqual(validateGameScript(script),script);
@@ -831,11 +888,12 @@ test('headless scripts are bounded key/mouse/wait actions rather than JavaScript
 test('new server headless tools expose schema/dispatch validation without starting a browser',()=>fixture(async(service,workspace)=>{
   const {game}=await service.create({...brief,genre:'shooter',multiplayer:true});
   const capture=gameTools.find(t=>t.name==='openmotion_game_capture_cover')!,play=gameTools.find(t=>t.name==='openmotion_game_playtest')!;
-  validateInput(capture.inputSchema,{id:game.id,delayMs:0,actions:[{type:'mouse',event:'click',selector:'#nova'}]});
-  validateInput(play.inputSchema,{id:game.id,clients:2,durationMs:1000,scripts:[[{type:'key',key:'w'}],[]]});
-  assert.throws(()=>validateInput(play.inputSchema,{id:game.id,clients:5,durationMs:1}));
-  await assert.rejects(dispatchGameTool(play.name,{id:game.id,clients:5,durationMs:0},workspace),/clients/);
-  await assert.rejects(dispatchGameTool(capture.name,{id:game.id,delayMs:-1},workspace),/delayMs/);
+  const headlessPlan=await webExecution(service,workspace,game.id,true);
+  validateInput(capture.inputSchema,{id:game.id,...await headlessPlan.gate('cover'),delayMs:0,actions:[{type:'mouse',event:'click',selector:'#nova'}]});
+  validateInput(play.inputSchema,{id:game.id,...await headlessPlan.gate('playtest'),clients:2,durationMs:1000,scripts:[[{type:'key',key:'w'}],[]]});
+  const badPlayGate=await headlessPlan.gate('playtest');assert.throws(()=>validateInput(play.inputSchema,{id:game.id,...badPlayGate,clients:5,durationMs:1}));
+  await assert.rejects(dispatchGameTool(play.name,{id:game.id,...await headlessPlan.gate('playtest'),clients:5,durationMs:0},workspace),/clients/);
+  await assert.rejects(dispatchGameTool(capture.name,{id:game.id,...await headlessPlan.gate('cover'),delayMs:-1},workspace),/delayMs/);
   await assert.rejects(service.playtest(game.id,{clients:2,scripts:[[],[],[]]}),/one script/);
   await assert.rejects(service.captureCover(game.id,{actions:[{type:'eval'} as any]}),/Only key/);
 }));
@@ -942,7 +1000,7 @@ test('simulation is deterministic and the shipped reference wins while idle lose
     assert.equal(idle.timeline.at(-1)?.state.objective,0);assert(idle.result.tick<=2000);
     assert(reference.timeline.length<=100);assert.equal(reference.timeline[0].tick,0);assert.equal(reference.timeline.at(-1)?.tick,reference.result.tick);
     for(let i=1;i<reference.timeline.length;i++)assert(reference.timeline[i].tick>reference.timeline[i-1].tick);
-    if(players===2)assert.deepEqual(reference,await dispatchGameTool('openmotion_game_simulate',{id:game.id,players,scripts:'reference',maxTicks:2500},workspace));
+    if(players===2){const simPlan=await webExecution(service,workspace,game.id,true);const dispatched:any=await dispatchGameTool('openmotion_game_simulate',{id:game.id,players,scripts:'reference',maxTicks:2500,...await simPlan.gate('simulate')},workspace);assert.deepEqual(dispatched.result,reference.result);assert.equal(dispatched.execution.projectRevision,await service.revision(game.id));}
   }
 }));
 
@@ -1124,7 +1182,8 @@ test('trailer composition uses the actual MCP native-project creation path and c
 test('trailer HTTP and MCP status/start adapters use the shared domain service',()=>fixture(async(_,workspace)=>{
   const service=gameProjectsFor(workspace),{game}=await service.create(brief),tool=gameTools.find(t=>t.name==='openmotion_game_trailer')!;
   validateInput(tool.inputSchema,{id:game.id,action:'start'});assert.throws(()=>validateInput(tool.inputSchema,{id:game.id,action:'merge'}));
-  await assert.rejects(dispatchGameTool(tool.name,{id:game.id,action:'start'},workspace),/ready or published/);
+  const trailerPlan=await webExecution(service,workspace,game.id,true);
+  await assert.rejects(dispatchGameTool(tool.name,{id:game.id,action:'start',...await trailerPlan.gate('trailer')},workspace),/ready or published/);
   async function call(method:string,url:string){const req=Readable.from([]) as any;req.method=method;let status=0,body='';const res={writeHead(code:number){status=code;},end(value:any){body=String(value??'');}} as any;await gameHttp(req,res,new URL(url,'http://localhost'),workspace,async()=>({}));return {status,body};}
   assert.equal((await call('POST',`/api/games/${game.id}/trailer`)).status,409);assert.equal((await call('GET',`/motion-api/games/${game.id}/trailer`)).status,404);
   await mkdir(path.join(service.root,game.id,'trailer'),{recursive:true});await writeFile(path.join(service.root,game.id,'trailer/job.json'),JSON.stringify({runId:'fixture',status:'failed',error:'Fixture',updatedAt:new Date().toISOString()}));
@@ -1337,12 +1396,13 @@ test('single-player workspace drafts return a complete Agent handoff; templates 
 
 test('game tools use the runtime root that the host passes, so packaged builds find puppeteer-core and hyperframes',()=>fixture(async(_,workspace)=>{
   const runtime=path.join(workspace,'installed-runtime');
-  const created=await dispatchGameTool('openmotion_game_create',{...brief},workspace,runtime);
+  const runtimeService=gameProjectsFor(workspace,runtime);const runtimePlan=await webExecution(runtimeService,workspace);
+  const created=await dispatchGameTool('openmotion_game_create',{...brief,...runtimePlan.createGate},workspace,runtime);
   assert.equal(gameProjectsFor(workspace).runtimeRoot,runtime);
   // Without a runtime root the existing service keeps the last one; a fresh workspace falls back to the plugin root.
   assert.notEqual(gameProjectsFor(path.join(workspace,'other')).runtimeRoot,runtime);
   // Playtest resolves puppeteer-core from the runtime root: an empty runtime fails there, not in the plugin checkout.
-  await assert.rejects(dispatchGameTool('openmotion_game_playtest',{id:created.game.id,clients:1,durationMs:0},workspace,runtime),/puppeteer-core/);
+  await assert.rejects(dispatchGameTool('openmotion_game_playtest',{id:created.game.id,clients:1,durationMs:0,...await runtimePlan.gate('playtest')},workspace,runtime),/puppeteer-core/);
 }));
 
 test('catalog reports an unreadable game folder instead of failing, and a failed create leaves no orphan',()=>fixture(async(service,workspace)=>{

@@ -393,6 +393,41 @@ export class GameExecutionStore {
     });
   }
 
+  async recordEvidenceAndComplete(input: {
+    gate: ExecutionGate & { projectId: string; engine: ExecutionEngine };
+    projectRevision: string;
+    kind: EvidenceKind;
+    passed: boolean;
+    diagnostics?: unknown[];
+    warnings?: string[];
+    details?: unknown;
+  }): Promise<CompletionEvidence> {
+    return this.lock(async () => {
+      const { plan } = await this.authorize(input.gate, input.projectRevision);
+      const evidence: CompletionEvidence = {
+        id: randomUUID(),
+        projectId: plan.projectId,
+        engine: plan.engine,
+        projectRevision: input.projectRevision,
+        planId: plan.id,
+        planRevision: plan.revision,
+        taskId: input.gate.taskId,
+        kind: input.kind,
+        passed: input.passed,
+        diagnostics: input.diagnostics ?? [],
+        warnings: input.warnings ?? [],
+        detailsHash: canonicalFingerprint(input.details ?? {}),
+        createdAt: new Date().toISOString(),
+      };
+      plan.evidence.push(evidence);
+      const task = this.task(plan, input.gate.taskId);
+      task.status = 'completed';
+      task.completedAt = evidence.createdAt;
+      await this.savePlan(plan);
+      return evidence;
+    });
+  }
+
   async requireEvidence(input: {
     gate: ExecutionGate & { projectId: string; engine: ExecutionEngine };
     projectRevision: string;

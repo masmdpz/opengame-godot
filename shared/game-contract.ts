@@ -82,6 +82,8 @@ export type GameCard = {
   tags?: string[];
   /** Latest trailer job for this game, if one was started. */
   trailer?: GameTrailer;
+  /** Content revision for execution-gate checks; present on detail reads. */
+  revision?: string;
   createdAt: string;
   updatedAt: string;
 };
