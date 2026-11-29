@@ -22,7 +22,7 @@ Set this environment variable for both the OpenGame server and its stdio MCP pro
 OPENGAME_GODOT_PROJECTS_DIR=/storage/emulated/0/Documents/OpenGameGodot
 \`\`\`
 
-Add it to the OpenGame environment file used at startup (for example, \`.env.development\`) or export it in the shell before starting OpenGame. The repository's \`.mcp.json\` forwards the variable to the stdio MCP process. Restart OpenGame and reconnect/restart the MCP process after changing it.
+In Termux, export it in the parent shell before starting OpenGame and ensure the same value reaches the stdio MCP process. Putting it only in \`.env.development\` configures the OpenGame server only when that process loads the file; the MCP process must also receive the value. The repository's \`.mcp.json\` lists the variable for forwarding but does not define its value. Restart OpenGame and reconnect/restart the MCP process after changing it.
 
 This setting relocates only Godot projects; the rest of OpenGame's private workspace and data directory remain unchanged. After the agent creates a project, open Godot Project Manager, choose **Import**, and select:
 
