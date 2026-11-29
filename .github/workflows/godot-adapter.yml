@@ -10,6 +10,7 @@ on:
       - "docs/godot-adapter-mvp.md"
       - "skills/opengame/SKILL.md"
       - "skills/openmotion-game/SKILL.md"
+      - ".mcp.json"
       - ".github/workflows/godot-adapter.yml"
   push:
     branches:
