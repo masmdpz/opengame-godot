@@ -10,7 +10,7 @@ This fork adds an initial Godot project workflow alongside the existing HTML/Thr
 - \`openmotion_godot_write_files\`: writes a bounded batch of text files.
 - \`openmotion_godot_validate_project\`: performs static structure and Android ARM64 GDExtension path checks.
 
-Projects are stored under the OpenGame workspace's \`godot-projects/<id>/\` directory, separate from Hyperframes and web-game projects.
+Projects are stored under the OpenGame workspace's \`godot-projects/<id>/\` directory, separate from Hyperframes and web-game projects. The Godot tools are exposed in the phase-one MCP profile. Mutations require an approved execution-plan task bound to the project, plan revision, engine, and task, plus the current project revision from the get-project tool and a stable request ID. Multi-file writes and Android ARM64 extension installs run as journaled transactions with rollback and prepared-transaction recovery; rollback refuses to overwrite foreign changes. Static validation records persistent evidence bound to the exact project revision.
 
 ## Android / Termux shared-storage setup
 

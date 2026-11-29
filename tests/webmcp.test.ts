@@ -43,8 +43,8 @@ test('all twenty-six registered domain names reuse public schemas and forward un
   const tools = buildOpenMotionWebMcpTools(async (url, init) => { calls.push({ url, init }); return Response.json(result); });
   assert.equal(tools.length, 26);
   assert.deepEqual(tools.map(tool => tool.name).sort(), Object.keys(inputs).sort());
-  // Game tools are external-Agent-only and deliberately excluded from WebMCP.
-  const browserTools = phase1Tools.filter(tool => !tool.name.startsWith('openmotion_game_'));
+  // Game, Godot, and execution-plan tools are external-Agent-only and deliberately excluded from WebMCP.
+  const browserTools = phase1Tools.filter(tool => !tool.name.startsWith('openmotion_game_') && !tool.name.startsWith('openmotion_godot_') && tool.name !== 'openmotion_execution_plan');
   assert.deepEqual(tools.map(tool => tool.name), browserTools.map(tool => tool.name));
   for (const [i, tool] of tools.entries()) {
     assert.equal(tool.inputSchema, browserTools[i].inputSchema);

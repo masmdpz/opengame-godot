@@ -725,6 +725,20 @@ export function formatSuperAgentToolLabel(tool: string, args?: Record<string, un
         upload: 'Checked WeChat upload' } as Record<string, string>)[String(args?.action)] ?? 'Checked WeChat publishing';
     case 'openmotion_game_publish':
       return 'Published playable game';
+    case 'openmotion_execution_plan':
+      return action === 'approve_task' ? 'Approved game execution task' : action === 'complete_task' ? 'Completed game execution task' : action === 'get_plan' ? 'Inspected game execution plan' : 'Created game execution plan';
+    case 'openmotion_godot_create_project':
+      return 'Created Godot project';
+    case 'openmotion_godot_get_project':
+      return 'Inspected Godot project';
+    case 'openmotion_godot_read_file':
+      return 'Read Godot source file';
+    case 'openmotion_godot_write_files':
+      return 'Updated Godot source files';
+    case 'openmotion_godot_install_android_arm64_extension':
+      return 'Installed Godot Android extension';
+    case 'openmotion_godot_validate_project':
+      return 'Validated Godot project';
     case 'openmotion_create_project':
       return 'Created Motion Studio project';
     case 'openmotion_get_project':
@@ -1518,7 +1532,7 @@ export function inferSuperAgentIntent(
   for (const msg of chat.messages ?? []) {
     if (msg.role !== 'tool' || !msg.toolEvent) continue;
     const rawTool = msg.toolEvent.tool.replace(/^mcp_+openmotion_+/, '');
-    if (rawTool.startsWith('openmotion_game_')) return 'game';
+    if (rawTool.startsWith('openmotion_game_') || rawTool.startsWith('openmotion_godot_') || rawTool === 'openmotion_execution_plan') return 'game';
     if (rawTool.startsWith('openmotion_design_')) return 'website';
     if (rawTool === 'openmotion_create_project' || rawTool === 'openmotion_edit_project' || rawTool === 'openmotion_export_request') {
       return 'video';

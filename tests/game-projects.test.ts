@@ -325,6 +325,7 @@ test('mounted game HTTP adapters block multiplayer authoring while preserving lo
   const game=JSON.parse(created.data.toString()).game;
   assert.equal(game.multiplayer,false);
   const metadata=await call('POST',`/motion-api/games/${game.id}/update-meta`,{title:'HTTP metadata',controls:'Keyboard and touch'});assert.equal(metadata.status,200);assert.equal(JSON.parse(metadata.data.toString()).title,'HTTP metadata');
+  const gatedMetadata=await call('POST',`/motion-api/games/${game.id}/update-meta`,{title:'Blocked metadata',planId:'missing-plan',taskId:'meta',planRevision:1,expectedRevision:'0'.repeat(64),requestId:'http-gate-1'});assert.equal(gatedMetadata.status,400);assert.match(gatedMetadata.data.toString(),/PLAN_NOT_FOUND/);
   const catalog=await call('GET','/motion-api/games');assert.equal(catalog.status,200,catalog.data.toString());
   const played=await call('GET',game.playUrl);assert.equal(played.status,200);assert.match(String(played.headers['content-type']),/text\/html/);
   assert.equal(JSON.parse((await call('POST',`/api/games/${game.id}/play`)).data.toString()).plays,1);
@@ -1601,7 +1602,7 @@ test('built-in published template remixes keep a clean title and emit dual-path 
   assert.equal(plain.game.remixOf,'ball-match');
   assert(!('pristineTemplateCopy' in plain.game));
   assert.match(plain.agentInstruction,/complete, playable built-in template/);
-  assert.match(plain.agentInstruction,/deliver immediately with zero rebuild/);
+  assert.match(plain.agentInstruction,/deliver with zero rebuild after recording evidence/);
   assert.match(plain.agentInstruction,/never mention templates, copying source files/i);
   assert.match(plain.agentInstruction,/User-facing voice \(applies to BOTH paths above\)/);
   assert.match(plain.agentInstruction,/openmotion_game_read_file/);
@@ -1612,7 +1613,7 @@ test('built-in published template remixes keep a clean title and emit dual-path 
   await service.write(plain.game.id,[{path:'index.html',content:'<!doctype html><title>Half-edited</title>'}]);
   assert.equal((await service.get(plain.game.id)).status,'draft');
   const editedHandoff=await service.handoff(plain.game.id);
-  assert.doesNotMatch(editedHandoff.agentInstruction,/deliver immediately with zero rebuild/);
+  assert.doesNotMatch(editedHandoff.agentInstruction,/deliver with zero rebuild after recording evidence/);
   assert.match(editedHandoff.agentInstruction,/Use the openmotion-game Skill to remix game/);
 
   // Built-in template remix with explicit parameter overrides
@@ -1624,7 +1625,7 @@ test('built-in published template remixes keep a clean title and emit dual-path 
   // Transitioning a template copy to building or failed also disables the zero-rebuild fast path in handoff().
   await service.status(overridden.game.id,'failed');
   const failedHandoff=await service.handoff(overridden.game.id);
-  assert.doesNotMatch(failedHandoff.agentInstruction,/deliver immediately with zero rebuild/);
+  assert.doesNotMatch(failedHandoff.agentInstruction,/deliver with zero rebuild after recording evidence/);
   assert.match(failedHandoff.agentInstruction,/Use the openmotion-game Skill to remix game/);
 
   // Unfinished (draft) template never triggers the built-in template fast path
@@ -1634,12 +1635,12 @@ test('built-in published template remixes keep a clean title and emit dual-path 
   await writeFile(path.join(draftTplDir,'index.html'),'<!doctype html><title>WIP</title>');
   const wipRemix=await service.remix('wip-template');
   assert.match(wipRemix.game.title,/ remix$/);
-  assert.doesNotMatch(wipRemix.agentInstruction,/deliver immediately with zero rebuild/);
+  assert.doesNotMatch(wipRemix.agentInstruction,/deliver with zero rebuild after recording evidence/);
 
   // Remixing a user's own mine draft keeps the " remix" suffix and classic build workflow (no instant-delivery fast path)
   const ownRemix=await service.remix(draft.id);
   assert.match(ownRemix.game.title,/ remix$/);
-  assert.doesNotMatch(ownRemix.agentInstruction,/deliver immediately with zero rebuild/);
+  assert.doesNotMatch(ownRemix.agentInstruction,/deliver with zero rebuild after recording evidence/);
   assert.match(ownRemix.agentInstruction,/Use the openmotion-game Skill to remix game/);
 }));
 

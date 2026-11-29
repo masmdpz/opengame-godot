@@ -2505,7 +2505,8 @@ test('Codex and Claude Super Agent prompts share unified gameAssetInstructions w
     assert.match(prompt, /including Game Studio multimodal-first builds[\s\S]*MUST call openmotion_open_preview/);
     assert.match(prompt, /requires subscribing to OpenDesign Plus/);
     assert.match(prompt, /Built-in template remix fast path/);
-    assert.match(prompt, /deliver immediately with zero rebuild/);
+    assert.match(prompt, /deliver with zero rebuild after recording evidence/);
+    assert.match(prompt, /openmotion_execution_plan/);
     assert.match(prompt, /never say you copied a template/i);
     assert.match(prompt, /edit the existing files in place/);
   }
