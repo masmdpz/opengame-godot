@@ -12,6 +12,24 @@ This fork adds an initial Godot project workflow alongside the existing HTML/Thr
 
 Projects are stored under the OpenGame workspace's \`godot-projects/<id>/\` directory, separate from Hyperframes and web-game projects.
 
+## Android / Termux shared-storage setup
+
+By default, projects live under the OpenGame workspace's \`godot-projects/\` folder. On Android, that workspace may be inside Termux's private app storage, which the Godot Android Editor cannot browse directly.
+
+Set this environment variable for both the OpenGame server and its stdio MCP process:
+
+\`\`\`dotenv
+OPENGAME_GODOT_PROJECTS_DIR=/storage/emulated/0/Documents/OpenGameGodot
+\`\`\`
+
+Add it to the OpenGame environment file used at startup (for example, \`.env.development\`) or export it in the shell before starting OpenGame. The repository's \`.mcp.json\` forwards the variable to the stdio MCP process. Restart OpenGame and reconnect/restart the MCP process after changing it.
+
+This setting relocates only Godot projects; the rest of OpenGame's private workspace and data directory remain unchanged. After the agent creates a project, open Godot Project Manager, choose **Import**, and select:
+
+\`/storage/emulated/0/Documents/OpenGameGodot/<project-id>/project.godot\`
+
+The Termux process must have Android shared-storage permission and the target directory must be writable. Choose a different absolute directory on non-Android hosts.
+
 ## Starter project defaults
 
 The generated project targets Godot 4.7, uses a 1280×720 viewport and explicitly selects the Compatibility renderer for an Android-friendly baseline. It includes \`project.godot\`, \`main.tscn\`, and \`scripts/main.gd\`.
