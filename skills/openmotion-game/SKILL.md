@@ -5,6 +5,18 @@ description: Find 2D sprites, tiles and UI art in asset catalogs or acquire 3D m
 
 # OpenMotion Game Studio
 
+## Engine routing — Godot projects
+
+When the user explicitly requests **Godot**, a **native Android game**, **GDScript**, or a **C++ GDExtension**, use the Godot adapter instead of the browser-game workflow below.
+
+1. Create a project with \`openmotion_godot_create_project\` unless the user supplied an existing Godot project ID. Then call \`openmotion_godot_get_project\` and inspect the relevant files with \`openmotion_godot_read_file\` before editing.
+2. Use \`openmotion_godot_write_files\` for project configuration, \`.tscn\` scenes, \`.gd\` scripts, resources, shaders, and native C/C++ source/build files. Keep normal gameplay and scene orchestration in GDScript; use C++ GDExtension only for native functionality that needs it.
+3. After each cohesive edit, call \`openmotion_godot_validate_project\`. Fix all reported errors and re-read affected files after a failed write.
+4. Keep Android-first projects on the Compatibility renderer unless the user explicitly chooses otherwise. Use paths relative to the Godot project root and keep source, assets, and extension libraries inside that project.
+5. Be exact about validation limits: the current validator checks project structure, scene references, and declared Android ARM64 GDExtension paths only. It does **not** run the Godot engine, execute a game, compile C/C++, install a native \`.so\`, or export an APK. Never claim those steps passed unless a real engine/build tool reports success.
+
+Do not invoke \`openmotion_game_create\`, browser-game templates, Three.js scaffolding, browser playtests, or web publishing for a Godot request. Keep the existing browser-game route unchanged for requests that do not specify Godot or native engine output.
+
 For requests to **find a 2D game asset or acquire a 3D model**, follow [model sourcing](references/game-model-sourcing.md) (`openmotion://workflow/game/sourcing`). For models already available in the conversation workspace, continue with preview below.
 
 ## Preview existing assets in chat
