@@ -45,7 +45,7 @@ jobs:
         with:
           node-version: "26.11.1"
       - name: Run adapter tests
-        run: node --experimental-strip-types --test tests/godot-projects.test.ts
+        run: node --experimental-strip-types --test tests/godot-projects.test.ts tests/godot-tools-schema.test.ts
 
   backend-typecheck:
     name: OpenGame backend TypeScript typecheck
