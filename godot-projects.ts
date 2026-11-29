@@ -8,7 +8,10 @@ const MAX_INVENTORY_FILES = 500;
 const WRITABLE_EXTENSIONS = new Set([
   '.godot', '.tscn', '.gd', '.tres', '.gdshader', '.gdextension',
   '.cfg', '.json', '.md', '.txt', '.svg', '.csv', '.import',
+  '.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx',
+  '.py', '.toml', '.yaml', '.yml', '.ini', '.xml', '.sh',
 ]);
+const WRITABLE_FILENAMES = new Set(['SConstruct', 'CMakeLists.txt', 'Makefile', 'SCsub']);
 
 function assertProjectId(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/.test(value)) {
@@ -207,7 +210,10 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
       }
       const relative = cleanRelativePath((raw as any).path);
       const extension = path.extname(relative).toLowerCase();
-      if (!WRITABLE_EXTENSIONS.has(extension)) throw new Error('Unsupported text source extension: ' + extension);
+      const basename = path.posix.basename(relative);
+      if (!WRITABLE_EXTENSIONS.has(extension) && !WRITABLE_FILENAMES.has(basename)) {
+        throw new Error('Unsupported text source extension or build file: ' + basename);
+      }
       if (seen.has(relative)) throw new Error('Duplicate path in write batch: ' + relative);
       seen.add(relative);
       const bytes = Buffer.byteLength((raw as any).content, 'utf8');
