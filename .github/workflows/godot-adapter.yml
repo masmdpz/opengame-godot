@@ -6,6 +6,10 @@ on:
       - "godot-projects.ts"
       - "shared/godot-tools.ts"
       - "tests/godot-projects.test.ts"
+      - "mcp-tools.ts"
+      - "docs/godot-adapter-mvp.md"
+      - "skills/opengame/SKILL.md"
+      - "skills/openmotion-game/SKILL.md"
       - ".github/workflows/godot-adapter.yml"
   push:
     branches:
