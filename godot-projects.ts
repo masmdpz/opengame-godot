@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, open as openFile, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -79,6 +79,46 @@ async function safeTarget(directory: string, relativePath: unknown, createParent
   });
   if (info?.isSymbolicLink() || info?.isDirectory()) throw new Error('Target is not a regular project file');
   return target;
+}
+
+const MAX_NATIVE_LIBRARY_BYTES = 80 * 1024 * 1024;
+
+async function inspectAndroidArm64Library(sourcePath: unknown): Promise<{ path: string; size: number }> {
+  if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath)) {
+    throw new Error('Android ARM64 library sourcePath must be an absolute local file path');
+  }
+  const resolved = path.resolve(sourcePath);
+  const info = await lstat(resolved);
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error('Native library source must be a regular, non-symlink file');
+  if (info.size < 20 || info.size > MAX_NATIVE_LIBRARY_BYTES) {
+    throw new Error('Native library must be between 20 bytes and 80 MiB');
+  }
+  if (await realpath(resolved) !== resolved) throw new Error('Native library source path must not traverse symlinks');
+
+  const handle = await openFile(resolved, 'r');
+  const header = Buffer.alloc(20);
+  let bytesRead = 0;
+  try {
+    ({ bytesRead } = await handle.read(header, 0, header.length, 0));
+  } finally {
+    await handle.close();
+  }
+  const validElf = bytesRead === 20
+    && header[0] === 0x7f && header[1] === 0x45 && header[2] === 0x4c && header[3] === 0x46
+    && header[4] === 2 && header[5] === 1 && header.readUInt16LE(18) === 183;
+  if (!validElf) throw new Error('Native library is not a little-endian ELF 64-bit AArch64 binary');
+  if (path.extname(resolved).toLowerCase() !== '.so') throw new Error('Native library source must use the .so extension');
+  return { path: resolved, size: info.size };
+}
+
+async function atomicCopy(source: string, target: string): Promise<void> {
+  const temporary = target + '.' + randomUUID() + '.tmp';
+  try {
+    await copyFile(source, temporary);
+    await rename(temporary, target);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 async function atomicWrite(target: string, content: string): Promise<void> {
@@ -225,6 +265,59 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
     }
     for (const file of changes) await atomicWrite(file.target, file.content);
     return { id: args.id, written: changes.map(file => ({ path: file.path, bytes: Buffer.byteLength(file.content, 'utf8') })) };
+  }
+
+  if (name === 'motion_godot_install_android_arm64_extension') {
+    const directory = await projectDirectory(workspace, args.id);
+    if (typeof args.extensionName !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/.test(args.extensionName)) {
+      throw new Error('extensionName must be a lowercase project-safe identifier');
+    }
+    if (typeof args.entrySymbol !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,99}$/.test(args.entrySymbol)) {
+      throw new Error('entrySymbol must be a valid C symbol');
+    }
+    if (args.className !== undefined && (typeof args.className !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,99}$/.test(args.className))) {
+      throw new Error('className must be a valid Godot class identifier');
+    }
+    if (args.sourceDebugPath === args.sourceReleasePath) {
+      throw new Error('Debug and Release source paths must refer to different build artifacts');
+    }
+    const debug = await inspectAndroidArm64Library(args.sourceDebugPath);
+    const release = await inspectAndroidArm64Library(args.sourceReleasePath);
+    const debugRelative = 'bin/android/lib' + args.extensionName + '.android.template_debug.arm64.so';
+    const releaseRelative = 'bin/android/lib' + args.extensionName + '.android.template_release.arm64.so';
+    const debugTarget = await safeTarget(directory, debugRelative, true);
+    const releaseTarget = await safeTarget(directory, releaseRelative, true);
+    await atomicCopy(debug.path, debugTarget);
+    await atomicCopy(release.path, releaseTarget);
+
+    const descriptorPath = 'bin/' + args.extensionName + '.gdextension';
+    const descriptorTarget = await safeTarget(directory, descriptorPath, true);
+    const descriptor = [
+      '[configuration]',
+      '',
+      'entry_symbol = "' + args.entrySymbol + '"',
+      'compatibility_minimum = "4.7"',
+      'reloadable = false',
+      '',
+      '[libraries]',
+      'android.arm64.single.debug = "./android/' + path.posix.basename(debugRelative) + '"',
+      'android.arm64.single.release = "./android/' + path.posix.basename(releaseRelative) + '"',
+      '',
+    ].join('\n');
+    await atomicWrite(descriptorTarget, descriptor);
+    return {
+      id: args.id,
+      extensionName: args.extensionName,
+      descriptorPath,
+      entrySymbol: args.entrySymbol,
+      className: args.className ?? null,
+      architecture: 'aarch64',
+      libraries: [
+        { configuration: 'debug', path: debugRelative, size: debug.size },
+        { configuration: 'release', path: releaseRelative, size: release.size },
+      ],
+      note: 'ELF header and architecture checked. Godot loading and exported class registration still need to be tested in the engine.',
+    };
   }
 
   if (name === 'motion_godot_validate_project') {
