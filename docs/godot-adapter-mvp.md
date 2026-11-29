@@ -28,4 +28,5 @@ Validation is static. It checks the project configuration, main scene, scene res
 2. Integrate the existing \`godot-cpp\` Android ARM64 build workflow as an optional native-extension build target.
 3. Add a Godot headless validation runner where a Godot binary is available.
 4. Add asset import and binary-safe project file operations.
+5. Add an optional GDExtension scaffold and a remote Android ARM64 build handoff.
 5. Add game-generation instructions so the Agent selects Godot explicitly instead of producing HTML/Three.js.
