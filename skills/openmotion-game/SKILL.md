@@ -1,6 +1,6 @@
 ---
 name: openmotion-game
-description: Find 2D sprites, tiles and UI art in asset catalogs or acquire 3D models from catalogs and local games. Preview existing game models, animation clips, sprite atlases, maps and sounds in Studio chat. Build, remix, validate and locally publish playable single-player browser games through the OpenMotion game tools, including a consistent art direction and real generated image, music and voice assets when media models are available.
+description: Find 2D sprites, tiles, UI art and 3D models; preview game assets; build and verify browser games with OpenGame; and create Godot projects for explicit Godot or native Android requests through the Godot adapter, including GDScript and C++ GDExtension sources.
 ---
 
 # OpenMotion Game Studio
