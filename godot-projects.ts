@@ -228,12 +228,13 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
     if (!mainSceneMatch) {
       errors.push('Missing or invalid application/run/main_scene setting');
     } else {
+    } else {
       const mainScenePath = cleanRelativePath(mainSceneMatch[1]);
       const sceneTarget = await safeTarget(directory, mainScenePath).catch(() => null);
-      if (!sceneTarget) errors.push('Main scene does not exist: ' + mainSceneMatch[1]);
+      if (!sceneTarget) errors.push('Main scene does not exist or uses an unsafe path: ' + mainSceneMatch[1]);
       else {
         const sceneText = await readFile(sceneTarget, 'utf8');
-        const resourcePaths = [...sceneText.matchAll(/(?:path|source_file)\s*=\s*"res:\/\/([^"]+)"/g)].map(match => match[1]);
+        const resourcePaths = [...sceneText.matchAll(/(?:path|source_file)\\s*=\\s*"res:\\/\\/([^"]+)"/g)].map(match => match[1]);
         for (const reference of resourcePaths) {
           try {
             const target = await safeTarget(directory, cleanRelativePath(reference));
@@ -243,7 +244,6 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
         }
       }
     }
-
     const allFiles = await inventory(directory);
     for (const file of allFiles.filter(item => item.path.endsWith('.gdextension'))) {
       const descriptor = await readFile(path.join(directory, file.path), 'utf8');
