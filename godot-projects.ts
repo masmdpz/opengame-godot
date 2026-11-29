@@ -34,11 +34,20 @@ function cleanRelativePath(value: unknown): string {
 }
 
 async function rootDirectory(workspace: string): Promise<string> {
-  const root = path.join(path.resolve(workspace), 'godot-projects');
+  const configuredRoot = process.env.OPENGAME_GODOT_PROJECTS_DIR?.trim();
+  const root = configuredRoot
+    ? path.resolve(configuredRoot)
+    : path.join(path.resolve(workspace), 'godot-projects');
   await mkdir(root, { recursive: true });
   const info = await lstat(root);
-  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Godot workspace root is not a safe directory');
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Godot projects root is not a safe directory');
   return await realpath(root);
+}
+
+function projectLocation(workspace: string, directory: string) {
+  const relative = path.relative(path.resolve(workspace), directory);
+  const isInsideWorkspace = relative !== '' && !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative);
+  return { directory, ...(isInsideWorkspace ? { relativeDirectory: relative } : {}) };
 }
 
 async function projectDirectory(workspace: string, id: unknown): Promise<string> {
@@ -215,14 +224,14 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
       await rm(directory, { recursive: true, force: true });
       throw error;
     }
-    return { id: args.name, displayName, relativeDirectory: path.relative(workspace, directory), files: ['project.godot', 'main.tscn', 'scripts/main.gd', 'project.json'] };
+    return { id: args.name, displayName, ...projectLocation(workspace, directory), files: ['project.godot', 'main.tscn', 'scripts/main.gd', 'project.json'] };
   }
 
   if (name === 'motion_godot_get_project') {
     const directory = await projectDirectory(workspace, args.id);
     const metadataFile = await safeTarget(directory, 'project.json');
     const metadata = JSON.parse(await readFile(metadataFile, 'utf8'));
-    return { ...metadata, relativeDirectory: path.relative(workspace, directory), files: await inventory(directory) };
+    return { ...metadata, ...projectLocation(workspace, directory), files: await inventory(directory) };
   }
 
   if (name === 'motion_godot_read_file') {
