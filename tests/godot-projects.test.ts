@@ -31,9 +31,20 @@ test('Godot MCP writes source files while rejecting traversal and unsupported bi
   await dispatchGodotTool('motion_godot_create_project', { name: 'safe-game' }, workspace);
   const written = await dispatchGodotTool('motion_godot_write_files', {
     id: 'safe-game',
-    files: [{ path: 'scripts/player.gd', content: 'extends CharacterBody2D\n' }],
+    files: [
+      { path: 'scripts/player.gd', content: 'extends CharacterBody2D\n' },
+      { path: 'native/src/player_controller.cpp', content: '#include "godot_cpp/classes/node2d.hpp"\n' },
+      { path: 'native/src/player_controller.h', content: '#pragma once\n' },
+      { path: 'native/SConstruct', content: '# Native extension build entry\n' },
+    ],
   }, workspace) as any;
-  assert.equal(written.written[0].path, 'scripts/player.gd');
+  assert.deepEqual(written.written.map((file: any) => file.path), [
+    'scripts/player.gd', 'native/src/player_controller.cpp', 'native/src/player_controller.h', 'native/SConstruct',
+  ]);
+  const nativeSource = await dispatchGodotTool('motion_godot_read_file', {
+    id: 'safe-game', path: 'native/src/player_controller.cpp',
+  }, workspace) as any;
+  assert.match(nativeSource.content, /godot_cpp/);
 
   await assert.rejects(
     dispatchGodotTool('motion_godot_write_files', { id: 'safe-game', files: [{ path: '../outside.gd', content: 'bad' }] }, workspace),
