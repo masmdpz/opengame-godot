@@ -49,30 +49,9 @@ export const godotTools = [
     description: 'Copy a user-supplied Android ARM64 Debug and Release .so pair into an owned Godot project, verify both ELF headers are 64-bit little-endian AArch64, and generate a Godot 4.7 .gdextension descriptor. This does not compile source code or prove that Godot can load the extension; run project validation and test in Godot.',
     inputSchema: object({
       id: projectId,
-      extensionName: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}
-    title: 'OpenGame · Validate Godot Project',
-    description: 'Run static structural checks for project.godot, its configured main scene, scene resource references and Android ARM64 GDExtension library paths. This is not a Godot parser or runtime test; open the project in Godot for engine validation.',
-    inputSchema: object({ id: projectId }, ['id']),
-    annotations: reads,
-  },
-];
- },
-      entrySymbol: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]{0,99}
-    title: 'OpenGame · Validate Godot Project',
-    description: 'Run static structural checks for project.godot, its configured main scene, scene resource references and Android ARM64 GDExtension library paths. This is not a Godot parser or runtime test; open the project in Godot for engine validation.',
-    inputSchema: object({ id: projectId }, ['id']),
-    annotations: reads,
-  },
-];
- },
-      className: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]{0,99}
-    title: 'OpenGame · Validate Godot Project',
-    description: 'Run static structural checks for project.godot, its configured main scene, scene resource references and Android ARM64 GDExtension library paths. This is not a Godot parser or runtime test; open the project in Godot for engine validation.',
-    inputSchema: object({ id: projectId }, ['id']),
-    annotations: reads,
-  },
-];
-, description: 'Optional registered Godot class name, returned as an integration hint.' },
+      extensionName: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$' },
+      entrySymbol: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]{0,99}$' },
+      className: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]{0,99}$', description: 'Optional registered Godot class name, returned as an integration hint.' },
       sourceDebugPath: { type: 'string', minLength: 1, maxLength: 1024, description: 'Absolute path to the compiled Debug .so on the local OpenGame host.' },
       sourceReleasePath: { type: 'string', minLength: 1, maxLength: 1024, description: 'Absolute path to the compiled Release .so on the local OpenGame host.' },
     }, ['id', 'extensionName', 'entrySymbol', 'sourceDebugPath', 'sourceReleasePath']),
