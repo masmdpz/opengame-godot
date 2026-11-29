@@ -1,0 +1,271 @@
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_BATCH_BYTES = 8 * 1024 * 1024;
+const MAX_INVENTORY_FILES = 500;
+const WRITABLE_EXTENSIONS = new Set([
+  '.godot', '.tscn', '.gd', '.tres', '.gdshader', '.gdextension',
+  '.cfg', '.json', '.md', '.txt', '.svg', '.csv', '.import',
+]);
+
+function assertProjectId(value: unknown): asserts value is string {
+  if (typeof value !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/.test(value)) {
+    throw new Error('Invalid Godot project ID');
+  }
+}
+
+function cleanRelativePath(value: unknown): string {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 240
+    || value.includes('\\') || value.includes(':') || /[\x00-\x1f]/.test(value)
+    || path.posix.isAbsolute(value)) {
+    throw new Error('Invalid project-relative file path');
+  }
+  const normalized = value.replace(/^\.\//, '');
+  const parts = normalized.split('/');
+  if (!normalized || parts.some(part => !part || part === '.' || part === '..' || part.startsWith('.'))) {
+    throw new Error('Hidden folders, traversal and empty path segments are not allowed');
+  }
+  return parts.join('/');
+}
+
+async function rootDirectory(workspace: string): Promise<string> {
+  const root = path.join(path.resolve(workspace), 'godot-projects');
+  await mkdir(root, { recursive: true });
+  const info = await lstat(root);
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Godot workspace root is not a safe directory');
+  return await realpath(root);
+}
+
+async function projectDirectory(workspace: string, id: unknown): Promise<string> {
+  assertProjectId(id);
+  const root = await rootDirectory(workspace);
+  const directory = path.join(root, id);
+  const info = await lstat(directory).catch(error => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('GODOT_PROJECT_NOT_FOUND: ' + id);
+    throw error;
+  });
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Godot project directory is not safe');
+  const resolved = await realpath(directory);
+  if (resolved !== directory) throw new Error('Godot project directory escaped its workspace');
+  return resolved;
+}
+
+async function safeTarget(directory: string, relativePath: unknown, createParents = false): Promise<string> {
+  const relative = cleanRelativePath(relativePath);
+  const parts = relative.split('/');
+  let current = directory;
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
+    const info = await lstat(current).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && createParents) return null;
+      throw error;
+    });
+    if (!info && createParents) {
+      await mkdir(current);
+      continue;
+    }
+    if (!info || !info.isDirectory() || info.isSymbolicLink()) throw new Error('Unsafe or missing project directory: ' + part);
+  }
+  const target = path.join(directory, ...parts);
+  if (!target.startsWith(directory + path.sep)) throw new Error('Project path escaped its root');
+  const info = await lstat(target).catch(error => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  });
+  if (info?.isSymbolicLink() || info?.isDirectory()) throw new Error('Target is not a regular project file');
+  return target;
+}
+
+async function atomicWrite(target: string, content: string): Promise<void> {
+  const temporary = target + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    await rename(temporary, target);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+async function inventory(directory: string): Promise<Array<{ path: string; size: number }>> {
+  const files: Array<{ path: string; size: number }> = [];
+  async function walk(current: string, prefix = '') {
+    const entries = await readdir(current, { withFileTypes: true });
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const relative = prefix ? prefix + '/' + entry.name : entry.name;
+      const full = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) await walk(full, relative);
+      else if (entry.isFile()) {
+        const info = await lstat(full);
+        files.push({ path: relative, size: info.size });
+        if (files.length >= MAX_INVENTORY_FILES) return;
+      }
+    }
+  }
+  await walk(directory);
+  return files;
+}
+
+const starterProject = (displayName: string) => `config_version=5
+
+[application]
+
+config/name=${JSON.stringify(displayName)}
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+`;
+
+const starterScene = `[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_main")
+`;
+
+const starterScript = `extends Node2D
+
+func _ready() -> void:
+	print("Godot project started successfully.")
+	queue_redraw()
+
+func _draw() -> void:
+	var center := Vector2(640, 360)
+	draw_rect(Rect2(Vector2(0, 0), Vector2(1280, 720)), Color("#182433"), true)
+	draw_circle(center, 72.0, Color("#26c6aa"))
+`;
+
+export async function dispatchGodotTool(name: string, args: Record<string, unknown>, workspace: string) {
+  if (name === 'motion_godot_create_project') {
+    assertProjectId(args.name);
+    const displayName = typeof args.displayName === 'string' && args.displayName.trim()
+      ? args.displayName.trim().slice(0, 80) : args.name;
+    const root = await rootDirectory(workspace);
+    const directory = path.join(root, args.name);
+    try {
+      await mkdir(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('GODOT_PROJECT_EXISTS: ' + args.name);
+      throw error;
+    }
+    try {
+      await atomicWrite(path.join(directory, 'project.godot'), starterProject(displayName));
+      await atomicWrite(path.join(directory, 'main.tscn'), starterScene);
+      await mkdir(path.join(directory, 'scripts'));
+      await atomicWrite(path.join(directory, 'scripts', 'main.gd'), starterScript);
+      await atomicWrite(path.join(directory, 'project.json'), JSON.stringify({
+        id: args.name, displayName, engine: 'Godot', engineVersion: '4.7', createdAt: new Date().toISOString(),
+      }, null, 2));
+    } catch (error) {
+      await rm(directory, { recursive: true, force: true });
+      throw error;
+    }
+    return { id: args.name, displayName, relativeDirectory: path.relative(workspace, directory), files: ['project.godot', 'main.tscn', 'scripts/main.gd', 'project.json'] };
+  }
+
+  if (name === 'motion_godot_get_project') {
+    const directory = await projectDirectory(workspace, args.id);
+    const metadata = JSON.parse(await readFile(path.join(directory, 'project.json'), 'utf8'));
+    return { ...metadata, relativeDirectory: path.relative(workspace, directory), files: await inventory(directory) };
+  }
+
+  if (name === 'motion_godot_read_file') {
+    const directory = await projectDirectory(workspace, args.id);
+    const target = await safeTarget(directory, args.path);
+    const info = await lstat(target);
+    if (!info.isFile() || info.size > MAX_FILE_BYTES) throw new Error('File is not a readable UTF-8 source file or exceeds 8 MiB');
+    return { id: args.id, path: cleanRelativePath(args.path), content: await readFile(target, 'utf8'), size: info.size };
+  }
+
+  if (name === 'motion_godot_write_files') {
+    const directory = await projectDirectory(workspace, args.id);
+    if (!Array.isArray(args.files) || args.files.length < 1 || args.files.length > 100) throw new Error('files must contain 1–100 entries');
+    const seen = new Set<string>();
+    let totalBytes = 0;
+    const changes: Array<{ path: string; content: string; target: string }> = [];
+    for (const raw of args.files) {
+      if (!raw || typeof raw !== 'object' || typeof (raw as any).path !== 'string' || typeof (raw as any).content !== 'string') {
+        throw new Error('Each file requires a path and UTF-8 content');
+      }
+      const relative = cleanRelativePath((raw as any).path);
+      const extension = path.extname(relative).toLowerCase();
+      if (!WRITABLE_EXTENSIONS.has(extension)) throw new Error('Unsupported text source extension: ' + extension);
+      if (seen.has(relative)) throw new Error('Duplicate path in write batch: ' + relative);
+      seen.add(relative);
+      const bytes = Buffer.byteLength((raw as any).content, 'utf8');
+      if (bytes > MAX_FILE_BYTES) throw new Error('File exceeds 8 MiB: ' + relative);
+      totalBytes += bytes;
+      if (totalBytes > MAX_BATCH_BYTES) throw new Error('Write batch exceeds 8 MiB');
+      const target = await safeTarget(directory, relative, true);
+      changes.push({ path: relative, content: (raw as any).content, target });
+    }
+    for (const file of changes) await atomicWrite(file.target, file.content);
+    return { id: args.id, written: changes.map(file => ({ path: file.path, bytes: Buffer.byteLength(file.content, 'utf8') })) };
+  }
+
+  if (name === 'motion_godot_validate_project') {
+    const directory = await projectDirectory(workspace, args.id);
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    const projectFile = path.join(directory, 'project.godot');
+    const projectText = await readFile(projectFile, 'utf8').catch(() => '');
+    if (!projectText) errors.push('Missing project.godot');
+    if (!/^config_version=5$/m.test(projectText)) errors.push('project.godot must use config_version=5');
+    const mainSceneMatch = projectText.match(/^run\/main_scene\s*=\s*"res:\/\/([^"]+)"$/m);
+    if (!mainSceneMatch) {
+      errors.push('Missing or invalid application/run/main_scene setting');
+    } else {
+      const mainScenePath = cleanRelativePath(mainSceneMatch[1]);
+      const sceneTarget = await safeTarget(directory, mainScenePath).catch(() => null);
+      if (!sceneTarget) errors.push('Main scene does not exist: ' + mainSceneMatch[1]);
+      else {
+        const sceneText = await readFile(sceneTarget, 'utf8');
+        const resourcePaths = [...sceneText.matchAll(/(?:path|source_file)\s*=\s*"res:\/\/([^"]+)"/g)].map(match => match[1]);
+        for (const reference of resourcePaths) {
+          try {
+            const target = await safeTarget(directory, cleanRelativePath(reference));
+            const info = await lstat(target);
+            if (!info.isFile()) errors.push('Scene resource is not a file: ' + reference);
+          } catch { errors.push('Missing or unsafe scene resource: ' + reference); }
+        }
+      }
+    }
+
+    const allFiles = await inventory(directory);
+    for (const file of allFiles.filter(item => item.path.endsWith('.gdextension'))) {
+      const descriptor = await readFile(path.join(directory, file.path), 'utf8');
+      const base = path.posix.dirname(file.path);
+      const libraryEntries = [...descriptor.matchAll(/^android\.arm64\.(?:single|double)\.(?:debug|release)\s*=\s*"([^"]+)"\s*$/gm)];
+      for (const entry of libraryEntries) {
+        const relativeLibrary = path.posix.normalize(path.posix.join(base, entry[1].replace(/^\.\//, '')));
+        try {
+          const target = await safeTarget(directory, relativeLibrary);
+          const info = await lstat(target);
+          if (!info.isFile()) errors.push('Android ARM64 library is not a file: ' + relativeLibrary);
+        } catch { errors.push('Missing Android ARM64 library: ' + relativeLibrary); }
+      }
+      if (!libraryEntries.length) warnings.push('No Android ARM64 library entries found in ' + file.path);
+    }
+
+    if (!/renderer\/rendering_method(?:\.mobile)?\s*=\s*"gl_compatibility"/.test(projectText)) {
+      warnings.push('Compatibility renderer is not explicitly configured; test performance on the target Android device.');
+    }
+    warnings.push('Static validation only: open the project in Godot 4.7 to check engine parsing and runtime behavior.');
+    return { id: args.id, ok: errors.length === 0, errors, warnings, fileCount: allFiles.length };
+  }
+
+  throw new Error('Unknown Godot tool: ' + name);
+}
