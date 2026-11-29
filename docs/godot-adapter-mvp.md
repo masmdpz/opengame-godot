@@ -28,5 +28,12 @@ Validation is static. It checks the project configuration, main scene, scene res
 2. Integrate the existing \`godot-cpp\` Android ARM64 build workflow as an optional native-extension build target.
 3. Add a Godot headless validation runner where a Godot binary is available.
 4. Add asset import and binary-safe project file operations.
-5. Add an optional GDExtension scaffold and a remote Android ARM64 build handoff.
+5. Add an optional GDExtension source scaffold and a remote Android ARM64 build handoff.
 5. Add game-generation instructions so the Agent selects Godot explicitly instead of producing HTML/Three.js.
+
+
+## Installing a prebuilt Android ARM64 extension
+
+Use \`openmotion_godot_install_android_arm64_extension\` only when both local build artifacts are available on the OpenGame host. Supply the project ID, a lowercase extension name, the exact entry symbol exported by the library, and absolute paths to the Debug and Release \`.so\` files. The tool checks ELF magic, 64-bit class, little-endian encoding, and AArch64 machine ID, then copies the files to \`bin/android/\` and writes a Godot 4.7 descriptor in \`bin/\`.
+
+The source paths must refer to the local OpenGame host filesystem, not paths on the user's separate phone or desktop unless OpenGame is running there. The tool does not build the libraries. After installation, run \`openmotion_godot_validate_project\`, then open the project in Godot and test the extension. A successful ELF header check is not proof that Godot can load the extension or that its exported classes are registered.
