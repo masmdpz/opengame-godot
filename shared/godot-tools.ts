@@ -9,7 +9,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_create_project',
     title: 'OpenGame · Create Godot Project',
-    description: 'Create a new Godot 4.7 project in the isolated godot-projects workspace. Generates project.godot, main.tscn and scripts/main.gd using the Compatibility renderer for Android-friendly defaults. Does not run Godot or build an APK.',
+    description: 'Create a new Godot 4.7 project in the isolated godot-projects workspace, or in OPENGAME_GODOT_PROJECTS_DIR when that environment variable is set (useful for an Android shared-storage folder). Generates project.godot, main.tscn and scripts/main.gd using the Compatibility renderer for Android-friendly defaults. Does not run Godot or build an APK.',
     inputSchema: object({
       name: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$', description: 'Unique lowercase project folder ID.' },
       displayName: { type: 'string', minLength: 1, maxLength: 80 },
