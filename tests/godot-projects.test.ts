@@ -129,3 +129,27 @@ test('Godot MCP rejects non-ELF and non-AArch64 native libraries', () => tempora
     /regular, non-symlink file|ELF 64-bit AArch64/,
   );
 }));
+
+
+test('Godot projects can be placed in a configured shared directory', () => temporaryWorkspace(async workspace => {
+  const sharedRoot = await mkdtemp(path.join(os.tmpdir(), 'godot-shared-'));
+  const previousRoot = process.env.OPENGAME_GODOT_PROJECTS_DIR;
+  process.env.OPENGAME_GODOT_PROJECTS_DIR = sharedRoot;
+  try {
+    const created = await dispatchGodotTool('motion_godot_create_project', {
+      name: 'shared-game', displayName: 'Shared Game',
+    }, workspace) as any;
+    assert.equal(created.directory, path.join(sharedRoot, 'shared-game'));
+    assert.equal(created.relativeDirectory, undefined);
+
+    const metadata = await dispatchGodotTool('motion_godot_get_project', {
+      id: 'shared-game',
+    }, workspace) as any;
+    assert.equal(metadata.directory, path.join(sharedRoot, 'shared-game'));
+    assert.ok(await readFile(path.join(sharedRoot, 'shared-game', 'project.godot'), 'utf8'));
+  } finally {
+    if (previousRoot === undefined) delete process.env.OPENGAME_GODOT_PROJECTS_DIR;
+    else process.env.OPENGAME_GODOT_PROJECTS_DIR = previousRoot;
+    await rm(sharedRoot, { recursive: true, force: true });
+  }
+}));
