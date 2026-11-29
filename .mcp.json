@@ -10,6 +10,7 @@
       "cwd": ".",
       "env_vars": [
         "MOTION_DATA_DIR",
+        "OPENGAME_GODOT_PROJECTS_DIR",
         "PORT",
         "FFMPEG_PATH",
         "FFPROBE_PATH",

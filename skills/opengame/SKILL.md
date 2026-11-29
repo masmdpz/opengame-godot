@@ -1,11 +1,20 @@
 ---
 name: opengame
-description: Build, remix, validate, playtest, and publish playable 2D, 3D, and 9:16 browser games with OpenGame. Search for reusable 2D sprites and 3D models, or retrieve models from a local game. Preview existing game assets in Studio conversations, including models, animations, sprite atlases, maps and sounds. Set up the local OpenGame Studio and stdio MCP connection when missing. Repository development does not trigger game production.
+description: Build and verify browser games or Godot projects with OpenGame. Use Godot for explicit Godot, native Android, GDScript, or C++ GDExtension requests; use the browser-game workflow otherwise. Search reusable game assets and connect the local OpenGame Studio MCP.
 ---
 
 # OpenGame
 
 Turn a brief or built-in template into a verified, playable single-player browser game in the local OpenGame Studio, with headless playtesting, cover capture, trailers, and local or web publishing through the same workspace.
+
+
+## Engine selection
+
+- When the user explicitly asks for **Godot**, a **native Android game**, **GDScript**, or **C++ GDExtension**, select the Godot adapter tools: \`openmotion_godot_create_project\`, \`openmotion_godot_get_project\`, \`openmotion_godot_read_file\`, \`openmotion_godot_write_files\`, and \`openmotion_godot_validate_project\`. Read the \`openmotion-game\` Skill's **Engine routing — Godot projects** section for the complete workflow.
+- Do **not** call \`openmotion_game_create\` or produce HTML/Three.js for an explicit Godot request.
+- For requests that do not specify Godot or a native engine, retain the existing browser-game workflow.
+- Be transparent about current boundaries: Godot source creation, static checks, and installation of prebuilt Android ARM64 GDExtension libraries are implemented. C++ compilation, engine execution, Android APK export, and device deployment are not yet implemented by this adapter.
+
 
 ## Connect once
 

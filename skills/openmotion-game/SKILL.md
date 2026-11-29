@@ -1,9 +1,22 @@
 ---
 name: openmotion-game
-description: Find 2D sprites, tiles and UI art in asset catalogs or acquire 3D models from catalogs and local games. Preview existing game models, animation clips, sprite atlases, maps and sounds in Studio chat. Build, remix, validate and locally publish playable single-player browser games through the OpenMotion game tools, including a consistent art direction and real generated image, music and voice assets when media models are available.
+description: Find 2D sprites, tiles, UI art and 3D models; preview game assets; build and verify browser games with OpenGame; and create Godot projects for explicit Godot or native Android requests through the Godot adapter, including GDScript and C++ GDExtension sources.
 ---
 
 # OpenMotion Game Studio
+
+## Engine routing — Godot projects
+
+When the user explicitly requests **Godot**, a **native Android game**, **GDScript**, or a **C++ GDExtension**, use the Godot adapter instead of the browser-game workflow below.
+
+1. Create a project with \`openmotion_godot_create_project\` unless the user supplied an existing Godot project ID. Then call \`openmotion_godot_get_project\` and inspect the relevant files with \`openmotion_godot_read_file\` before editing.
+2. Use \`openmotion_godot_write_files\` for project configuration, \`.tscn\` scenes, \`.gd\` scripts, resources, shaders, and native C/C++ source/build files. Keep normal gameplay and scene orchestration in GDScript; use C++ GDExtension only for native functionality that needs it.
+3. After each cohesive edit, call \`openmotion_godot_validate_project\`. Fix all reported errors and re-read affected files after a failed write.
+4. When both prebuilt Android ARM64 Debug and Release libraries are available on the OpenGame host, install them with \`openmotion_godot_install_android_arm64_extension\`. Supply their exact absolute host paths, the extension name, the exported entry symbol, and the registered class name when known. Then call \`openmotion_godot_validate_project\` again. Never invent local paths or entry symbols.
+5. Keep Android-first projects on the Compatibility renderer unless the user explicitly chooses otherwise. Use paths relative to the Godot project root and keep source, assets, and extension libraries inside that project.
+6. Be exact about validation limits: the current validator checks project structure, scene references, and declared Android ARM64 GDExtension library paths. The installer checks the ELF64 little-endian AArch64 header and copies prebuilt libraries; neither proves Godot can load the extension. The adapter does **not** compile C/C++, execute a game, or export an APK. Never claim those steps passed unless a real engine/build tool reports success.
+
+Do not invoke \`openmotion_game_create\`, browser-game templates, Three.js scaffolding, browser playtests, or web publishing for a Godot request. Keep the existing browser-game route unchanged for requests that do not specify Godot or native engine output.
 
 For requests to **find a 2D game asset or acquire a 3D model**, follow [model sourcing](references/game-model-sourcing.md) (`openmotion://workflow/game/sourcing`). For models already available in the conversation workspace, continue with preview below.
 
