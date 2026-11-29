@@ -50,6 +50,21 @@ Validation is static. It checks the project configuration, main scene, scene res
 6. Add game-generation instructions so the Agent selects Godot explicitly instead of producing HTML/Three.js.
 
 
+## Building the native extension with the companion repository
+
+The companion repository \`masmdpz/opengame-mobile-cpp.\` is the Android ARM64 GDExtension build template. Its \`Build Android ARM64 GDExtension\` GitHub Actions workflow produces separate Debug and Release artifacts.
+
+1. Open [the companion repository](https://github.com/masmdpz/opengame-mobile-cpp.).
+2. Open **Actions** → **Build Android ARM64 GDExtension** → **Run workflow**.
+3. Wait for both \`template_debug\` and \`template_release\` jobs to finish successfully.
+4. Download both artifacts and extract the matching Android ARM64 \`.so\` files.
+5. If OpenGame is running locally in Termux, copy both files into an Android shared-storage folder that Termux can read, for example \`/storage/emulated/0/Documents/OpenGameGodotBuilds/\`.
+6. Call \`openmotion_godot_install_android_arm64_extension\` with those exact absolute paths. Set \`extensionName\` to the destination library name you want (for example \`opengame_native\`) and set \`entrySymbol\` to the symbol exported by the C++ library.
+
+The template currently uses \`EXTENSION-NAME\` as its SCons library-name placeholder. This is only the source artifact's filename; the installer copies the supplied files to the destination name and creates a matching descriptor. The Debug and Release files must come from the same source revision and use the same exported entry symbol.
+
+GitHub Actions artifacts are temporary build outputs, not permanent releases. Keep a copy of the exact source commit alongside the downloaded libraries so the binary can be reproduced.
+
 ## Installing a prebuilt Android ARM64 extension
 
 Use \`openmotion_godot_install_android_arm64_extension\` only when both local build artifacts are available on the OpenGame host. Supply the project ID, a lowercase extension name, the exact entry symbol exported by the library, and absolute paths to the Debug and Release \`.so\` files. The tool checks ELF magic, 64-bit class, little-endian encoding, and AArch64 machine ID, then copies the files to \`bin/android/\` and writes a Godot 4.7 descriptor in \`bin/\`.
