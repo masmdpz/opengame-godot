@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { dispatchGodotTool } from '../godot-projects.ts';
+import { GameExecutionStore } from '../gateway/game-execution.ts';
 
 async function temporaryWorkspace(run: (directory: string) => Promise<void>) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'opengame-godot-'));
@@ -11,12 +13,38 @@ async function temporaryWorkspace(run: (directory: string) => Promise<void>) {
   finally { await rm(directory, { recursive: true, force: true }); }
 }
 
+let godotRequest = 0;
+async function godotExecution(workspace: string, projectId: string) {
+  const store = new GameExecutionStore(workspace);
+  const plan = await store.createPlan({
+    engine: 'godot', projectId, title: 'Godot test plan', requestId: `godot-plan-${++godotRequest}`,
+    tasks: [
+      { id: 'create', title: 'Create', dependsOn: [] },
+      { id: 'write', title: 'Write', dependsOn: ['create'] },
+      { id: 'install', title: 'Install', dependsOn: ['create'] },
+      { id: 'validate', title: 'Validate', dependsOn: ['create'] },
+    ],
+  });
+  for (const task of plan.tasks) {
+    await store.approveTask({ planId: plan.id, taskId: task.id, planRevision: plan.revision, projectId, engine: 'godot', requestId: `godot-approve-${task.id}-${++godotRequest}` });
+  }
+  return {
+    plan,
+    createGate: { planId: plan.id, taskId: 'create', planRevision: plan.revision, requestId: `godot-create-${++godotRequest}` },
+    gate: async (taskId: string) => {
+      const project = await dispatchGodotTool('motion_godot_get_project', { id: projectId }, workspace) as any;
+      return { planId: plan.id, taskId, planRevision: plan.revision, expectedRevision: project.revision, requestId: `godot-${taskId}-${++godotRequest}` };
+    },
+  };
+}
+
 test('Godot MCP creates a valid starter project and reads its source files', () => temporaryWorkspace(async workspace => {
-  const created = await dispatchGodotTool('motion_godot_create_project', { name: 'sample-game', displayName: 'Sample Game' }, workspace) as any;
+  const samplePlan = await godotExecution(workspace, 'sample-game');
+  const created = await dispatchGodotTool('motion_godot_create_project', { name: 'sample-game', displayName: 'Sample Game', ...samplePlan.createGate }, workspace) as any;
   assert.equal(created.id, 'sample-game');
   assert.deepEqual(created.files, ['project.godot', 'main.tscn', 'scripts/main.gd', 'project.json']);
 
-  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'sample-game' }, workspace) as any;
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'sample-game', ...await samplePlan.gate('validate') }, workspace) as any;
   assert.equal(validation.ok, true, validation.errors.join('; '));
 
   const source = await dispatchGodotTool('motion_godot_read_file', { id: 'sample-game', path: 'scripts/main.gd' }, workspace) as any;
@@ -28,9 +56,10 @@ test('Godot MCP creates a valid starter project and reads its source files', () 
 }));
 
 test('Godot MCP writes source files while rejecting traversal and unsupported binary extensions', () => temporaryWorkspace(async workspace => {
-  await dispatchGodotTool('motion_godot_create_project', { name: 'safe-game' }, workspace);
+  const safePlan = await godotExecution(workspace, 'safe-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'safe-game', ...safePlan.createGate }, workspace);
   const written = await dispatchGodotTool('motion_godot_write_files', {
-    id: 'safe-game',
+    id: 'safe-game', ...await safePlan.gate('write'),
     files: [
       { path: 'scripts/player.gd', content: 'extends CharacterBody2D\n' },
       { path: 'native/src/player_controller.cpp', content: '#include "godot_cpp/classes/node2d.hpp"\n' },
@@ -47,32 +76,34 @@ test('Godot MCP writes source files while rejecting traversal and unsupported bi
   assert.match(nativeSource.content, /godot_cpp/);
 
   await assert.rejects(
-    dispatchGodotTool('motion_godot_write_files', { id: 'safe-game', files: [{ path: '../outside.gd', content: 'bad' }] }, workspace),
+    dispatchGodotTool('motion_godot_write_files', { id: 'safe-game', ...await safePlan.gate('write'), files: [{ path: '../outside.gd', content: 'bad' }] }, workspace),
     /Invalid project-relative file path|not allowed/,
   );
   await assert.rejects(
-    dispatchGodotTool('motion_godot_write_files', { id: 'safe-game', files: [{ path: 'assets/player.png', content: 'not binary' }] }, workspace),
+    dispatchGodotTool('motion_godot_write_files', { id: 'safe-game', ...await safePlan.gate('write'), files: [{ path: 'assets/player.png', content: 'not binary' }] }, workspace),
     /Unsupported text source extension/,
   );
 }));
 
 test('Godot validation reports missing Android ARM64 GDExtension libraries', () => temporaryWorkspace(async workspace => {
-  await dispatchGodotTool('motion_godot_create_project', { name: 'native-game' }, workspace);
+  const nativePlan = await godotExecution(workspace, 'native-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'native-game', ...nativePlan.createGate }, workspace);
   await dispatchGodotTool('motion_godot_write_files', {
-    id: 'native-game',
+    id: 'native-game', ...await nativePlan.gate('write'),
     files: [{
       path: 'bin/native.gdextension',
       content: '[configuration]\nentry_symbol = "example_library_init"\n\n[libraries]\nandroid.arm64.single.debug = "./android/libnative.android.template_debug.arm64.so"\n',
     }],
   }, workspace);
-  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'native-game' }, workspace) as any;
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'native-game', ...await nativePlan.gate('validate') }, workspace) as any;
   assert.equal(validation.ok, false);
   assert.ok(validation.errors.some((error: string) => error.includes('Missing Android ARM64 library')));
 }));
 
 
 test('Godot MCP installs verified Android ARM64 Debug and Release GDExtension libraries', () => temporaryWorkspace(async workspace => {
-  await dispatchGodotTool('motion_godot_create_project', { name: 'native-install' }, workspace);
+  const installPlan = await godotExecution(workspace, 'native-install');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'native-install', ...installPlan.createGate }, workspace);
   const artifactDirectory = path.join(workspace, 'build-artifacts');
   await mkdir(artifactDirectory);
   const debugPath = path.join(artifactDirectory, 'libnative.template_debug.arm64.so');
@@ -90,7 +121,7 @@ test('Godot MCP installs verified Android ARM64 Debug and Release GDExtension li
   await writeFile(releasePath, makeElfHeader());
 
   const installed = await dispatchGodotTool('motion_godot_install_android_arm64_extension', {
-    id: 'native-install',
+    id: 'native-install', ...await installPlan.gate('install'),
     extensionName: 'example_native',
     entrySymbol: 'example_library_init',
     className: 'ExampleClass',
@@ -107,20 +138,21 @@ test('Godot MCP installs verified Android ARM64 Debug and Release GDExtension li
   assert.match(descriptor, /android\.arm64\.single\.debug/);
   assert.match(descriptor, /android\.arm64\.single\.release/);
 
-  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'native-install' }, workspace) as any;
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'native-install', ...await installPlan.gate('validate') }, workspace) as any;
   assert.equal(validation.ok, true, validation.errors.join('; '));
   assert.equal(validation.warnings.some((warning: string) => warning.includes('No Android ARM64 library entries')), false);
 }));
 
 test('Godot MCP rejects non-ELF and non-AArch64 native libraries', () => temporaryWorkspace(async workspace => {
-  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-native' }, workspace);
+  const badPlan = await godotExecution(workspace, 'bad-native');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-native', ...badPlan.createGate }, workspace);
   const artifactDirectory = path.join(workspace, 'bad-artifacts');
   await mkdir(artifactDirectory);
   const badPath = path.join(artifactDirectory, 'not-arm64.so');
   await writeFile(badPath, Buffer.alloc(64, 1));
   await assert.rejects(
     dispatchGodotTool('motion_godot_install_android_arm64_extension', {
-      id: 'bad-native',
+      id: 'bad-native', ...await badPlan.gate('install'),
       extensionName: 'bad_native',
       entrySymbol: 'example_library_init',
       sourceDebugPath: badPath,
@@ -136,8 +168,9 @@ test('Godot projects can be placed in a configured shared directory', () => temp
   const previousRoot = process.env.OPENGAME_GODOT_PROJECTS_DIR;
   process.env.OPENGAME_GODOT_PROJECTS_DIR = sharedRoot;
   try {
+    const sharedPlan = await godotExecution(workspace, 'shared-game');
     const created = await dispatchGodotTool('motion_godot_create_project', {
-      name: 'shared-game', displayName: 'Shared Game',
+      name: 'shared-game', displayName: 'Shared Game', ...sharedPlan.createGate,
     }, workspace) as any;
     assert.equal(created.directory, path.join(sharedRoot, 'shared-game'));
     assert.equal(created.relativeDirectory, undefined);
@@ -152,4 +185,52 @@ test('Godot projects can be placed in a configured shared directory', () => temp
     else process.env.OPENGAME_GODOT_PROJECTS_DIR = previousRoot;
     await rm(sharedRoot, { recursive: true, force: true });
   }
+}));
+
+test('Godot gate rejects stale revisions and failed extension installs leave no partial files', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'gate-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'gate-game', ...plan.createGate }, workspace);
+  const gate = await plan.gate('write');
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_write_files', { id: 'gate-game', ...gate, expectedRevision: '0'.repeat(64), files: [{ path: 'scripts/blocked.gd', content: 'extends Node\n' }] }, workspace),
+    /PROJECT_REVISION_CONFLICT/,
+  );
+  const installGate = await plan.gate('install');
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_install_android_arm64_extension', {
+      id: 'gate-game', ...installGate, extensionName: 'missing_native', entrySymbol: 'example_library_init',
+      sourceDebugPath: path.join(workspace, 'missing-debug.so'), sourceReleasePath: path.join(workspace, 'missing-release.so'),
+    }, workspace),
+    /regular, non-symlink file|ENOENT/,
+  );
+  const project = await dispatchGodotTool('motion_godot_get_project', { id: 'gate-game' }, workspace) as any;
+  assert.equal(project.files.some((file: any) => file.path.startsWith('bin/')), false);
+}));
+
+test('Godot prepared transaction recovery rolls back partial writes without overwriting foreign changes', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'recover-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'recover-game', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'recover-game', ...await plan.gate('write'),
+    files: [{ path: 'scripts/state.gd', content: 'extends Node\n# old\n' }],
+  }, workspace);
+  const directory = path.join(workspace, 'godot-projects', 'recover-game');
+  const target = path.join(directory, 'scripts', 'state.gd');
+  const oldContent = await readFile(target, 'utf8');
+  const newContent = 'extends Node\n# partial\n';
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const transaction = path.join(directory, '.opengame-transactions', 'fixture');
+  await mkdir(path.join(transaction, 'old'), { recursive: true });
+  await writeFile(path.join(transaction, 'old', '0'), oldContent);
+  const metadataHash = hash(await readFile(path.join(directory, 'project.json'), 'utf8'));
+  await writeFile(path.join(transaction, 'journal.json'), JSON.stringify({
+    state: 'prepared',
+    changes: [{ path: 'scripts/state.gd', before: hash(oldContent), after: hash(newContent) }],
+    directories: [],
+    metadataBefore: metadataHash,
+    metadataAfter: metadataHash,
+  }));
+  await writeFile(target, newContent);
+  await dispatchGodotTool('motion_godot_get_project', { id: 'recover-game' }, workspace);
+  assert.equal(await readFile(target, 'utf8'), oldContent);
 }));
