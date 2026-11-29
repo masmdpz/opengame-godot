@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { dispatchGodotTool } from '../godot-projects.ts';
@@ -68,4 +68,64 @@ test('Godot validation reports missing Android ARM64 GDExtension libraries', () 
   const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'native-game' }, workspace) as any;
   assert.equal(validation.ok, false);
   assert.ok(validation.errors.some((error: string) => error.includes('Missing Android ARM64 library')));
+}));
+
+
+test('Godot MCP installs verified Android ARM64 Debug and Release GDExtension libraries', () => temporaryWorkspace(async workspace => {
+  await dispatchGodotTool('motion_godot_create_project', { name: 'native-install' }, workspace);
+  const artifactDirectory = path.join(workspace, 'build-artifacts');
+  await mkdir(artifactDirectory);
+  const debugPath = path.join(artifactDirectory, 'libnative.template_debug.arm64.so');
+  const releasePath = path.join(artifactDirectory, 'libnative.template_release.arm64.so');
+
+  const makeElfHeader = () => {
+    const header = Buffer.alloc(64);
+    header.set([0x7f, 0x45, 0x4c, 0x46], 0);
+    header[4] = 2;
+    header[5] = 1;
+    header.writeUInt16LE(183, 18);
+    return header;
+  };
+  await writeFile(debugPath, makeElfHeader());
+  await writeFile(releasePath, makeElfHeader());
+
+  const installed = await dispatchGodotTool('motion_godot_install_android_arm64_extension', {
+    id: 'native-install',
+    extensionName: 'example_native',
+    entrySymbol: 'example_library_init',
+    className: 'ExampleClass',
+    sourceDebugPath: debugPath,
+    sourceReleasePath: releasePath,
+  }, workspace) as any;
+
+  assert.equal(installed.architecture, 'aarch64');
+  assert.equal(installed.className, 'ExampleClass');
+  assert.equal(installed.libraries.length, 2);
+  const descriptor = await readFile(path.join(workspace, 'godot-projects', 'native-install', 'bin', 'example_native.gdextension'), 'utf8');
+  assert.match(descriptor, /entry_symbol = "example_library_init"/);
+  assert.match(descriptor, /compatibility_minimum = "4.7"/);
+  assert.match(descriptor, /android\.arm64\.single\.debug/);
+  assert.match(descriptor, /android\.arm64\.single\.release/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'native-install' }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+  assert.equal(validation.warnings.some((warning: string) => warning.includes('No Android ARM64 library entries')), false);
+}));
+
+test('Godot MCP rejects non-ELF and non-AArch64 native libraries', () => temporaryWorkspace(async workspace => {
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-native' }, workspace);
+  const artifactDirectory = path.join(workspace, 'bad-artifacts');
+  await mkdir(artifactDirectory);
+  const badPath = path.join(artifactDirectory, 'not-arm64.so');
+  await writeFile(badPath, Buffer.alloc(64, 1));
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_install_android_arm64_extension', {
+      id: 'bad-native',
+      extensionName: 'bad_native',
+      entrySymbol: 'example_library_init',
+      sourceDebugPath: badPath,
+      sourceReleasePath: badPath + '.different',
+    }, workspace),
+    /regular, non-symlink file|ELF 64-bit AArch64/,
+  );
 }));
