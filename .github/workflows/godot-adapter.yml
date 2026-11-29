@@ -19,6 +19,11 @@ on:
       - "godot-projects.ts"
       - "shared/godot-tools.ts"
       - "tests/godot-projects.test.ts"
+      - "mcp-tools.ts"
+      - "docs/godot-adapter-mvp.md"
+      - "skills/opengame/SKILL.md"
+      - "skills/openmotion-game/SKILL.md"
+      - ".mcp.json"
       - ".github/workflows/godot-adapter.yml"
   workflow_dispatch:
 
@@ -41,3 +46,24 @@ jobs:
           node-version: "26.11.1"
       - name: Run adapter tests
         run: node --experimental-strip-types --test tests/godot-projects.test.ts
+
+  backend-typecheck:
+    name: OpenGame backend TypeScript typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26.11.1"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck backend
+        run: npm run typecheck:backend
+
