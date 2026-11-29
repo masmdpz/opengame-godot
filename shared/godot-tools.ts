@@ -33,7 +33,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_write_files',
     title: 'OpenGame · Write Godot Files',
-    description: 'Create or replace 1–100 UTF-8 source files in an owned Godot project. Supports project.godot, .tscn, .gd, .tres, .gdshader, .gdextension and text assets. Binary assets and the .godot cache are not writable through this tool.',
+    description: 'Create or replace 1–100 UTF-8 source files in an owned Godot project. Supports Godot project, scene, script, resource, shader and GDExtension text files; C/C++ sources and headers; Python helpers; and SConstruct/CMakeLists build files. Binary assets and compiled .so files cannot be written through this tool.',
     inputSchema: object({
       id: projectId,
       files: { type: 'array', minItems: 1, maxItems: 100, items: object({
