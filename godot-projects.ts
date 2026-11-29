@@ -93,7 +93,6 @@ async function inspectAndroidArm64Library(sourcePath: unknown): Promise<{ path: 
   if (info.size < 20 || info.size > MAX_NATIVE_LIBRARY_BYTES) {
     throw new Error('Native library must be between 20 bytes and 80 MiB');
   }
-  if (await realpath(resolved) !== resolved) throw new Error('Native library source path must not traverse symlinks');
 
   const handle = await openFile(resolved, 'r');
   const header = Buffer.alloc(20);
