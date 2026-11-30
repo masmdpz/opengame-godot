@@ -1036,11 +1036,16 @@ export class GameProjects {
       return null;
     }
   }
-  async remix(id: string, rawOverrides?: GameRemixOptions): Promise<GameCreated> { return this.mutate(async () => {
+  async remix(id: string, rawOverrides?: GameRemixOptions, forcedId?: string): Promise<GameCreated> { return this.mutate(async () => {
     const overrides = remixOverridesInput(rawOverrides);
     const original = await this.get(id);
     assertSinglePlayerAuthoring(original.multiplayer);
-    const { dir, source } = await this.locate(id), newId = randomUUID(), target = path.join(this.root, newId);
+    const { dir, source } = await this.locate(id), newId = forcedId ? idPart(forcedId) : randomUUID(), target = path.join(this.root, newId);
+    if (forcedId) {
+      const existing = await lstat(target).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (existing) throw new GameError('Game already exists: ' + newId, 409);
+    }
+    const sourceRevision = await this.revision(id);
     return this.populate(target, async () => {
     for (const file of await inventory(dir)) { if (isPublishRecord(file.path)) continue; const dest = path.join(target, file.path); await mkdir(path.dirname(dest), { recursive: true }); await writeFile(dest, await readFile(await safeFile(dir, file.path))); }
     const originalMeta = await jsonFile<StoredGame>(path.join(dir, 'game.json'));
@@ -1059,6 +1064,7 @@ export class GameProjects {
     const now = new Date().toISOString();
     const game: StoredGame = { ...original, genre, style, setting, orientation, playableAd, titleCustomized: undefined, tags: undefined, kit: originalMeta.kit, cover: originalMeta.cover ?? null, ...(rawPrompt ? { rawPrompt } : {}), ...(readyBuiltInTemplate ? { pristineTemplateCopy: true } : {}), id: newId, title: readyBuiltInTemplate ? original.title : `${original.title.slice(0,72)} remix`, source: 'mine' as const, status: 'draft' as const, plays: 0, likes: 0, dislikes: 0, reaction: 0 as const, favorite: false, remixOf: id, createdAt: now, updatedAt: now };
     await this.save(newId, game);
+    if (await this.revision(id) !== sourceRevision) throw new GameError('PROJECT_REVISION_CONFLICT: remix source changed during copy', 409);
     const templateContext: TemplateInstructionContext | undefined = readyBuiltInTemplate
       ? { readyBuiltInTemplate: true, templateOverrides: templateOverrideSummary(originalMeta, game) }
       : undefined;
@@ -1094,8 +1100,19 @@ export class GameProjects {
     state[id] = viewer; await saveJson(path.join(this.root, '.state.json'), state); return this.get(id);
   }); }
   async delete(id: string) { return this.mutate(async () => {
-    const { dir } = await this.locate(id, true); await rm(dir, { recursive: true });
-    const state = await jsonFile<Record<string, Viewer>>(path.join(this.root, '.state.json'), {}); delete state[id]; await saveJson(path.join(this.root, '.state.json'), state); return { deleted: true, id };
+    const { dir } = await this.locate(id, true);
+    const staging = path.join(this.root, `.delete-${randomUUID()}`);
+    await rename(dir, staging);
+    try {
+      const state = await jsonFile<Record<string, Viewer>>(path.join(this.root, '.state.json'), {}); delete state[id]; await saveJson(path.join(this.root, '.state.json'), state);
+    } catch (error) {
+      const live = await lstat(dir).catch(failure => { if (failure.code === 'ENOENT') return null; throw failure; });
+      if (live) throw new GameError('RECOVERY_CONFLICT: game path changed during delete rollback; staged copy retained at ' + staging, 409);
+      await rename(staging, dir);
+      throw error;
+    }
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    return { deleted: true, id };
   }); }
   async revision(id: string): Promise<string> {
     const { dir } = await this.locate(id);
@@ -1988,6 +2005,86 @@ function stripWebGate(args: any) {
   return rest;
 }
 
+const WEB_GATE_FIELDS = ['planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId'];
+function hasWebGateFields(body: any) {
+  return Boolean(body && typeof body === 'object' && WEB_GATE_FIELDS.some(key => Object.hasOwn(body, key)));
+}
+function gateFields(gate: any) {
+  return { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, expectedRevision: gate.expectedRevision, requestId: gate.requestId };
+}
+function suppliedHttpRequestId(req: IncomingMessage, body: any) {
+  if (typeof body?.requestId === 'string') return body.requestId;
+  const header = req.headers?.['idempotency-key'] ?? req.headers?.['x-request-id'];
+  const value = Array.isArray(header) ? header[0] : header;
+  return typeof value === 'string' && /^[\w-]{1,100}$/.test(value.trim()) ? value.trim() : undefined;
+}
+function httpRequestId(req: IncomingMessage, body: any) {
+  return suppliedHttpRequestId(req, body) ?? randomUUID();
+}
+function derivedRequestId(kind: string, requestId: string, projectId: string | undefined, action: string) {
+  return `${kind}-${createHash('sha256').update(`${requestId}:${projectId ?? 'new'}:${action}`).digest('hex').slice(0, 40)}`;
+}
+async function autoWebGate(store: GameExecutionStore, input: { projectId?: string; action: string; requestId: string; expectedRevision: string; approvedBy: string }) {
+  const taskId = `http-${input.action.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'action'}`;
+  const plan = await store.createPlan({
+    engine: 'web',
+    projectId: input.projectId,
+    title: `Studio action: ${input.action}`,
+    tasks: [{ id: taskId, title: `${input.action} game project`, dependsOn: [] }],
+    requestId: derivedRequestId('plan', input.requestId, input.projectId, input.action),
+  });
+  await store.approveTask({
+    planId: plan.id,
+    taskId,
+    planRevision: plan.revision,
+    projectId: plan.projectId,
+    engine: 'web',
+    requestId: derivedRequestId('approve', input.requestId, plan.projectId, input.action),
+    approvedBy: input.approvedBy,
+  });
+  return { planId: plan.id, taskId, planRevision: plan.revision, expectedRevision: input.expectedRevision, requestId: input.requestId, projectId: plan.projectId, engine: 'web' as const };
+}
+async function httpWebGate(service: GameProjects, store: GameExecutionStore, req: IncomingMessage, projectId: string, action: string, body: any) {
+  if (hasWebGateFields(body)) return webGate(body, projectId);
+  const suppliedRequestId = suppliedHttpRequestId(req, body);
+  let expectedRevision: string;
+  try {
+    expectedRevision = await service.revision(projectId);
+  } catch (error) {
+    if (!suppliedRequestId || ((error as GameError).status !== 404 && (error as NodeJS.ErrnoException).code !== 'ENOENT')) throw error;
+    expectedRevision = '0'.repeat(64);
+  }
+  return autoWebGate(store, {
+    projectId,
+    action,
+    requestId: suppliedRequestId ?? randomUUID(),
+    expectedRevision,
+    approvedBy: 'studio-http-user-action',
+  });
+}
+export async function renameWebGameForUser(workspace: string, id: string, title: string, requestId = randomUUID()) {
+  const service = gameProjectsFor(workspace);
+  const store = new GameExecutionStore(workspace);
+  const gate = await autoWebGate(store, {
+    projectId: id,
+    action: 'rename',
+    requestId,
+    expectedRevision: await service.revision(id),
+    approvedBy: 'super-agent-chat-rename',
+  });
+  const { result, replayed } = await store.runMutation({
+    scope: `web:${id}:rename`,
+    gate,
+    input: { operation: 'rename', args: { id, title } },
+    currentRevision: () => service.revision(id),
+    operation: async () => {
+      const renamed = await service.rename(id, title);
+      return { ...renamed, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: await service.revision(id) } };
+    },
+  });
+  return replayed ? { ...result, replayed: true } : result;
+}
+
 export async function dispatchGameTool(name: string, args: any, workspace: string, runtimeRoot?: string) {
   const service = gameProjectsFor(workspace, runtimeRoot);
   const store = new GameExecutionStore(workspace);
@@ -2018,10 +2115,11 @@ export async function dispatchGameTool(name: string, args: any, workspace: strin
     case 'create': {
       const source = args?.brief ?? args;
       assertSinglePlayerAuthoring(source?.multiplayer !== undefined && source.multiplayer !== false);
-      const planId = source?.planId;
+      const gateSource = typeof source?.planId === 'string' ? source : args;
+      const planId = gateSource?.planId;
       if (typeof planId !== 'string') throw new GameError('EXECUTION_GATE_REQUIRED: planId, taskId, planRevision, and requestId are required', 409);
       const plan = await store.getPlan(planId);
-      const gate = { ...webGate(source, plan.projectId), expectedRevision: '0'.repeat(64) };
+      const gate = { ...webGate(gateSource, plan.projectId), expectedRevision: '0'.repeat(64) };
       const { result, replayed } = await store.runMutation({
         scope: `web:${plan.projectId}:create`,
         gate,
@@ -2124,8 +2222,17 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
   if (!prefix) return false;
   const json = (status: number, data: unknown) => { res.writeHead(status, { 'Content-Type':'application/json', 'Cache-Control':'no-store' }); res.end(JSON.stringify(data)); return true; };
   try {
-    const service = gameProjectsFor(workspace, runtimeRoot), parts = url.pathname.slice(prefix.length).split('/').filter(Boolean).map(decodeURIComponent);
-    if (!parts.length) { if (req.method === 'GET') return json(200, await service.catalog()); if (req.method === 'POST') return json(201,await createSinglePlayerGame(service, await input(req, LIMIT))); }
+    const service = gameProjectsFor(workspace, runtimeRoot), store = new GameExecutionStore(workspace), parts = url.pathname.slice(prefix.length).split('/').filter(Boolean).map(decodeURIComponent);
+    if (!parts.length) {
+      if (req.method === 'GET') return json(200, await service.catalog());
+      if (req.method === 'POST') {
+        const body = await input(req, LIMIT);
+        if (hasWebGateFields(body) || hasWebGateFields(body?.brief)) return json(201, await dispatchGameTool('motion_game_create', body, workspace, runtimeRoot));
+        assertSinglePlayerAuthoring(body?.multiplayer !== undefined && body.multiplayer !== false);
+        const gate = await autoWebGate(store, { action: 'create', requestId: httpRequestId(req, body), expectedRevision: '0'.repeat(64), approvedBy: 'studio-http-user-action' });
+        return json(201, await dispatchGameTool('motion_game_create', { ...body, ...gateFields(gate) }, workspace, runtimeRoot));
+      }
+    }
     const [id, action, ...rest] = parts;
     if (action === 'preview-url' && !rest.length && req.method === 'GET') {
       const localPreviewUrl = options.localPreviewUrl;
@@ -2135,7 +2242,24 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
       }
       return json(200, { url: localPreviewUrl && canUseIsolatedPreview(card) ? localPreviewUrl(id) : null });
     }
-    if (parts.length === 1) { if (req.method === 'GET') return json(200,await service.get(id)); if (req.method === 'DELETE') return json(200,await service.delete(id)); }
+    if (parts.length === 1) {
+      if (req.method === 'GET') return json(200, await service.get(id));
+      if (req.method === 'DELETE') {
+        const gate = await httpWebGate(service, store, req, id, 'delete', {});
+        const { result, replayed } = await store.runMutation({
+          scope: `web:${id}:delete`,
+          gate,
+          input: { operation: 'delete', args: { id } },
+          currentRevision: () => service.revision(id),
+          completeTask: true,
+          operation: async () => {
+            const deleted = await service.delete(id);
+            return { ...deleted, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: gate.expectedRevision } };
+          },
+        });
+        return json(200, replayed ? { ...result, replayed: true } : result);
+      }
+    }
     if (action === 'trailer' && !rest.length && req.method==='GET')return json(200,await service.trailer(id));
     if (action === 'handoff' && !rest.length && req.method==='GET')return json(200,await service.handoff(id));
     if (action === 'files' && !rest.length && req.method==='GET')return json(200,{ files: (await service.detail(id)).files });
@@ -2219,18 +2343,57 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
       res.writeHead(200, { ...originHeaders, 'Content-Type':file.mime, 'Content-Length':payload.length, 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff', ...(executable ? { 'Content-Security-Policy': csp } : {}) }); res.end(payload); return true;
     }
     if (parts.length === 2 && req.method === 'POST') {
-      const hasGate = (body: any) => body && ['planId','taskId','planRevision','expectedRevision','requestId'].some(key => Object.hasOwn(body, key));
-      if (action === 'capture-cover') { const body=await input(req, LIMIT); return json(200,hasGate(body) ? await dispatchGameTool('motion_game_capture_cover',{id,...body},workspace,runtimeRoot) : await service.captureCover(id,body)); }
-      if (action === 'trailer') { const body=await optionalJsonInput(req, LIMIT) as any; return json(202,hasGate(body) ? await dispatchGameTool('motion_game_trailer',{id,action:'start',...body},workspace,runtimeRoot) : await service.startTrailer(id)); }
-      if (action === 'simulate') { const body=await input(req, LIMIT); return json(200,hasGate(body) ? await dispatchGameTool('motion_game_simulate',{id,...body},workspace,runtimeRoot) : await service.simulate(id,body)); }
-      if (action === 'playtest') { const body=await input(req, LIMIT); return json(200,hasGate(body) ? await dispatchGameTool('motion_game_playtest',{id,...body},workspace,runtimeRoot) : await service.playtest(id,body)); }
-      if (action === 'update-meta') { const body=await input(req, LIMIT); return json(200,hasGate(body) ? await dispatchGameTool('motion_game_update_meta',{id,...body},workspace,runtimeRoot) : await service.updateMeta(id,body)); }
+      const dispatchHttp = async (tool: string, gateAction: string, body: any, extra: any = {}) => {
+        const gate = await httpWebGate(service, store, req, id, gateAction, body);
+        return dispatchGameTool(tool, { id, ...(body && typeof body === 'object' ? body : {}), ...extra, ...gateFields(gate) }, workspace, runtimeRoot);
+      };
+      const interactHttp = async (kind: 'play' | 'reaction' | 'favorite', body: any, value?: unknown) => {
+        const gate = await httpWebGate(service, store, req, id, `interact-${kind}`, body);
+        const { result, replayed } = await store.runMutation({
+          scope: `web:${id}:interact_${kind}`,
+          gate,
+          input: { operation: `interact_${kind}`, args: { id, kind, value } },
+          currentRevision: () => service.revision(id),
+          operation: async () => {
+            const card = await service.interact(id, kind, value);
+            return { ...card, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: await service.revision(id) } };
+          },
+        });
+        return replayed ? { ...result, replayed: true } : result;
+      };
+      if (action === 'capture-cover') { const body = await input(req, LIMIT); return json(200, await dispatchHttp('motion_game_capture_cover', 'capture-cover', body)); }
+      if (action === 'trailer') { const body = await optionalJsonInput(req, LIMIT) as any; return json(202, await dispatchHttp('motion_game_trailer', 'trailer', body, { action: 'start' })); }
+      if (action === 'simulate') { const body = await input(req, LIMIT); return json(200, await dispatchHttp('motion_game_simulate', 'simulate', body)); }
+      if (action === 'playtest') { const body = await input(req, LIMIT); return json(200, await dispatchHttp('motion_game_playtest', 'playtest', body)); }
+      if (action === 'update-meta') { const body = await input(req, LIMIT); return json(200, await dispatchHttp('motion_game_update_meta', 'update-meta', body)); }
       if (action === 'remix') {
-        return json(201, await service.remix(id, await optionalJsonInput(req, LIMIT) as GameRemixOptions | undefined));
+        const body = await optionalJsonInput(req, LIMIT) as any;
+        const overrides = stripWebGate(body ?? {}) as GameRemixOptions;
+        let gate: any;
+        if (hasWebGateFields(body)) {
+          if (typeof body.planId !== 'string') throw new GameError('EXECUTION_GATE_REQUIRED: planId, taskId, planRevision, and requestId are required', 409);
+          const plan = await store.getPlan(body.planId);
+          gate = webGate(body, plan.projectId);
+          gate = { ...gate, expectedRevision: gate.expectedRevision ?? '0'.repeat(64) };
+        } else {
+          gate = await autoWebGate(store, { action: 'remix', requestId: httpRequestId(req, body), expectedRevision: '0'.repeat(64), approvedBy: 'studio-http-user-action' });
+        }
+        const { result, replayed } = await store.runMutation({
+          scope: `web:${gate.projectId}:remix`,
+          gate,
+          input: { operation: 'remix', args: { id, overrides } },
+          currentRevision: async () => '0'.repeat(64),
+          completeTask: true,
+          operation: async () => {
+            const created = await service.remix(id, overrides, gate.projectId);
+            return { ...created, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: await service.revision(gate.projectId) } };
+          },
+        });
+        return json(201, replayed ? { ...result, replayed: true } : result);
       }
-      if (action === 'play') return json(200,await service.interact(id,'play'));
-      if (action === 'reaction') return json(200,await service.interact(id,'reaction',(await input(req,1024))?.value));
-      if (action === 'favorite') return json(200,await service.interact(id,'favorite',(await input(req,1024))?.favorite));
+      if (action === 'play') return json(200, await interactHttp('play', {}));
+      if (action === 'reaction') { const body = await input(req, 1024); return json(200, await interactHttp('reaction', body, body?.value)); }
+      if (action === 'favorite') { const body = await input(req, 1024); return json(200, await interactHttp('favorite', body, body?.favorite)); }
     }
     return json(404,{ error:'Unknown game endpoint' });
   } catch (e) { return json(e instanceof GameError ? e.status : (e as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 400,{ error:(e as Error).message }); }

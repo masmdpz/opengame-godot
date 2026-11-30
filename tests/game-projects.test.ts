@@ -245,9 +245,9 @@ async function listen(t: any, server: ReturnType<typeof createServer>) {
   catch(e) { if(['EPERM','EACCES'].includes((e as NodeJS.ErrnoException).code??'')){t.skip('Loopback listen is denied by this environment');return false;}throw e; }
 }
 async function input(req: any,max=1024*1024) {let text='';for await(const chunk of req){text+=chunk;if(Buffer.byteLength(text)>max)throw Error('Too large');}return JSON.parse(text||'{}');}
-function httpCall(port: number,method: string,url: string,body?: unknown) {
+function httpCall(port: number,method: string,url: string,body?: unknown,headers:Record<string,string>={}) {
   return new Promise<{status:number;body:string;headers:any}>((resolve,reject)=>{
-    const req=request({hostname:'127.0.0.1',port,method,path:url,headers:{'Content-Type':'application/json'}},res=>{let body='';res.on('data',c=>body+=c);res.on('end',()=>resolve({status:res.statusCode!,body,headers:res.headers}));});req.on('error',reject);req.end(body===undefined?undefined:JSON.stringify(body));
+    const req=request({hostname:'127.0.0.1',port,method,path:url,headers:{'Content-Type':'application/json',...headers}},res=>{let body='';res.on('data',c=>body+=c);res.on('end',()=>resolve({status:res.statusCode!,body,headers:res.headers}));});req.on('error',reject);req.end(body===undefined?undefined:JSON.stringify(body));
   });
 }
 test('HTTP lifecycle and static MIME/traversal round trip',async t=>fixture(async(_,workspace)=>{
@@ -878,6 +878,82 @@ test('execution gate rejects unapproved and stale Web mutations and requires rev
   const validation:any=await dispatchGameTool('openmotion_game_validate',{id:created.game.id,planId:plan.id,taskId:'verify',planRevision:plan.revision,expectedRevision:nextRevision,requestId:'gate-validate'},workspace);
   assert.equal(validation.passed,false);
   assert.ok(validation.diagnostics.some((item:any)=>/Pinned asset missing-asset/.test(item.message)));
+}));
+
+test('HTTP Studio mutations auto-gate user actions and honor explicit gate checks',async t=>fixture(async(service,workspace)=>{
+  const server=createServer((req,res)=>{void gameHttp(req,res,new URL(req.url!,'http://localhost'),workspace,input);});
+  if(!await listen(t,server))return;
+  t.after(()=>new Promise<void>(resolve=>server.close(()=>resolve())));
+  const port=(server.address() as any).port;
+  const store=new GameExecutionStore(workspace);
+
+  const created=await httpCall(port,'POST','/api/games',brief,{'Idempotency-Key':'http-create-1'});
+  assert.equal(created.status,201,created.body);
+  const createdBody=JSON.parse(created.body),game=createdBody.game;
+  assert.equal(createdBody.execution.projectRevision,await service.revision(game.id));
+  const replayedCreate=await httpCall(port,'POST','/api/games',brief,{'Idempotency-Key':'http-create-1'});
+  assert.equal(replayedCreate.status,201,replayedCreate.body);
+  assert.equal(JSON.parse(replayedCreate.body).game.id,game.id);
+  assert.equal(JSON.parse(replayedCreate.body).replayed,true);
+  const conflictingCreate=await httpCall(port,'POST','/api/games',{...brief,prompt:'Different HTTP gate game'},{'Idempotency-Key':'http-create-1'});
+  assert.equal(conflictingCreate.status,400);
+  assert.match(conflictingCreate.body,/REQUEST_ID_CONFLICT/);
+
+  const updated=await httpCall(port,'POST',`/api/games/${game.id}/update-meta`,{title:'HTTP Gate'});
+  assert.equal(updated.status,200,updated.body);
+  assert.equal(JSON.parse(updated.body).title,'HTTP Gate');
+  assert.ok(JSON.parse(updated.body).execution.planId);
+
+  const stalePlan=await store.createPlan({engine:'web',projectId:game.id,title:'Stale HTTP gate',requestId:'http-stale-plan',tasks:[{id:'meta',title:'Meta',dependsOn:[]}]});
+  await store.approveTask({planId:stalePlan.id,taskId:'meta',planRevision:stalePlan.revision,projectId:game.id,engine:'web',requestId:'http-stale-approve'});
+  const stale=await httpCall(port,'POST',`/api/games/${game.id}/update-meta`,{title:'Stale title',planId:stalePlan.id,taskId:'meta',planRevision:stalePlan.revision,expectedRevision:'0'.repeat(64),requestId:'http-stale-write'});
+  assert.equal(stale.status,400);
+  assert.match(stale.body,/PROJECT_REVISION_CONFLICT/);
+  assert.equal((await service.get(game.id)).title,'HTTP Gate');
+
+  const unapprovedPlan=await store.createPlan({engine:'web',projectId:game.id,title:'Unapproved HTTP gate',requestId:'http-unapproved-plan',tasks:[{id:'meta',title:'Meta',dependsOn:[]}]});
+  const unapproved=await httpCall(port,'POST',`/api/games/${game.id}/update-meta`,{title:'Unapproved title',planId:unapprovedPlan.id,taskId:'meta',planRevision:unapprovedPlan.revision,expectedRevision:await service.revision(game.id),requestId:'http-unapproved-write'});
+  assert.equal(unapproved.status,400);
+  assert.match(unapproved.body,/TASK_NOT_APPROVED/);
+  assert.equal((await service.get(game.id)).title,'HTTP Gate');
+
+  await service.write(game.id,[{path:'logic.js',content:starterLogic}]);
+  const simulated=await httpCall(port,'POST',`/api/games/${game.id}/simulate`,{players:1,scripts:'idle',maxTicks:10});
+  assert.equal(simulated.status,200,simulated.body);
+  const simulatedBody=JSON.parse(simulated.body);
+  const simulationPlan=await store.getPlan(simulatedBody.execution.planId),simulationRevision=await service.revision(game.id);
+  assert.ok(simulationPlan.evidence.some(item=>item.kind==='simulation'&&item.passed&&item.projectRevision===simulationRevision));
+
+  const capture=await httpCall(port,'POST',`/api/games/${game.id}/capture-cover`,{delayMs:-1});
+  assert.equal(capture.status,400);
+  assert.match(capture.body,/delayMs/);
+  const trailer=await httpCall(port,'POST',`/api/games/${game.id}/trailer`);
+  assert.equal(trailer.status,409);
+  assert.match(trailer.body,/ready or published/);
+
+  const beforeRemixes=(await service.catalog()).games.length;
+  const invalidRemix=await httpCall(port,'POST',`/api/games/${game.id}/remix`,{orientation:'square'});
+  assert.equal(invalidRemix.status,400);
+  assert.equal((await service.catalog()).games.length,beforeRemixes);
+  const remix=await httpCall(port,'POST',`/api/games/${game.id}/remix`,{style:'voxel'},{'Idempotency-Key':'http-remix-1'});
+  assert.equal(remix.status,201,remix.body);
+  const remixBody=JSON.parse(remix.body);
+  assert.notEqual(remixBody.game.id,game.id);
+  assert.equal(remixBody.game.remixOf,game.id);
+  const replayedRemix=await httpCall(port,'POST',`/api/games/${game.id}/remix`,{style:'voxel'},{'Idempotency-Key':'http-remix-1'});
+  assert.equal(JSON.parse(replayedRemix.body).game.id,remixBody.game.id);
+  assert.equal(JSON.parse(replayedRemix.body).replayed,true);
+  const conflictingRemix=await httpCall(port,'POST',`/api/games/${game.id}/remix`,{style:'pixel'},{'Idempotency-Key':'http-remix-1'});
+  assert.equal(conflictingRemix.status,400);
+  assert.match(conflictingRemix.body,/REQUEST_ID_CONFLICT/);
+
+  const deleted=await httpCall(port,'DELETE',`/api/games/${game.id}`,undefined,{'Idempotency-Key':'http-delete-1'});
+  assert.equal(deleted.status,200,deleted.body);
+  assert.equal(JSON.parse(deleted.body).deleted,true);
+  const replayedDelete=await httpCall(port,'DELETE',`/api/games/${game.id}`,undefined,{'Idempotency-Key':'http-delete-1'});
+  assert.equal(replayedDelete.status,200,replayedDelete.body);
+  assert.equal(JSON.parse(replayedDelete.body).replayed,true);
+  assert.equal((await httpCall(port,'GET',`/api/games/${game.id}`)).status,404);
 }));
 
 test('headless scripts are bounded key/mouse/wait actions rather than JavaScript or desktop commands',()=>{

@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pluginRoot } from '../hyperframes.ts';
 import { zip } from '../scripts/zip.mjs';
 import { designProjectsFor } from '../design-projects.ts';
-import { GameError, gameProjectsFor } from '../game-projects.ts';
+import { GameError, gameProjectsFor, renameWebGameForUser } from '../game-projects.ts';
 import type { Phase1Service } from '../phase1.ts';
 import { assetMediaUrl, assetReadToolResult, assetVersion, type AssetReadResult } from '../shared/asset-library.ts';
 import { webAddress } from '../shared/browser.ts';
@@ -1591,7 +1591,7 @@ export class SuperAgentConversations {
     }
     const [gameId] = ids;
     if (!gameId || ids.size !== 1) return;
-    const game = await gameProjectsFor(this.store.directory).rename(gameId, title).catch(error => {
+    const game = await renameWebGameForUser(this.store.directory, gameId, title).catch(error => {
       if (error instanceof GameError && error.status === 404) return undefined;
       throw error;
     });
@@ -4451,14 +4451,6 @@ export class SuperAgentConversations {
           note: 'Model providers / OpenDesign sign-in is already surfaced through the inline action card in chat; do not present /settings/providers as a web artifact.',
         };
       }
-      if (String(rawArgs.kind) === 'game-project' && typeof rawArgs.projectId === 'string' && rawArgs.projectId.trim()) {
-        const projectId = rawArgs.projectId.trim();
-        const games = gameProjectsFor(this.store.directory);
-        const current = await games.get(projectId).catch(() => null);
-        if (current && current.source === 'mine' && current.status === 'building') {
-          await games.status(projectId, 'ready').catch(() => {});
-        }
-      }
       const artifact = await this.resolvePresentedArtifact(rawArgs);
       const stored = await this.presentChatArtifact(active, artifact);
       return { presented: true, artifact: stored };
@@ -5236,12 +5228,9 @@ export class SuperAgentConversations {
         const wroteRunnable = Boolean(active.writtenGameCodeIds?.has(gameId));
         const wroteAnyFiles = Boolean(active.wroteGameFilesIds?.has(gameId));
         const alreadyPresentedThisTurn = Boolean(active.presentedArtifactIds?.has(artifactId));
-        let game = await games.get(gameId).catch(() => null);
+        const game = await games.get(gameId).catch(() => null);
         if (!game) continue;
-        // Promote workspace games left in `building` only when this turn wrote runnable code, explicitly presented the game, or wrote follow-up files to an existing delivered game.
-        if (game.source === 'mine' && game.status === 'building' && (wroteRunnable || alreadyPresentedThisTurn || (wroteAnyFiles && Boolean(existing)))) {
-          game = await games.status(gameId, 'ready').catch(() => game);
-        }
+        // Presentation is not a lifecycle mutation: ready still requires gated evidence from the Agent workflow.
         if (!wroteRunnable && existing && existing.revision === String(game.updatedAt || '')) continue;
         const isReady = game.status === 'ready' || game.status === 'published';
         if (!wroteRunnable && !isReady) continue;

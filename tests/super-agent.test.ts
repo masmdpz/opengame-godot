@@ -7,6 +7,7 @@ import { GameProjects, gameHttp, gameProjectsFor } from '../game-projects.ts';
 import { injectPreviewBridgeHtml, isValidPreviewBridgeToken } from '../shared/preview-bridge.ts';
 import { Phase1Service } from '../phase1.ts';
 import { AssetLibrary } from '../gateway/asset-library.ts';
+import { GameExecutionStore } from '../gateway/game-execution.ts';
 import { pluginRoot } from '../hyperframes.ts';
 import {
   CLAUDE_SUPER_AGENT_INSTRUCTIONS,
@@ -43,6 +44,31 @@ import { AssetAgentRpc } from '../gateway/asset-chat.ts';
 import { buildSuperAgentHandoff } from '../shared/capability-hub.ts';
 import { fixture } from './fixtures.ts';
 import { transport } from './http.ts';
+
+let gatedGameRequest = 0;
+async function gatedGamePlan(workspace: string, gameId: string, taskIds: string[]) {
+  const games = gameProjectsFor(workspace);
+  const store = new GameExecutionStore(workspace);
+  const plan = await store.createPlan({
+    engine: 'web',
+    projectId: gameId,
+    title: 'Super Agent gated game test',
+    requestId: `sa-plan-${++gatedGameRequest}`,
+    tasks: taskIds.map(id => ({ id, title: id, dependsOn: id === 'ready' ? ['validate'] : [] })),
+  });
+  for (const taskId of taskIds) {
+    await store.approveTask({ planId: plan.id, taskId, planRevision: plan.revision, projectId: gameId, engine: 'web', requestId: `sa-approve-${taskId}-${++gatedGameRequest}` });
+  }
+  return {
+    gate: async (taskId: string) => ({
+      planId: plan.id,
+      taskId,
+      planRevision: plan.revision,
+      expectedRevision: await games.revision(gameId),
+      requestId: `sa-${taskId}-${++gatedGameRequest}`,
+    }),
+  };
+}
 
 test('Super Agent uses distinct task icons for design scenarios, media, and standalone modes', () => {
   const chat: SuperAgentChat = {
@@ -1109,6 +1135,13 @@ test('game generation suppresses premature starter-kit artifacts during building
   });
   const gameIdA = draftA.game.id;
   assert.equal(draftA.game.status, 'draft');
+  const planA = await gatedGamePlan(store.directory, gameIdA, ['building', 'style', 'code', 'meta', 'validate', 'simulate', 'ready']);
+  const validLogic = `export const meta = { minPlayers: 1, maxPlayers: 1, tickRate: 20, serverTick: true };
+export function setup(ctx, players) { return { scores: Object.fromEntries(players.map(id => [id, 0])) }; }
+export function validateAction(state, playerId, action, ctx) { return Object.hasOwn(state.scores, playerId) && action?.type === 'score'; }
+export function applyAction(state, playerId, action, ctx) { if (playerId && action?.type === 'score') state.scores[playerId]++; return state; }
+export function viewFor(state, playerId, ctx) { return { scores: state.scores, you: playerId }; }
+export function isGameOver(state, ctx) { return { over: false }; }`;
 
   let turnCount = 0;
   let capturedSnapshots: Array<{ step: string; count: number; active?: string }> = [];
@@ -1139,21 +1172,24 @@ test('game generation suppresses premature starter-kit artifacts during building
           });
         } else {
           queueMicrotask(() => {
-            this.onNotification({
-              id: 311,
-              method: 'item/tool/call',
-              params: {
-                callId: 'sg-4',
-                tool: 'openmotion_game_write_files',
-                arguments: {
-                  id: gameIdA,
-                  files: [
-                    { path: 'index.html', content: '<!doctype html><title>Celestial Star Journey</title><canvas id="sky"></canvas>' },
-                    { path: 'logic.js', content: 'export const version = 2;' },
-                  ],
+            void (async () => {
+              this.onNotification({
+                id: 311,
+                method: 'item/tool/call',
+                params: {
+                  callId: 'sg-4',
+                  tool: 'openmotion_game_write_files',
+                  arguments: {
+                    id: gameIdA,
+                    files: [
+                      { path: 'index.html', content: '<!doctype html><title>Celestial Star Journey</title><canvas id="sky"></canvas>' },
+                      { path: 'logic.js', content: validLogic },
+                    ],
+                    ...await planA.gate('code'),
+                  },
                 },
-              },
-            });
+              });
+            })();
           });
         }
         return { turn: { id: `turn-staged-${turnCount}` } };
@@ -1167,17 +1203,17 @@ test('game generation suppresses premature starter-kit artifacts during building
         this.onNotification(nextMsg);
       };
       if (payload.id === 301) {
-        void recordAndSend('after_read', {
+        void (async () => recordAndSend('after_read', {
           id: 302,
           method: 'item/tool/call',
           params: {
             callId: 'sg-2',
             tool: 'openmotion_game_set_status',
-            arguments: { id: gameIdA, status: 'building' },
+            arguments: { id: gameIdA, status: 'building', ...await planA.gate('building') },
           },
-        });
+        }))();
       } else if (payload.id === 302) {
-        void recordAndSend('after_building', {
+        void (async () => recordAndSend('after_building', {
           id: 303,
           method: 'item/tool/call',
           params: {
@@ -1186,16 +1222,17 @@ test('game generation suppresses premature starter-kit artifacts during building
             arguments: {
               id: gameIdA,
               files: [{ path: 'design/style.md', content: '# Visual Style\nWarm gouache starfields.' }],
+              ...await planA.gate('style'),
             },
           },
-        });
+        }))();
       } else if (payload.id === 303) {
         void recordAndSend('after_style_md', {
           method: 'turn/completed',
           params: { turn: { id: 'turn-staged-1', status: 'completed' } },
         });
       } else if (payload.id === 311) {
-        void recordAndSend('after_code_still_building', {
+        void (async () => recordAndSend('after_code_still_building', {
           id: 312,
           method: 'item/tool/call',
           params: {
@@ -1205,20 +1242,41 @@ test('game generation suppresses premature starter-kit artifacts during building
               id: gameIdA,
               title: 'Celestial Star Journey',
               description: 'Gouache planet hopping adventure',
+              ...await planA.gate('meta'),
             },
           },
-        });
+        }))();
       } else if (payload.id === 312) {
-        void recordAndSend('after_meta_still_building', {
+        void (async () => recordAndSend('after_meta_still_building', {
           id: 313,
           method: 'item/tool/call',
           params: {
             callId: 'sg-6',
-            tool: 'openmotion_game_set_status',
-            arguments: { id: gameIdA, status: 'ready' },
+            tool: 'openmotion_game_validate',
+            arguments: { id: gameIdA, ...await planA.gate('validate') },
           },
-        });
+        }))();
       } else if (payload.id === 313) {
+        void (async () => recordAndSend('after_validate_still_building', {
+          id: 314,
+          method: 'item/tool/call',
+          params: {
+            callId: 'sg-7',
+            tool: 'openmotion_game_simulate',
+            arguments: { id: gameIdA, players: 1, scripts: 'idle', maxTicks: 10, ...await planA.gate('simulate') },
+          },
+        }))();
+      } else if (payload.id === 314) {
+        void (async () => recordAndSend('after_simulate_still_building', {
+          id: 315,
+          method: 'item/tool/call',
+          params: {
+            callId: 'sg-8',
+            tool: 'openmotion_game_set_status',
+            arguments: { id: gameIdA, status: 'ready', ...await planA.gate('ready') },
+          },
+        }))();
+      } else if (payload.id === 315) {
         void recordAndSend('after_ready', {
           method: 'turn/completed',
           params: { turn: { id: 'turn-staged-2', status: 'completed' } },
@@ -1250,7 +1308,7 @@ test('game generation suppresses premature starter-kit artifacts during building
     phase1: () => phase1,
   });
 
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 400; i++) {
     const snap = await serviceRef.get(chatIdA);
     if (snap.state === 'idle' || snap.state === 'failed') break;
     await new Promise(resolve => setTimeout(resolve, 15));
@@ -1276,7 +1334,7 @@ test('game generation suppresses premature starter-kit artifacts during building
     phase1: () => phase1,
   });
 
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 400; i++) {
     const snap = await serviceRef.get(chatIdA);
     if (snap.state === 'idle' || snap.state === 'failed') break;
     await new Promise(resolve => setTimeout(resolve, 15));
@@ -1304,6 +1362,7 @@ test('game generation suppresses premature starter-kit artifacts during building
     multiplayer: false,
   });
   const gameIdB = draftB.game.id;
+  const planB = await gatedGamePlan(store.directory, gameIdB, ['code']);
 
   class ForgotPresentRpc {
     onNotification: (msg: any) => void;
@@ -1315,21 +1374,24 @@ test('game generation suppresses premature starter-kit artifacts during building
       if (method === 'thread/start') return { thread: { id: 'thread-forgot-present' } };
       if (method === 'turn/start') {
         queueMicrotask(() => {
-          this.onNotification({
-            id: 401,
-            method: 'item/tool/call',
-            params: {
-              callId: 'fp-1',
-              tool: 'openmotion_game_write_files',
-              arguments: {
-                id: gameIdB,
-                files: [
-                  { path: 'index.html', content: '<!doctype html><canvas id="breakout"></canvas>' },
-                  { path: 'client.js', content: 'console.log("ready");' },
-                ],
+          void (async () => {
+            this.onNotification({
+              id: 401,
+              method: 'item/tool/call',
+              params: {
+                callId: 'fp-1',
+                tool: 'openmotion_game_write_files',
+                arguments: {
+                  id: gameIdB,
+                  files: [
+                    { path: 'index.html', content: '<!doctype html><canvas id="breakout"></canvas>' },
+                    { path: 'client.js', content: 'console.log("ready");' },
+                  ],
+                  ...await planB.gate('code'),
+                },
               },
-            },
-          });
+            });
+          })();
         });
         return { turn: { id: 'turn-forgot-present' } };
       }
@@ -1376,6 +1438,7 @@ test('game generation suppresses premature starter-kit artifacts during building
   const autoPresented = doneB.artifacts.find(item => item.id === `game:${gameIdB}`);
   assert.ok(autoPresented);
   assert.ok((autoPresented.presentedAt ?? 0) > 0);
+  assert.equal((await gameProjectsFor(store.directory).get(gameIdB)).status, 'draft');
   await serviceB.close();
 }));
 
@@ -4269,7 +4332,7 @@ test('SuperAgentConversations.recordFeedback persists per-turn ratings/reasons, 
   tracking.close();
 }));
 
-test('Super Agent ignores read-only openmotion_game_get on unrelated ready games and promotes building games to ready on present and clean turn end', () => fixture(async store => {
+test('Super Agent ignores read-only openmotion_game_get on unrelated ready games and does not promote building games to ready on present or clean turn end', () => fixture(async store => {
   const games = gameProjectsFor(store.directory);
   const createdTarget = await games.create({
     prompt: 'Rainy temple 3D boss duel',
@@ -4278,6 +4341,7 @@ test('Super Agent ignores read-only openmotion_game_get on unrelated ready games
     multiplayer: false,
   });
   const targetId = createdTarget.game.id;
+  const targetPlan = await gatedGamePlan(store.directory, targetId, ['building', 'write', 'doc']);
 
   const createdRef = await games.create({
     prompt: 'Reference 3D archer template',
@@ -4313,15 +4377,17 @@ test('Super Agent ignores read-only openmotion_game_get on unrelated ready games
         GameLeakAndStatusRpc.turnCount += 1;
         if (GameLeakAndStatusRpc.turnCount === 1) {
           queueMicrotask(() => {
-            this.onNotification({
-              id: 301,
-              method: 'item/tool/call',
-              params: {
-                callId: 'gl-1',
-                tool: 'openmotion_game_set_status',
-                arguments: { id: targetId, status: 'building' },
-              },
-            });
+            void (async () => {
+              this.onNotification({
+                id: 301,
+                method: 'item/tool/call',
+                params: {
+                  callId: 'gl-1',
+                  tool: 'openmotion_game_set_status',
+                  arguments: { id: targetId, status: 'building', ...await targetPlan.gate('building') },
+                },
+              });
+            })();
           });
           return { turn: { id: 'turn-game-leak-1' } };
         }
@@ -4359,21 +4425,24 @@ test('Super Agent ignores read-only openmotion_game_get on unrelated ready games
       }
       if (payload.id === 302) {
         queueMicrotask(() => {
-          this.onNotification({
-            id: 303,
-            method: 'item/tool/call',
-            params: {
-              callId: 'gl-3',
-              tool: 'openmotion_game_write_files',
-              arguments: {
-                id: targetId,
-                files: [
-                  { path: 'index.html', content: '<!doctype html><canvas id="c"></canvas><script src="./client.js"></script>' },
-                  { path: 'client.js', content: 'window.__RAIN_TEMPLE__ = true;' },
-                ],
+          void (async () => {
+            this.onNotification({
+              id: 303,
+              method: 'item/tool/call',
+              params: {
+                callId: 'gl-3',
+                tool: 'openmotion_game_write_files',
+                arguments: {
+                  id: targetId,
+                  files: [
+                    { path: 'index.html', content: '<!doctype html><canvas id="c"></canvas><script src="./client.js"></script>' },
+                    { path: 'client.js', content: 'window.__RAIN_TEMPLE__ = true;' },
+                  ],
+                  ...await targetPlan.gate('write'),
+                },
               },
-            },
-          });
+            });
+          })();
         });
       }
       if (payload.id === 303) {
@@ -4391,22 +4460,25 @@ test('Super Agent ignores read-only openmotion_game_get on unrelated ready games
         });
       }
       if (payload.id === 304) {
-        // Late doc write demotes status back to building; agent forgets to call set_status("ready") before completing turn.
+        // Late doc write keeps the game in building; presentation and turn completion must not fabricate ready evidence.
         queueMicrotask(() => {
-          this.onNotification({
-            id: 305,
-            method: 'item/tool/call',
-            params: {
-              callId: 'gl-5',
-              tool: 'openmotion_game_write_files',
-              arguments: {
-                id: targetId,
-                files: [
-                  { path: 'design/verification.md', content: '# Verified\nPassed playtest.' },
-                ],
+          void (async () => {
+            this.onNotification({
+              id: 305,
+              method: 'item/tool/call',
+              params: {
+                callId: 'gl-5',
+                tool: 'openmotion_game_write_files',
+                arguments: {
+                  id: targetId,
+                  files: [
+                    { path: 'design/verification.md', content: '# Verified\nPassed playtest.' },
+                  ],
+                  ...await targetPlan.gate('doc'),
+                },
               },
-            },
-          });
+            });
+          })();
         });
       }
       if (payload.id === 305) {
@@ -4474,9 +4546,9 @@ test('Super Agent ignores read-only openmotion_game_get on unrelated ready games
     assert.equal(done.artifacts.some(item => item.projectId === refId || item.id === `game:${refId}`), false);
     const targetArtifact = done.artifacts.find(item => item.projectId === targetId);
     assert.ok(targetArtifact);
-    // Target game must be promoted out of building -> ready when the turn finishes cleanly, preserving custom title.
+    // Presentation and clean turn completion preserve the custom title without promoting building -> ready.
     const finalGame = await games.get(targetId);
-    assert.equal(finalGame.status, 'ready');
+    assert.equal(finalGame.status, 'building');
     assert.equal(targetArtifact.revision, finalGame.updatedAt);
     assert.equal(targetArtifact.title, 'Rain Temple · Play');
 
