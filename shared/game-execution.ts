@@ -1,6 +1,6 @@
 export type ExecutionEngine = 'web' | 'godot';
 export type ExecutionTaskStatus = 'pending' | 'approved' | 'completed' | 'rejected';
-export type EvidenceKind = 'validation' | 'simulation' | 'playtest' | 'godot-validation';
+export type EvidenceKind = 'validation' | 'simulation' | 'playtest' | 'godot-validation' | 'godot-runtime-validation';
 
 export type ExecutionApproval = {
   projectId: string;

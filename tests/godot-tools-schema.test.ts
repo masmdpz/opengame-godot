@@ -35,6 +35,19 @@ test('Structured 2D scene building requires a scene tree and the execution gate'
   assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
 });
 
+test('Godot validation exposes optional bounded runtime checks without weakening the gate', () => {
+  const tool = godotTools.find(item => item.name === 'openmotion_godot_validate_project');
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.required, [
+    'id', 'planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId',
+  ]);
+  assert.equal(tool.inputSchema.properties.runtime.type, 'boolean');
+  assert.equal(tool.inputSchema.properties.runtimeIterations.minimum, 1);
+  assert.equal(tool.inputSchema.properties.runtimeIterations.maximum, 600);
+  assert.equal(tool.inputSchema.properties.runtimeTimeoutMs.minimum, 1000);
+  assert.equal(tool.inputSchema.properties.runtimeTimeoutMs.maximum, 300000);
+});
+
 test('Android extension installation requires both artifacts and a valid entry symbol', () => {
   const tool = godotTools.find(item => item.name === 'openmotion_godot_install_android_arm64_extension');
   assert.ok(tool);

@@ -5,7 +5,11 @@ on:
     paths:
       - "godot-projects.ts"
       - "shared/godot-tools.ts"
+      - "shared/game-execution.ts"
+      - "gateway/game-execution.ts"
       - "tests/godot-projects.test.ts"
+      - "tests/godot-tools-schema.test.ts"
+      - "tests/game-execution.test.ts"
       - "mcp-tools.ts"
       - "docs/godot-adapter-mvp.md"
       - "skills/opengame/SKILL.md"
@@ -18,7 +22,11 @@ on:
     paths:
       - "godot-projects.ts"
       - "shared/godot-tools.ts"
+      - "shared/game-execution.ts"
+      - "gateway/game-execution.ts"
       - "tests/godot-projects.test.ts"
+      - "tests/godot-tools-schema.test.ts"
+      - "tests/game-execution.test.ts"
       - "mcp-tools.ts"
       - "docs/godot-adapter-mvp.md"
       - "skills/opengame/SKILL.md"
@@ -45,7 +53,7 @@ jobs:
         with:
           node-version: "26.11.1"
       - name: Run adapter tests
-        run: node --experimental-strip-types --test tests/godot-projects.test.ts tests/godot-tools-schema.test.ts
+        run: node --experimental-strip-types --test tests/godot-projects.test.ts tests/godot-tools-schema.test.ts tests/game-execution.test.ts
 
   backend-typecheck:
     name: OpenGame backend TypeScript typecheck

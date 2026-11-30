@@ -118,8 +118,14 @@ export const godotTools = [
   {
     name: 'openmotion_godot_validate_project',
     title: 'OpenGame · Validate Godot Project',
-    description: 'Run static checks for project.godot, its main scene, scene resource references and declared Android ARM64 GDExtension library paths. This is not an engine parser or runtime test.',
-    inputSchema: object({ id: projectId, ...executionGateProperties }, ['id', ...executionGateRequired]),
+    description: 'Run static checks for project.godot, its main scene, scene resource references and declared Android ARM64 GDExtension library paths. Set runtime=true to also run headless Godot import and main-scene boot validation in a temporary copy when a Godot binary is configured with OPENGAME_GODOT_BIN or available as godot/godot4 on PATH; runtime validation records separate revision-bound evidence and reports unavailable when no binary can be used.',
+    inputSchema: object({
+      id: projectId,
+      ...executionGateProperties,
+      runtime: { type: 'boolean', description: 'When true, run headless Godot runtime validation after static checks pass.' },
+      runtimeIterations: { type: 'integer', minimum: 1, maximum: 600, description: 'Main-scene iterations for the headless boot check; defaults to 5.' },
+      runtimeTimeoutMs: { type: 'integer', minimum: 1000, maximum: 300000, description: 'Per-command timeout for headless Godot checks; defaults to 120000.' },
+    }, ['id', ...executionGateRequired]),
     annotations: writes,
   },
 ];

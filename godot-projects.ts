@@ -1,5 +1,8 @@
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, open as openFile, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, chmod, copyFile, lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { atomicJson, cloneFile, fileHash, jsonFile } from './phase1-versions.ts';
 import { GameExecutionStore } from './gateway/game-execution.ts';
@@ -7,6 +10,11 @@ import { GameExecutionStore } from './gateway/game-execution.ts';
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_BATCH_BYTES = 8 * 1024 * 1024;
 const MAX_INVENTORY_FILES = 500;
+const GODOT_RUNTIME_DEFAULT_TIMEOUT_MS = 120_000;
+const GODOT_RUNTIME_MAX_TIMEOUT_MS = 300_000;
+const GODOT_RUNTIME_MAX_OUTPUT_BYTES = 64 * 1024;
+const GODOT_RUNTIME_MAX_FILES = 5000;
+const GODOT_RUNTIME_MAX_BYTES = 512 * 1024 * 1024;
 const WRITABLE_EXTENSIONS = new Set([
   '.godot', '.tscn', '.gd', '.tres', '.gdshader', '.gdextension',
   '.cfg', '.json', '.md', '.txt', '.svg', '.csv', '.import',
@@ -248,6 +256,269 @@ async function projectRevision(directory: string): Promise<string> {
     engineVersion: metadata.engineVersion ?? null,
     files,
   })).digest('hex');
+}
+
+type GodotRuntimeOptions = { requested: boolean; iterations: number; timeoutMs: number };
+
+function godotRuntimeOptions(args: Record<string, unknown>): GodotRuntimeOptions {
+  if (args.runtime !== undefined && typeof args.runtime !== 'boolean') {
+    throw new Error('runtime must be a boolean when supplied');
+  }
+  const iterations = args.runtimeIterations === undefined ? 5 : args.runtimeIterations;
+  if (!Number.isInteger(iterations) || (iterations as number) < 1 || (iterations as number) > 600) {
+    throw new Error('runtimeIterations must be an integer between 1 and 600');
+  }
+  const timeoutMs = args.runtimeTimeoutMs === undefined ? GODOT_RUNTIME_DEFAULT_TIMEOUT_MS : args.runtimeTimeoutMs;
+  if (!Number.isInteger(timeoutMs) || (timeoutMs as number) < 1000 || (timeoutMs as number) > GODOT_RUNTIME_MAX_TIMEOUT_MS) {
+    throw new Error('runtimeTimeoutMs must be an integer between 1000 and 300000');
+  }
+  return { requested: args.runtime === true, iterations: iterations as number, timeoutMs: timeoutMs as number };
+}
+
+type GodotRuntimeCommand = {
+  name: 'version' | 'import' | 'boot';
+  args: string[];
+  exitCode: number | null;
+  signal: string | null;
+  timedOut: boolean;
+  durationMs: number;
+  outputBytes: number;
+  outputTail: string;
+  errorLines: string[];
+  warningLines: string[];
+  spawnError?: string;
+};
+
+type GodotRuntimeValidation = {
+  status: 'not_requested' | 'passed' | 'failed' | 'unavailable' | 'timed_out' | 'skipped';
+  iterations: number;
+  timeoutMs: number;
+  binary?: { source: 'env' | 'path'; name: string; version?: string };
+  copiedFiles?: number;
+  copiedBytes?: number;
+  commands: GodotRuntimeCommand[];
+  errors: string[];
+  warnings: string[];
+};
+
+async function executableFile(candidate: string): Promise<boolean> {
+  try {
+    const info = await stat(candidate);
+    if (!info.isFile()) return false;
+    await access(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveGodotBinary(): Promise<{ path: string; source: 'env' | 'path'; name: string } | { error: string }> {
+  const configured = process.env.OPENGAME_GODOT_BIN?.trim();
+  if (configured) {
+    if (!path.isAbsolute(configured)) return { error: 'OPENGAME_GODOT_BIN must be an absolute path to a Godot executable' };
+    const resolved = path.resolve(configured);
+    if (!(await executableFile(resolved))) return { error: 'OPENGAME_GODOT_BIN does not point to an executable file' };
+    return { path: resolved, source: 'env', name: path.basename(resolved) };
+  }
+  const names = process.platform === 'win32' ? ['godot.exe', 'godot4.exe', 'godot', 'godot4'] : ['godot', 'godot4'];
+  for (const directory of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!directory) continue;
+    for (const name of names) {
+      const candidate = path.join(directory, name);
+      if (await executableFile(candidate)) return { path: candidate, source: 'path', name };
+    }
+  }
+  return { error: 'No Godot executable was found through OPENGAME_GODOT_BIN or PATH (godot/godot4)' };
+}
+
+function redactRuntimeText(text: string, replacements: Array<[string, string]>): string {
+  let redacted = text;
+  for (const [from, to] of replacements) {
+    if (from) redacted = redacted.split(from).join(to);
+  }
+  return redacted;
+}
+
+function runtimeOutputLines(output: string, pattern: RegExp): string[] {
+  const lines: string[] = [];
+  for (const raw of output.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || !pattern.test(line)) continue;
+    const truncated = line.length > 300 ? line.slice(0, 297) + '...' : line;
+    if (!lines.includes(truncated)) lines.push(truncated);
+    if (lines.length >= 20) break;
+  }
+  return lines;
+}
+
+function analyzeRuntimeOutput(output: string) {
+  return {
+    errorLines: runtimeOutputLines(output, /(SCRIPT ERROR|Parse Error|ERROR):|Failed loading resource|Failed to load|Resource file not found|Cannot open file|Could not load|Failed to instantiate|Invalid scene/i),
+    warningLines: runtimeOutputLines(output, /WARNING:/i),
+  };
+}
+
+async function runGodotCommand(binary: string, args: string[], options: { timeoutMs: number; cwd: string; env: NodeJS.ProcessEnv }) {
+  const startedAt = Date.now();
+  return new Promise<{ exitCode: number | null; signal: string | null; timedOut: boolean; durationMs: number; outputTail: string; outputBytes: number; spawnError?: string }>(resolve => {
+    const child = spawn(binary, args, { cwd: options.cwd, env: options.env, shell: false, windowsHide: true, detached: process.platform !== 'win32' });
+    let output = Buffer.alloc(0);
+    let outputBytes = 0;
+    let timedOut = false;
+    let finished = false;
+    let spawnError: string | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (exitCode: number | null, signal: string | null) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve({
+        exitCode,
+        signal,
+        timedOut,
+        durationMs: Date.now() - startedAt,
+        outputTail: output.toString('utf8'),
+        outputBytes,
+        ...(spawnError ? { spawnError } : {}),
+      });
+    };
+    const append = (chunk: Buffer) => {
+      outputBytes += chunk.length;
+      output = Buffer.concat([output, chunk]);
+      if (output.length > GODOT_RUNTIME_MAX_OUTPUT_BYTES) output = output.subarray(output.length - GODOT_RUNTIME_MAX_OUTPUT_BYTES);
+    };
+    child.stdout?.on('data', append);
+    child.stderr?.on('data', append);
+    child.on('error', error => {
+      spawnError = error instanceof Error ? error.message : String(error);
+      finish(null, null);
+    });
+    child.on('close', (code, signal) => finish(code, signal));
+    const killChild = (signal: NodeJS.Signals) => {
+      try {
+        if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch {
+        child.kill(signal);
+      }
+    };
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      killChild('SIGTERM');
+      killTimer = setTimeout(() => killChild('SIGKILL'), 500);
+    }, options.timeoutMs);
+  });
+}
+
+async function copyGodotProjectSnapshot(directory: string, target: string) {
+  const files = await revisionFiles(directory);
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  if (files.length > GODOT_RUNTIME_MAX_FILES || totalBytes > GODOT_RUNTIME_MAX_BYTES) {
+    throw new Error(`Godot runtime snapshot exceeds the bounded copy limit (${files.length} files, ${totalBytes} bytes)`);
+  }
+  await mkdir(target, { recursive: true });
+  for (const file of files) {
+    const source = path.join(directory, ...file.path.split('/'));
+    const destination = path.join(target, ...file.path.split('/'));
+    await mkdir(path.dirname(destination), { recursive: true });
+    await copyFile(source, destination);
+    if (destination.toLowerCase().endsWith('.so')) await chmod(destination, 0o755).catch(() => {});
+  }
+  return { fileCount: files.length, totalBytes };
+}
+
+async function runGodotRuntimeValidation(directory: string, expectedRevision: string, options: GodotRuntimeOptions): Promise<GodotRuntimeValidation> {
+  const base: GodotRuntimeValidation = {
+    status: 'unavailable',
+    iterations: options.iterations,
+    timeoutMs: options.timeoutMs,
+    commands: [],
+    errors: [],
+    warnings: [],
+  };
+  const resolved = await resolveGodotBinary();
+  if ('error' in resolved) return { ...base, errors: ['GODOT_BINARY_UNAVAILABLE: ' + resolved.error] };
+
+  let runtimeRoot: string | null = null;
+  try {
+    runtimeRoot = await mkdtemp(path.join(os.tmpdir(), 'opengame-godot-runtime-'));
+    const projectCopy = path.join(runtimeRoot, 'project');
+    const homeDirectory = path.join(runtimeRoot, 'home');
+    await mkdir(homeDirectory, { recursive: true });
+    const snapshot = await copyGodotProjectSnapshot(directory, projectCopy);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...(process.platform === 'win32' ? {} : {
+        HOME: homeDirectory,
+        XDG_DATA_HOME: path.join(homeDirectory, '.local', 'share'),
+        XDG_CONFIG_HOME: path.join(homeDirectory, '.config'),
+        XDG_CACHE_HOME: path.join(homeDirectory, '.cache'),
+      }),
+    };
+    const replacements: Array<[string, string]> = [[projectCopy, '<project-copy>'], [resolved.path, resolved.name], [runtimeRoot, '<runtime-temp>']];
+    const commands: GodotRuntimeCommand[] = [];
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    const runStep = async (name: GodotRuntimeCommand['name'], args: string[], publicArgs: string[], timeoutMs: number) => {
+      const raw = await runGodotCommand(resolved.path, args, { timeoutMs, cwd: projectCopy, env });
+      const outputTail = redactRuntimeText(raw.outputTail, replacements).slice(-4000);
+      const analyzed = analyzeRuntimeOutput(outputTail);
+      const command: GodotRuntimeCommand = {
+        name,
+        args: publicArgs,
+        exitCode: raw.exitCode,
+        signal: raw.signal,
+        timedOut: raw.timedOut,
+        durationMs: raw.durationMs,
+        outputBytes: raw.outputBytes,
+        outputTail,
+        errorLines: analyzed.errorLines,
+        warningLines: analyzed.warningLines,
+        ...(raw.spawnError ? { spawnError: redactRuntimeText(raw.spawnError, replacements) } : {}),
+      };
+      commands.push(command);
+      warnings.push(...analyzed.warningLines.map(line => `Godot ${name} warning: ${line}`));
+      if (raw.spawnError) errors.push(`GODOT_BINARY_UNAVAILABLE: failed to start Godot ${name} command: ${command.spawnError}`);
+      else if (raw.timedOut) errors.push(`Godot ${name} command timed out after ${timeoutMs} ms`);
+      else if (raw.exitCode !== 0) errors.push(`Godot ${name} command exited with code ${raw.exitCode ?? 'unknown'}${raw.signal ? ` (signal ${raw.signal})` : ''}`);
+      errors.push(...analyzed.errorLines.map(line => `Godot ${name} error: ${line}`));
+      return command;
+    };
+
+    const versionCommand = await runStep('version', ['--version'], ['--version'], Math.min(10_000, options.timeoutMs));
+    const version = versionCommand.outputTail.split(/\r?\n/).map(line => line.trim()).find(Boolean)?.slice(0, 120);
+    if (!errors.length) await runStep('import', ['--headless', '--path', projectCopy, '--import'], ['--headless', '--path', '<project-copy>', '--import'], options.timeoutMs);
+    if (!errors.length) await runStep('boot', ['--headless', '--path', projectCopy, '--quit-after', String(options.iterations)], ['--headless', '--path', '<project-copy>', '--quit-after', String(options.iterations)], options.timeoutMs);
+    if (await projectRevision(directory) !== expectedRevision) {
+      errors.push('Godot runtime validation changed the original project revision; runtime checks must run only in the temporary copy');
+    }
+    const uniqueErrors = [...new Set(errors)];
+    const uniqueWarnings = [...new Set(warnings)].slice(0, 20);
+    const timedOut = commands.some(command => command.timedOut);
+    const unavailable = uniqueErrors.some(error => error.startsWith('GODOT_BINARY_UNAVAILABLE'));
+    return {
+      status: uniqueErrors.length ? (timedOut ? 'timed_out' : unavailable ? 'unavailable' : 'failed') : 'passed',
+      iterations: options.iterations,
+      timeoutMs: options.timeoutMs,
+      binary: { source: resolved.source, name: resolved.name, ...(version ? { version } : {}) },
+      copiedFiles: snapshot.fileCount,
+      copiedBytes: snapshot.totalBytes,
+      commands,
+      errors: uniqueErrors,
+      warnings: uniqueWarnings,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ...base,
+      binary: { source: resolved.source, name: resolved.name },
+      status: message.includes('snapshot exceeds') ? 'unavailable' : 'failed',
+      errors: ['Godot runtime validation failed before completion: ' + message],
+    };
+  } finally {
+    if (runtimeRoot) await rm(runtimeRoot, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 type GodotChange = { path: string; content?: string; source?: string };
@@ -1076,20 +1347,64 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
           if (!/renderer\/rendering_method(?:\.mobile)?\s*=\s*"gl_compatibility"/.test(projectText)) {
             warnings.push('Compatibility renderer is not explicitly configured; test performance on the target Android device.');
           }
-          warnings.push('Static validation only: open the project in Godot 4.7 to check engine parsing and runtime behavior.');
+          const runtimeOptions = godotRuntimeOptions(args);
+          let runtime: GodotRuntimeValidation = {
+            status: 'not_requested',
+            iterations: runtimeOptions.iterations,
+            timeoutMs: runtimeOptions.timeoutMs,
+            commands: [],
+            errors: [],
+            warnings: [],
+          };
+          if (runtimeOptions.requested) {
+            if (errors.length) {
+              runtime = { ...runtime, status: 'skipped', errors: ['Godot runtime validation skipped because static validation failed'] };
+              warnings.push('Godot runtime validation was requested but skipped because static validation failed.');
+            } else {
+              const revisionBeforeRuntime = await projectRevision(directory);
+              runtime = await runGodotRuntimeValidation(directory, revisionBeforeRuntime, runtimeOptions);
+              errors.push(...runtime.errors);
+              warnings.push(...runtime.warnings);
+              if (runtime.status === 'passed') {
+                warnings.push('Godot headless runtime validation passed for import and main-scene boot in a temporary copy; gameplay, visual output, Android export, and on-device GDExtension loading remain separate checks.');
+              }
+            }
+          } else {
+            warnings.push('Static validation only: open the project in Godot 4.7 to check engine parsing and runtime behavior.');
+          }
           const revision = await projectRevision(directory);
-          return { id: args.id, revision, ok: errors.length === 0, errors, warnings, fileCount: allFiles.length, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision } };
+          return { id: args.id, revision, ok: errors.length === 0, errors, warnings, fileCount: allFiles.length, runtime, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision } };
         },
       });
       if (!replayed) {
         await store.recordEvidenceAndComplete({
           gate,
           projectRevision: result.revision,
-          kind: 'godot-validation',
+          kind: result.runtime.status === 'not_requested' ? 'godot-validation' : 'godot-runtime-validation',
           passed: Boolean(result.ok),
           diagnostics: result.errors,
           warnings: result.warnings,
-          details: { fileCount: result.fileCount, errors: result.errors.length, warnings: result.warnings.length },
+          details: {
+            fileCount: result.fileCount,
+            errors: result.errors.length,
+            warnings: result.warnings.length,
+            runtime: {
+              status: result.runtime.status,
+              binary: result.runtime.binary ?? null,
+              copiedFiles: result.runtime.copiedFiles ?? null,
+              copiedBytes: result.runtime.copiedBytes ?? null,
+              commands: result.runtime.commands.map(command => ({
+                name: command.name,
+                exitCode: command.exitCode,
+                signal: command.signal,
+                timedOut: command.timedOut,
+                durationMs: command.durationMs,
+                outputBytes: command.outputBytes,
+                errorLines: command.errorLines.length,
+                warningLines: command.warningLines.length,
+              })),
+            },
+          },
         });
       }
       return replayed ? { ...result, replayed: true } : result;

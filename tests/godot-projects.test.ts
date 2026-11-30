@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,6 +39,57 @@ async function godotExecution(workspace: string, projectId: string) {
     },
   };
 }
+
+async function withGodotBinary(binary: string, run: () => Promise<void>) {
+  const previous = process.env.OPENGAME_GODOT_BIN;
+  process.env.OPENGAME_GODOT_BIN = binary;
+  try { await run(); }
+  finally {
+    if (previous === undefined) delete process.env.OPENGAME_GODOT_BIN;
+    else process.env.OPENGAME_GODOT_BIN = previous;
+  }
+}
+
+async function fakeGodotBinary(workspace: string, body: string) {
+  const directory = path.join(workspace, 'fake-godot');
+  await mkdir(directory, { recursive: true });
+  const binary = path.join(directory, 'godot');
+  await writeFile(binary, body);
+  await chmod(binary, 0o755);
+  return binary;
+}
+
+const fakeGodotPass = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "4.7.2.stable.official"
+  exit 0
+fi
+project=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "--path" ]; then project="$arg"; fi
+  previous="$arg"
+done
+if [ -z "$project" ] || [ ! -f "$project/project.godot" ]; then
+  echo "ERROR: missing project" >&2
+  exit 2
+fi
+case " $* " in
+  *" --import "*)
+    mkdir -p "$project/.godot"
+    echo imported > "$project/.godot/imported.txt"
+    echo "import ok"
+    ;;
+  *" --quit-after "*)
+    echo "boot ok"
+    ;;
+  *)
+    echo "ERROR: unexpected args $*" >&2
+    exit 3
+    ;;
+esac
+exit 0
+`;
 
 test('Godot MCP creates a valid starter project and reads its source files', () => temporaryWorkspace(async workspace => {
   const samplePlan = await godotExecution(workspace, 'sample-game');
@@ -354,6 +405,76 @@ test('Godot validation reports undefined scene resource references', () => tempo
   const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'graph-game', ...await plan.gate('validate') }, workspace) as any;
   assert.equal(validation.ok, false);
   assert.ok(validation.errors.some((error: string) => error.includes('references undefined SubResource: MissingShape_1')));
+}));
+
+test('Godot runtime validation reports unavailable when the configured binary cannot be used', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'runtime-missing');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'runtime-missing', ...plan.createGate }, workspace);
+  await withGodotBinary(path.join(workspace, 'missing-godot'), async () => {
+    const validation = await dispatchGodotTool('motion_godot_validate_project', {
+      id: 'runtime-missing', ...await plan.gate('validate'), runtime: true, runtimeIterations: 2, runtimeTimeoutMs: 5000,
+    }, workspace) as any;
+    assert.equal(validation.ok, false);
+    assert.equal(validation.runtime.status, 'unavailable');
+    assert.ok(validation.errors.some((error: string) => error.includes('GODOT_BINARY_UNAVAILABLE')));
+  });
+  const savedPlan = await new GameExecutionStore(workspace).getPlan(plan.plan.id);
+  assert.ok(savedPlan.evidence.some(item => item.kind === 'godot-runtime-validation' && item.passed === false));
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_validate_project', { id: 'runtime-missing', ...await plan.gate('validate'), runtime: true, runtimeIterations: 0 }, workspace),
+    /runtimeIterations must be an integer/,
+  );
+}));
+
+test('Godot runtime validation runs import and boot checks in a temporary copy', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'runtime-pass');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'runtime-pass', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'runtime-pass' }, workspace) as any;
+  const binary = await fakeGodotBinary(workspace, fakeGodotPass);
+  await withGodotBinary(binary, async () => {
+    const validation = await dispatchGodotTool('motion_godot_validate_project', {
+      id: 'runtime-pass', ...await plan.gate('validate'), runtime: true, runtimeIterations: 3, runtimeTimeoutMs: 5000,
+    }, workspace) as any;
+    assert.equal(validation.ok, true, validation.errors.join('; '));
+    assert.equal(validation.runtime.status, 'passed');
+    assert.equal(validation.runtime.binary.source, 'env');
+    assert.match(validation.runtime.binary.version, /4\.7\.2/);
+    assert.deepEqual(validation.runtime.commands.map((command: any) => command.name), ['version', 'import', 'boot']);
+    assert.ok(validation.runtime.copiedFiles >= 3);
+  });
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'runtime-pass' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  await assert.rejects(readFile(path.join(workspace, 'godot-projects', 'runtime-pass', '.godot', 'imported.txt'), 'utf8'), /ENOENT/);
+  const savedPlan = await new GameExecutionStore(workspace).getPlan(plan.plan.id);
+  assert.ok(savedPlan.evidence.some(item => item.kind === 'godot-runtime-validation' && item.passed === true && item.projectRevision === after.revision));
+}));
+
+test('Godot runtime validation fails on script errors even when the process exits zero', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'runtime-error');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'runtime-error', ...plan.createGate }, workspace);
+  const binary = await fakeGodotBinary(workspace, fakeGodotPass.replace('echo "boot ok"', 'echo "SCRIPT ERROR: Parse Error: Expected expression" >&2'));
+  await withGodotBinary(binary, async () => {
+    const validation = await dispatchGodotTool('motion_godot_validate_project', {
+      id: 'runtime-error', ...await plan.gate('validate'), runtime: true, runtimeTimeoutMs: 5000,
+    }, workspace) as any;
+    assert.equal(validation.ok, false);
+    assert.equal(validation.runtime.status, 'failed');
+    assert.ok(validation.errors.some((error: string) => error.includes('Godot boot error: SCRIPT ERROR')));
+  });
+}));
+
+test('Godot runtime validation times out a hanging headless command', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'runtime-timeout');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'runtime-timeout', ...plan.createGate }, workspace);
+  const binary = await fakeGodotBinary(workspace, fakeGodotPass.replace('echo "import ok"', 'sleep 5'));
+  await withGodotBinary(binary, async () => {
+    const validation = await dispatchGodotTool('motion_godot_validate_project', {
+      id: 'runtime-timeout', ...await plan.gate('validate'), runtime: true, runtimeTimeoutMs: 1000,
+    }, workspace) as any;
+    assert.equal(validation.ok, false);
+    assert.equal(validation.runtime.status, 'timed_out');
+    assert.ok(validation.errors.some((error: string) => error.includes('Godot import command timed out')));
+  });
 }));
 
 test('Godot prepared transaction recovery rolls back partial writes without overwriting foreign changes', () => temporaryWorkspace(async workspace => {
