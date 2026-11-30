@@ -131,6 +131,16 @@ export const godotTools = [
     annotations: writes,
   },
   {
+    name: 'openmotion_godot_export_archive',
+    title: 'OpenGame · Export Godot Project Archive',
+    description: 'Export a revision-bound ZIP archive of a Godot project for handoff or backup. The archive contains the project files under a top-level project folder, excludes hidden editor cache and transaction directories, and is written to the workspace godot-archives folder with a SHA-256 checksum. Requires the execution gate and the exact current project revision; the project itself is not modified.',
+    inputSchema: object({
+      id: projectId,
+      ...executionGateProperties,
+    }, ['id', ...executionGateRequired]),
+    annotations: writes,
+  },
+  {
     name: 'openmotion_godot_validate_project',
     title: 'OpenGame · Validate Godot Project',
     description: 'Run static checks for project.godot, its main scene, scene resource references and declared Android ARM64 GDExtension library paths. Set runtime=true to also run headless Godot import and main-scene boot validation in a temporary copy when a Godot binary is configured with OPENGAME_GODOT_BIN or available as godot/godot4 on PATH; runtime validation records separate revision-bound evidence and reports unavailable when no binary can be used.',

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { dispatchGodotTool } from '../godot-projects.ts';
 import { GameExecutionStore } from '../gateway/game-execution.ts';
+import { readProjectZip } from '../shared/project-zip.ts';
 
 async function temporaryWorkspace(run: (directory: string) => Promise<void>) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'opengame-godot-'));
@@ -25,6 +26,7 @@ async function godotExecution(workspace: string, projectId: string) {
       { id: 'import', title: 'Import asset', dependsOn: ['create'] },
       { id: 'install', title: 'Install', dependsOn: ['create'] },
       { id: 'prepare', title: 'Prepare Android export', dependsOn: ['create'] },
+      { id: 'archive', title: 'Export archive', dependsOn: ['create'] },
       { id: 'validate', title: 'Validate', dependsOn: ['create'] },
     ],
   });
@@ -582,6 +584,53 @@ test('Godot validation reports invalid Android export presets', () => temporaryW
   assert.ok(validation.errors.some((error: string) => error.includes('package/unique_name')));
   assert.ok(validation.errors.some((error: string) => error.includes('version/code')));
   assert.equal(validation.android.presets.length, 1);
+}));
+
+test('Godot archive export writes a revision-bound ZIP without cache or transaction files', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'archive-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'archive-game', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_prepare_android_export', {
+    id: 'archive-game', ...await plan.gate('prepare'),
+    packageName: 'com.example.archivegame', versionName: '1.0', versionCode: 1,
+  }, workspace);
+  const gate = await plan.gate('archive');
+  const archived = await dispatchGodotTool('motion_godot_export_archive', { id: 'archive-game', ...gate }, workspace) as any;
+  assert.equal(archived.filename, 'archive-game.zip');
+  assert.equal(archived.revision, gate.expectedRevision);
+  assert.ok(archived.fileCount >= 6);
+  const bytes = await readFile(archived.archivePath);
+  assert.equal(bytes.length, archived.bytes);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), archived.sha256);
+  const entries = readProjectZip(bytes);
+  for (const expected of [
+    'archive-game/project.godot',
+    'archive-game/main.tscn',
+    'archive-game/scripts/main.gd',
+    'archive-game/export_presets.cfg',
+    'archive-game/icon.svg',
+    'archive-game/project.json',
+  ]) {
+    assert.ok(entries.has(expected), expected);
+  }
+  for (const name of entries.keys()) {
+    assert.ok(!name.includes('.opengame-transactions'), name);
+    assert.ok(!name.includes('/.godot/'), name);
+  }
+  const replayed = await dispatchGodotTool('motion_godot_export_archive', { id: 'archive-game', ...gate }, workspace) as any;
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.archiveId, archived.archiveId);
+  const project = await dispatchGodotTool('motion_godot_get_project', { id: 'archive-game' }, workspace) as any;
+  assert.equal(project.revision, archived.revision);
+}));
+
+test('Godot archive export rejects a stale revision', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'stale-archive');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'stale-archive', ...plan.createGate }, workspace);
+  const gate = await plan.gate('archive');
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_export_archive', { id: 'stale-archive', ...gate, expectedRevision: '0'.repeat(64) }, workspace),
+    /REVISION|revision/,
+  );
 }));
 
 test('Godot prepared transaction recovery rolls back partial writes without overwriting foreign changes', () => temporaryWorkspace(async workspace => {

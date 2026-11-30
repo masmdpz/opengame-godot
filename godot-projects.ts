@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { atomicJson, cloneFile, fileHash, jsonFile } from './phase1-versions.ts';
 import { GameExecutionStore } from './gateway/game-execution.ts';
+import { zip } from './scripts/zip.mjs';
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_BATCH_BYTES = 8 * 1024 * 1024;
@@ -1566,6 +1567,74 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
               'Export a debug APK from the editor and test it on an ARM64 Android device.',
             ],
             execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision },
+          };
+        },
+      });
+      return replayed ? { ...result, replayed: true } : result;
+    });
+  }
+
+  if (name === 'motion_godot_export_archive') {
+    const directory = await projectDirectory(workspace, args.id);
+    assertProjectId(args.id);
+    const gate = godotGate(args, args.id);
+    return lockProject(directory, async () => {
+      const { result, replayed } = await store.runMutation({
+        scope: `godot:${args.id}:export_archive`,
+        gate,
+        input: { operation: 'export_archive', args: stripGodotGate(args) },
+        currentRevision: () => projectRevision(directory),
+        operation: async () => {
+          await recoverTransactions(directory);
+          const files = await revisionFiles(directory);
+          const metadataTarget = path.join(directory, 'project.json');
+          const metadataInfo = await lstat(metadataTarget).catch(() => null);
+          const entries: Array<{ name: string; data: Buffer }> = [];
+          let totalBytes = 0;
+          const addEntry = async (relative: string, expectedHash?: string) => {
+            const data = await readFile(path.join(directory, ...relative.split('/')));
+            if (expectedHash && createHash('sha256').update(data).digest('hex') !== expectedHash) {
+              throw new Error('PROJECT_REVISION_CONFLICT: project changed during archive export: ' + relative);
+            }
+            totalBytes += data.length;
+            if (entries.length >= GODOT_RUNTIME_MAX_FILES || totalBytes > 256 * 1024 * 1024) {
+              throw new Error('GODOT_ARCHIVE_TOO_LARGE: project exceeds the bounded archive limit');
+            }
+            entries.push({ name: `${args.id}/${relative}`, data });
+          };
+          for (const file of files) await addEntry(file.path, file.hash);
+          if (metadataInfo?.isFile()) await addEntry('project.json');
+          entries.sort((a, b) => a.name.localeCompare(b.name));
+          if (await projectRevision(directory) !== gate.expectedRevision) {
+            throw new Error('PROJECT_REVISION_CONFLICT: project changed during archive export');
+          }
+          const bytes = zip(entries) as Buffer;
+          const archiveRoot = path.join(path.resolve(workspace), 'godot-archives', 'files');
+          await mkdir(archiveRoot, { recursive: true, mode: 0o700 });
+          const rootInfo = await lstat(archiveRoot);
+          if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('Godot archive directory is not safe');
+          const archiveId = randomUUID();
+          const archivePath = path.join(archiveRoot, archiveId + '.zip');
+          const temporary = archivePath + '.' + randomUUID() + '.tmp';
+          try {
+            await writeFile(temporary, bytes, { mode: 0o600, flag: 'wx' });
+            await rename(temporary, archivePath);
+          } finally {
+            await rm(temporary, { force: true });
+          }
+          const filename = `${args.id}.zip`;
+          await atomicJson(path.join(archiveRoot, archiveId + '.json'), { filename, projectId: args.id, revision: gate.expectedRevision });
+          return {
+            id: args.id,
+            revision: gate.expectedRevision,
+            archiveId,
+            archivePath,
+            filename,
+            bytes: bytes.length,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+            fileCount: entries.length,
+            note: 'Archive contains the project files under a top-level project folder; hidden editor cache and transaction directories are excluded. Unzip and import project.godot in Godot 4.7.',
+            execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: gate.expectedRevision },
           };
         },
       });

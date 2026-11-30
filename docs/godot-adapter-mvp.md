@@ -11,6 +11,7 @@ This fork adds an initial Godot project workflow alongside the existing HTML/Thr
 - \`openmotion_godot_build_scene\`: generates a deterministic 2D \`.tscn\` scene from a structured node tree with collision-shape SubResources and script/texture ExtResources.
 - \`openmotion_godot_import_asset\`: imports one signature-checked binary asset (PNG, JPEG, WebP, WAV, or Ogg) from a host file path through the gated transaction.
 - \`openmotion_godot_prepare_android_export\`: writes or updates the ARM64 Android preset in \`export_presets.cfg\`, ensures a project icon, and optionally sets handheld orientation, returning a static readiness report without building an APK.
+- \`openmotion_godot_export_archive\`: exports a revision-bound ZIP of the project files (hidden editor cache and transaction directories excluded) to the workspace \`godot-archives/\` folder with a SHA-256 checksum, for handoff or backup.
 - \`openmotion_godot_validate_project\`: performs static structure, scene resource-graph, asset signature, Android ARM64 GDExtension path, and Android export preset checks; with \`runtime: true\`, it also runs bounded headless Godot import and main-scene boot checks in a temporary copy when a Godot binary is available.
 
 Projects are stored under the OpenGame workspace's \`godot-projects/<id>/\` directory, separate from Hyperframes and web-game projects. The Godot tools are exposed in the phase-one MCP profile. Mutations require an approved execution-plan task bound to the project, plan revision, engine, and task, plus the current project revision from the get-project tool and a stable request ID. Multi-file writes and Android ARM64 extension installs run as journaled transactions with rollback and prepared-transaction recovery; rollback refuses to overwrite foreign changes. Validation records persistent evidence bound to the exact project revision; runtime validation uses a separate evidence kind from static validation.
@@ -56,7 +57,7 @@ Validation is static by default. It checks the project configuration, main scene
 ## Next milestones
 
 1. Verify the generated Android preset and a debug APK export with a real Godot 4.7 binary, export templates, and Android SDK/JDK; until then Android export remains unverified.
-2. Add an exportable project archive/download route for the local Studio.
+2. Add a Studio download route for Godot project archives created through MCP.
 3. Integrate the existing \`godot-cpp\` Android ARM64 build workflow as an optional native-extension build target.
 4. Add an optional GDExtension source scaffold and a remote Android ARM64 build handoff.
 5. Add game-generation instructions so the Agent selects Godot explicitly instead of producing HTML/Three.js.
