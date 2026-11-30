@@ -24,6 +24,7 @@ async function godotExecution(workspace: string, projectId: string) {
       { id: 'build', title: 'Build scene', dependsOn: ['create'] },
       { id: 'import', title: 'Import asset', dependsOn: ['create'] },
       { id: 'install', title: 'Install', dependsOn: ['create'] },
+      { id: 'prepare', title: 'Prepare Android export', dependsOn: ['create'] },
       { id: 'validate', title: 'Validate', dependsOn: ['create'] },
     ],
   });
@@ -475,6 +476,112 @@ test('Godot runtime validation times out a hanging headless command', () => temp
     assert.equal(validation.runtime.status, 'timed_out');
     assert.ok(validation.errors.some((error: string) => error.includes('Godot import command timed out')));
   });
+}));
+
+test('Godot Android export preparation writes a gated preset, placeholder icon, and orientation without claiming an APK', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'android-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'android-game', displayName: 'Android Game', ...plan.createGate }, workspace);
+  const prepared = await dispatchGodotTool('motion_godot_prepare_android_export', {
+    id: 'android-game', ...await plan.gate('prepare'),
+    packageName: 'com.example.androidgame', versionName: '1.2.0', versionCode: 12, orientation: 'portrait',
+  }, workspace) as any;
+  assert.equal(prepared.apkBuilt, false);
+  assert.equal(prepared.presetPath, 'export_presets.cfg');
+  assert.equal(prepared.presetIndex, 0);
+  assert.equal(prepared.packageName, 'com.example.androidgame');
+  assert.equal(prepared.versionCode, 12);
+  assert.equal(prepared.orientation, 'portrait');
+  assert.deepEqual(prepared.icon, { path: 'icon.svg', generated: true });
+  assert.equal(prepared.exportPath, './builds/android/android-game.apk');
+  assert.equal(prepared.readiness.exportTemplates, 'unverified');
+  assert.equal(prepared.readiness.signing, 'debug-default');
+  assert.ok(prepared.warnings.some((warning: string) => warning.includes('no APK or AAB was built')));
+
+  const directory = path.join(workspace, 'godot-projects', 'android-game');
+  const presetText = await readFile(path.join(directory, 'export_presets.cfg'), 'utf8');
+  assert.match(presetText, /\[preset\.0\]/);
+  assert.match(presetText, /platform="Android"/);
+  assert.match(presetText, /architectures\/arm64-v8a=true/);
+  assert.match(presetText, /package\/unique_name="com\.example\.androidgame"/);
+  assert.match(presetText, /version\/code=12/);
+  assert.match(presetText, /version\/name="1\.2\.0"/);
+  const projectText = await readFile(path.join(directory, 'project.godot'), 'utf8');
+  assert.match(projectText, /config\/icon="res:\/\/icon\.svg"/);
+  assert.match(projectText, /window\/handheld\/orientation="portrait"/);
+  assert.match(await readFile(path.join(directory, 'icon.svg'), 'utf8'), /<svg/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'android-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+  assert.equal(validation.android.presetPresent, true);
+  assert.equal(validation.android.presets.length, 1);
+  assert.equal(validation.android.presets[0].packageName, 'com.example.androidgame');
+  assert.equal(validation.android.presets[0].arm64, true);
+  assert.ok(validation.warnings.some((warning: string) => warning.includes('Android preset checks are static')));
+}));
+
+test('Godot Android export preparation preserves other presets and reuses an existing icon', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'preset-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'preset-game', ...plan.createGate }, workspace);
+  const customIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#123456"/></svg>\n';
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'preset-game', ...await plan.gate('write'),
+    files: [
+      { path: 'art/launcher.svg', content: customIcon },
+      {
+        path: 'export_presets.cfg',
+        content: '[preset.0]\n\nname="Windows Desktop"\nplatform="Windows Desktop"\nrunnable=true\nexport_path="./builds/windows/preset-game.exe"\n\n[preset.0.options]\n\ncustom_template/debug=""\n\n[preset.1]\n\nname="Android"\nplatform="Android"\nrunnable=true\nexport_path="./old.apk"\n\n[preset.1.options]\n\npackage/unique_name="com.stale.old"\nversion/code=1\nversion/name="0.1"\n',
+      },
+    ],
+  }, workspace);
+  const prepared = await dispatchGodotTool('motion_godot_prepare_android_export', {
+    id: 'preset-game', ...await plan.gate('prepare'),
+    packageName: 'org.example.presetgame', versionName: '2.0', versionCode: 20, iconPath: 'art/launcher.svg',
+  }, workspace) as any;
+  assert.equal(prepared.presetIndex, 1);
+  assert.deepEqual(prepared.icon, { path: 'art/launcher.svg', generated: false });
+  const directory = path.join(workspace, 'godot-projects', 'preset-game');
+  const presetText = await readFile(path.join(directory, 'export_presets.cfg'), 'utf8');
+  assert.match(presetText, /name="Windows Desktop"/);
+  assert.match(presetText, /preset-game\.exe/);
+  assert.match(presetText, /package\/unique_name="org\.example\.presetgame"/);
+  assert.doesNotMatch(presetText, /com\.stale\.old/);
+  assert.equal((presetText.match(/platform="Android"/g) ?? []).length, 1);
+  assert.equal(await readFile(path.join(directory, 'art', 'launcher.svg'), 'utf8'), customIcon);
+  const projectText = await readFile(path.join(directory, 'project.godot'), 'utf8');
+  assert.match(projectText, /config\/icon="res:\/\/art\/launcher\.svg"/);
+}));
+
+test('Godot Android export preparation rejects invalid inputs without writing', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'reject-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'reject-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'reject-game' }, workspace) as any;
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_prepare_android_export', {
+      id: 'reject-game', ...await plan.gate('prepare'),
+      packageName: 'Not A Package', versionName: '1.0', versionCode: 1,
+    }, workspace),
+    /packageName/,
+  );
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'reject-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.ok(!after.files.some((file: any) => file.path === 'export_presets.cfg'));
+}));
+
+test('Godot validation reports invalid Android export presets', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'broken-preset');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'broken-preset', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'broken-preset', ...await plan.gate('write'),
+    files: [{
+      path: 'export_presets.cfg',
+      content: '[preset.0]\n\nname="Android"\nplatform="Android"\nrunnable=true\nexport_path="./builds/android/broken-preset.apk"\n\n[preset.0.options]\n\narchitectures/arm64-v8a=true\npackage/unique_name="invalid package"\n',
+    }],
+  }, workspace);
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'broken-preset', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, false);
+  assert.ok(validation.errors.some((error: string) => error.includes('package/unique_name')));
+  assert.ok(validation.errors.some((error: string) => error.includes('version/code')));
+  assert.equal(validation.android.presets.length, 1);
 }));
 
 test('Godot prepared transaction recovery rolls back partial writes without overwriting foreign changes', () => temporaryWorkspace(async workspace => {

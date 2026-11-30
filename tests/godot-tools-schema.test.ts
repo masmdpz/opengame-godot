@@ -13,6 +13,7 @@ test('Godot MCP tools expose unique names and strict object schemas', () => {
     'openmotion_godot_build_scene',
     'openmotion_godot_import_asset',
     'openmotion_godot_install_android_arm64_extension',
+    'openmotion_godot_prepare_android_export',
     'openmotion_godot_validate_project',
   ]);
   for (const tool of godotTools) {
@@ -46,6 +47,19 @@ test('Godot validation exposes optional bounded runtime checks without weakening
   assert.equal(tool.inputSchema.properties.runtimeIterations.maximum, 600);
   assert.equal(tool.inputSchema.properties.runtimeTimeoutMs.minimum, 1000);
   assert.equal(tool.inputSchema.properties.runtimeTimeoutMs.maximum, 300000);
+});
+
+test('Android export preparation requires package identity, version, and the execution gate', () => {
+  const tool = godotTools.find(item => item.name === 'openmotion_godot_prepare_android_export');
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.required, [
+    'id', 'packageName', 'versionName', 'versionCode',
+    'planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId',
+  ]);
+  assert.match(tool.inputSchema.properties.packageName.pattern, /a-z0-9_/);
+  assert.equal(tool.inputSchema.properties.versionCode.minimum, 1);
+  assert.deepEqual(tool.inputSchema.properties.orientation.enum, ['landscape', 'portrait']);
+  assert.match(tool.description, /never claims APK success/);
 });
 
 test('Android extension installation requires both artifacts and a valid entry symbol', () => {

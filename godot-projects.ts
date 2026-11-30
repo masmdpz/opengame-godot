@@ -977,6 +977,206 @@ function buildGodotScene(args: Record<string, unknown>) {
   };
 }
 
+// Android export preparation. Generates a static Godot 4.7 Android preset and
+// project settings through the gated transaction; it never runs Godot, never
+// builds an APK/AAB, and never claims export success.
+const ANDROID_PACKAGE_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+const ANDROID_VERSION_NAME_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
+const ANDROID_ICON_EXTENSIONS = new Set(['.svg', '.png']);
+const ANDROID_PLACEHOLDER_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#182433"/><circle cx="256" cy="256" r="120" fill="#26c6aa"/></svg>\n';
+
+type AndroidPresetInput = {
+  projectId: string;
+  displayName: string;
+  packageName: string;
+  versionName: string;
+  versionCode: number;
+  extensionsSupport: boolean;
+};
+
+function androidPresetBlocks(index: number, input: AndroidPresetInput) {
+  const exportPath = `./builds/android/${input.projectId}.apk`;
+  const preset = [
+    `[preset.${index}]`,
+    '',
+    'name="Android"',
+    'platform="Android"',
+    'runnable=true',
+    'dedicated_server=false',
+    'custom_features=""',
+    'export_filter="all_resources"',
+    'include_filter=""',
+    'exclude_filter=""',
+    `export_path=${JSON.stringify(exportPath)}`,
+    'encryption_include_filters=""',
+    'encryption_exclude_filters=""',
+    'encrypt_pck=false',
+    'encrypt_directory=false',
+    'script_export_mode=2',
+  ].join('\n');
+  const options = [
+    `[preset.${index}.options]`,
+    '',
+    'custom_template/debug=""',
+    'custom_template/release=""',
+    `variant/extensions_support=${input.extensionsSupport ? 'true' : 'false'}`,
+    'variant/thread_support=false',
+    'gradle_build/use_gradle_build=false',
+    'gradle_build/export_format=0',
+    'architectures/armeabi-v7a=false',
+    'architectures/arm64-v8a=true',
+    'architectures/x86=false',
+    'architectures/x86_64=false',
+    `version/code=${input.versionCode}`,
+    `version/name=${JSON.stringify(input.versionName)}`,
+    `package/unique_name=${JSON.stringify(input.packageName)}`,
+    `package/name=${JSON.stringify(input.displayName)}`,
+    'package/signed=true',
+    'package/app_category=2',
+    'package/retain_data_on_uninstall=false',
+    'package/exclude_from_recents=false',
+    'package/show_in_android_tv=false',
+    'package/show_in_app_library=true',
+    'package/show_as_launcher_app=false',
+    'launcher_icons/main_192x192=""',
+    'launcher_icons/adaptive_foreground_432x432=""',
+    'launcher_icons/adaptive_background_432x432=""',
+    'graphics/opengl_debug=false',
+    'screen/immersive_mode=true',
+    'screen/support_small=true',
+    'screen/support_normal=true',
+    'screen/support_large=true',
+    'screen/support_xlarge=true',
+    'user_data_backup/allow=false',
+    'command_line/extra_args=""',
+    'permissions/custom_permissions=PackedStringArray()',
+  ].join('\n');
+  return { preset, options, exportPath };
+}
+
+function splitCfgBlocks(text: string): Array<{ header: string | null; text: string }> {
+  const blocks: Array<{ header: string | null; text: string }> = [];
+  const headerPattern = /^\[([^\]]+)\][^\S\r\n]*$/gm;
+  let lastIndex = 0;
+  let lastHeader: string | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = headerPattern.exec(text)) !== null) {
+    const blockText = text.slice(lastIndex, match.index);
+    if (lastHeader !== null || blockText.trim()) blocks.push({ header: lastHeader, text: blockText });
+    lastHeader = match[1];
+    lastIndex = match.index;
+  }
+  const tail = text.slice(lastIndex);
+  if (lastHeader !== null || tail.trim()) blocks.push({ header: lastHeader, text: tail });
+  return blocks;
+}
+
+function cfgValue(blockText: string, key: string): string | null {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = blockText.match(new RegExp(`^${escaped}\\s*=\\s*(.+)$`, 'm'));
+  if (!match) return null;
+  const raw = match[1].trim();
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    try { return JSON.parse(raw) as string; } catch { return raw.slice(1, -1); }
+  }
+  return raw;
+}
+
+function upsertAndroidPreset(existingText: string | null, input: AndroidPresetInput) {
+  const blocks = existingText ? splitCfgBlocks(existingText) : [];
+  let androidIndex: number | null = null;
+  let maxIndex = -1;
+  for (const block of blocks) {
+    const presetMatch = block.header?.match(/^preset\.(\d+)$/);
+    if (!presetMatch) continue;
+    const index = Number(presetMatch[1]);
+    maxIndex = Math.max(maxIndex, index);
+    if (cfgValue(block.text, 'platform') === 'Android') androidIndex = index;
+  }
+  const index = androidIndex ?? maxIndex + 1;
+  const generated = androidPresetBlocks(index, input);
+  const presetBlock = { header: `preset.${index}`, text: generated.preset };
+  const optionsBlock = { header: `preset.${index}.options`, text: generated.options };
+  if (androidIndex === null) {
+    blocks.push(presetBlock, optionsBlock);
+  } else {
+    const presetPosition = blocks.findIndex(block => block.header === presetBlock.header);
+    blocks[presetPosition] = presetBlock;
+    const optionsPosition = blocks.findIndex(block => block.header === optionsBlock.header);
+    if (optionsPosition === -1) blocks.splice(presetPosition + 1, 0, optionsBlock);
+    else blocks[optionsPosition] = optionsBlock;
+  }
+  const content = blocks.map(block => block.text.replace(/\s+$/, '')).filter(Boolean).join('\n\n') + '\n';
+  return { content, index, exportPath: generated.exportPath };
+}
+
+type AndroidPresetSummary = {
+  index: number;
+  name: string | null;
+  packageName: string | null;
+  versionCode: number | null;
+  versionName: string | null;
+  arm64: boolean;
+  exportPath: string | null;
+  extensionsSupport: boolean;
+};
+
+function parseAndroidPresets(text: string): AndroidPresetSummary[] {
+  const blocks = splitCfgBlocks(text);
+  const summaries: AndroidPresetSummary[] = [];
+  for (const block of blocks) {
+    const presetMatch = block.header?.match(/^preset\.(\d+)$/);
+    if (!presetMatch || cfgValue(block.text, 'platform') !== 'Android') continue;
+    const index = Number(presetMatch[1]);
+    const options = blocks.find(item => item.header === `preset.${index}.options`);
+    const versionCodeRaw = options ? cfgValue(options.text, 'version/code') : null;
+    const versionCode = versionCodeRaw !== null && /^\d+$/.test(versionCodeRaw) ? Number(versionCodeRaw) : null;
+    summaries.push({
+      index,
+      name: cfgValue(block.text, 'name'),
+      packageName: options ? cfgValue(options.text, 'package/unique_name') : null,
+      versionCode,
+      versionName: options ? cfgValue(options.text, 'version/name') : null,
+      arm64: options ? cfgValue(options.text, 'architectures/arm64-v8a') === 'true' : false,
+      exportPath: cfgValue(block.text, 'export_path'),
+      extensionsSupport: options ? cfgValue(options.text, 'variant/extensions_support') === 'true' : false,
+    });
+  }
+  return summaries;
+}
+
+function setProjectSetting(text: string, section: string, key: string, value: string): string {
+  const lines = text.split('\n');
+  const assignment = `${key}=${value}`;
+  const headerIndex = lines.findIndex(line => line.trim() === `[${section}]`);
+  if (headerIndex === -1) {
+    const base = text.endsWith('\n') ? text : text + '\n';
+    return `${base}\n[${section}]\n\n${assignment}\n`;
+  }
+  let end = lines.length;
+  for (let i = headerIndex + 1; i < lines.length; i++) {
+    if (/^\[[^\]]+\]\s*$/.test(lines[i])) { end = i; break; }
+  }
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const keyPattern = new RegExp(`^${escaped}\\s*=`);
+  for (let i = headerIndex + 1; i < end; i++) {
+    if (keyPattern.test(lines[i])) {
+      lines[i] = assignment;
+      return lines.join('\n');
+    }
+  }
+  let insertAt = headerIndex + 1;
+  for (let i = headerIndex + 1; i < end; i++) if (lines[i].trim()) insertAt = i + 1;
+  lines.splice(insertAt, 0, assignment);
+  return lines.join('\n');
+}
+
+function projectSettingValue(text: string, section: string, key: string): string | null {
+  const blocks = splitCfgBlocks(text);
+  const block = blocks.find(item => item.header === section);
+  return block ? cfgValue(block.text, key) : null;
+}
+
 export async function dispatchGodotTool(name: string, args: Record<string, unknown>, workspace: string) {
   const store = new GameExecutionStore(workspace);
   if (name === 'motion_godot_create_project') {
@@ -1223,6 +1423,156 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
     });
   }
 
+  if (name === 'motion_godot_prepare_android_export') {
+    const directory = await projectDirectory(workspace, args.id);
+    assertProjectId(args.id);
+    const gate = godotGate(args, args.id);
+    return lockProject(directory, async () => {
+      const { result, replayed } = await store.runMutation({
+        scope: `godot:${args.id}:prepare_android_export`,
+        gate,
+        input: { operation: 'prepare_android_export', args: stripGodotGate(args) },
+        currentRevision: () => projectRevision(directory),
+        operation: async () => {
+          if (typeof args.packageName !== 'string' || args.packageName.length > 128 || !ANDROID_PACKAGE_PATTERN.test(args.packageName)) {
+            throw new Error('packageName must be a lowercase reverse-domain Android application ID');
+          }
+          if (typeof args.versionName !== 'string' || !ANDROID_VERSION_NAME_PATTERN.test(args.versionName)) {
+            throw new Error('versionName must be a short version label such as 1.0.0');
+          }
+          if (!Number.isInteger(args.versionCode) || (args.versionCode as number) < 1 || (args.versionCode as number) > 2100000000) {
+            throw new Error('versionCode must be an integer between 1 and 2100000000');
+          }
+          if (args.orientation !== undefined && args.orientation !== 'landscape' && args.orientation !== 'portrait') {
+            throw new Error('orientation must be landscape or portrait when supplied');
+          }
+          await recoverTransactions(directory);
+          const projectText = await readFile(path.join(directory, 'project.godot'), 'utf8').catch(() => '');
+          if (!projectText || !/^config_version=5$/m.test(projectText)) {
+            throw new Error('Android export preparation requires a valid project.godot with config_version=5; run validation and fix the project first');
+          }
+          const mainSceneMatch = projectText.match(/^run\/main_scene\s*=\s*"res:\/\/([^"]+)"$/m);
+          let mainScenePath: string | null = null;
+          if (mainSceneMatch) {
+            try {
+              const sceneTarget = await safeTarget(directory, cleanRelativePath(mainSceneMatch[1]));
+              if ((await lstat(sceneTarget)).isFile()) mainScenePath = cleanRelativePath(mainSceneMatch[1]);
+            } catch { /* Reported below. */ }
+          }
+          if (!mainScenePath) {
+            throw new Error('Android export preparation requires an existing main scene; run validation and fix the project first');
+          }
+          const metadata = await jsonFile<any>(path.join(directory, 'project.json'), {});
+          const displayName = typeof metadata.displayName === 'string' && metadata.displayName.trim()
+            ? metadata.displayName.trim().slice(0, 80) : args.id;
+
+          const changes: GodotChange[] = [];
+          let iconPath: string;
+          let iconGenerated = false;
+          const existingFile = async (relative: string): Promise<boolean> => {
+            try {
+              const target = await safeTarget(directory, relative);
+              return (await lstat(target)).isFile();
+            } catch { return false; }
+          };
+          if (args.iconPath !== undefined) {
+            iconPath = cleanRelativePath(args.iconPath);
+            if (!ANDROID_ICON_EXTENSIONS.has(path.extname(iconPath).toLowerCase())) {
+              throw new Error('iconPath must reference a .svg or .png project icon');
+            }
+            if (!(await existingFile(iconPath))) throw new Error('Android icon does not exist: ' + iconPath);
+            if (path.extname(iconPath).toLowerCase() === '.png') {
+              const handle = await openFile(path.join(directory, iconPath), 'r');
+              const header = Buffer.alloc(16);
+              let bytesRead = 0;
+              try {
+                ({ bytesRead } = await handle.read(header, 0, header.length, 0));
+              } finally {
+                await handle.close();
+              }
+              if (!assetSignatureMatches('png', header.subarray(0, bytesRead))) {
+                throw new Error('Android icon file signature does not match its extension: ' + iconPath);
+              }
+            }
+          } else {
+            const configuredIcon = projectSettingValue(projectText, 'application', 'config/icon');
+            const configuredPath = configuredIcon?.startsWith('res://') ? configuredIcon.slice('res://'.length) : null;
+            if (configuredPath && ANDROID_ICON_EXTENSIONS.has(path.extname(configuredPath).toLowerCase()) && await existingFile(configuredPath)) {
+              iconPath = configuredPath;
+            } else if (await existingFile('icon.svg')) {
+              iconPath = 'icon.svg';
+            } else {
+              iconPath = 'icon.svg';
+              iconGenerated = true;
+              changes.push({ path: iconPath, content: ANDROID_PLACEHOLDER_ICON });
+            }
+          }
+
+          const files = await inventory(directory);
+          const hasExtension = files.some(file => file.path.endsWith('.gdextension'));
+          const existingPresetText = await readFile(path.join(directory, 'export_presets.cfg'), 'utf8').catch(() => null);
+          const preset = upsertAndroidPreset(existingPresetText, {
+            projectId: args.id as string,
+            displayName,
+            packageName: args.packageName as string,
+            versionName: args.versionName as string,
+            versionCode: args.versionCode as number,
+            extensionsSupport: hasExtension,
+          });
+          changes.push({ path: 'export_presets.cfg', content: preset.content });
+
+          let nextProjectText = setProjectSetting(projectText, 'application', 'config/icon', JSON.stringify('res://' + iconPath));
+          if (args.orientation !== undefined) {
+            nextProjectText = setProjectSetting(nextProjectText, 'display', 'window/handheld/orientation', JSON.stringify(args.orientation));
+          }
+          if (nextProjectText !== projectText) changes.push({ path: 'project.godot', content: nextProjectText });
+
+          const revision = await transact(directory, changes, gate.expectedRevision);
+          const compatibilityRenderer = /renderer\/rendering_method(?:\.mobile)?\s*=\s*"gl_compatibility"/.test(nextProjectText);
+          const warnings = [
+            'Android export preparation is static: no APK or AAB was built. Open the project in Godot 4.7, confirm the Android preset loads, install matching export templates and the Android SDK/JDK, then export from the editor.',
+            'Release signing is not configured: configure a release keystore in the Godot editor before distributing a signed build, and never commit keystores or passwords to the project.',
+          ];
+          if (iconGenerated) warnings.push('A placeholder icon.svg was generated; replace it with final launcher artwork before distribution.');
+          if (hasExtension) warnings.push('A GDExtension is declared: Android export with native extensions requires the Gradle build and Android build template in Godot, and on-device loading remains unverified.');
+          if (!compatibilityRenderer) warnings.push('Compatibility renderer is not explicitly configured; test performance on the target Android device.');
+          return {
+            id: args.id,
+            revision,
+            presetPath: 'export_presets.cfg',
+            presetIndex: preset.index,
+            packageName: args.packageName,
+            versionName: args.versionName,
+            versionCode: args.versionCode,
+            orientation: (args.orientation as string | undefined) ?? projectSettingValue(nextProjectText, 'display', 'window/handheld/orientation'),
+            icon: { path: iconPath, generated: iconGenerated },
+            exportPath: preset.exportPath,
+            apkBuilt: false,
+            readiness: {
+              preset: 'written',
+              mainScene: mainScenePath,
+              icon: iconGenerated ? 'placeholder-generated' : 'present',
+              compatibilityRenderer,
+              gdextensionArm64: hasExtension ? 'declared' : 'none',
+              exportTemplates: 'unverified',
+              androidSdk: 'unverified',
+              signing: 'debug-default',
+            },
+            warnings,
+            nextSteps: [
+              'Open the project in Godot 4.7 and review Project > Export > Android.',
+              'Install Godot 4.7 Android export templates and configure the Android SDK/JDK paths in Editor Settings.',
+              'Run openmotion_godot_validate_project, with runtime: true when a Godot binary is configured, before exporting.',
+              'Export a debug APK from the editor and test it on an ARM64 Android device.',
+            ],
+            execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision },
+          };
+        },
+      });
+      return replayed ? { ...result, replayed: true } : result;
+    });
+  }
+
   if (name === 'motion_godot_validate_project') {
     const directory = await projectDirectory(workspace, args.id);
     assertProjectId(args.id);
@@ -1317,6 +1667,47 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
             }
             if (!libraryEntries.length) warnings.push('No Android ARM64 library entries found in ' + file.path);
           }
+          const hasGdextension = allFiles.some(file => file.path.endsWith('.gdextension'));
+          const presetFile = allFiles.find(item => item.path === 'export_presets.cfg');
+          const androidPresets = presetFile
+            ? parseAndroidPresets(await readFile(path.join(directory, 'export_presets.cfg'), 'utf8'))
+            : [];
+          for (const preset of androidPresets) {
+            if (!preset.packageName || preset.packageName.length > 128 || !ANDROID_PACKAGE_PATTERN.test(preset.packageName)) {
+              errors.push(`Android export preset ${preset.index} has a missing or invalid package/unique_name`);
+            }
+            if (preset.versionCode === null || preset.versionCode < 1) {
+              errors.push(`Android export preset ${preset.index} has a missing or invalid version/code`);
+            }
+            if (!preset.versionName) {
+              errors.push(`Android export preset ${preset.index} has a missing version/name`);
+            }
+            if (!preset.arm64) {
+              warnings.push(`Android export preset ${preset.index} does not enable architectures/arm64-v8a; OpenGame Android delivery targets ARM64 devices.`);
+            }
+            if (!preset.exportPath || !/\.(apk|aab)$/i.test(preset.exportPath)) {
+              warnings.push(`Android export preset ${preset.index} export_path does not end in .apk or .aab.`);
+            }
+            if (hasGdextension && !preset.extensionsSupport) {
+              warnings.push(`Android export preset ${preset.index} does not enable variant/extensions_support while a GDExtension is declared; native extension export also requires the Gradle build and Android build template in Godot.`);
+            }
+          }
+          if (androidPresets.length) {
+            const iconSetting = projectSettingValue(projectText, 'application', 'config/icon');
+            const iconRelative = iconSetting?.startsWith('res://') ? iconSetting.slice('res://'.length) : null;
+            let iconPresent = false;
+            if (iconRelative) {
+              try {
+                const iconTarget = await safeTarget(directory, cleanRelativePath(iconRelative));
+                iconPresent = (await lstat(iconTarget)).isFile();
+              } catch { /* Reported below. */ }
+            }
+            if (!iconPresent) {
+              warnings.push('Android export preset is present but the project icon (application/config/icon) is missing; set an icon before exporting.');
+            }
+            warnings.push('Android preset checks are static: export templates, SDK/JDK setup, signing, APK export, and on-device behavior remain unverified.');
+          }
+          const android = { presetPresent: Boolean(presetFile), presets: androidPresets };
           for (const file of allFiles) {
             const kind = ASSET_KINDS[path.extname(file.path).toLowerCase()];
             if (kind) {
@@ -1373,7 +1764,7 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
             warnings.push('Static validation only: open the project in Godot 4.7 to check engine parsing and runtime behavior.');
           }
           const revision = await projectRevision(directory);
-          return { id: args.id, revision, ok: errors.length === 0, errors, warnings, fileCount: allFiles.length, runtime, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision } };
+          return { id: args.id, revision, ok: errors.length === 0, errors, warnings, fileCount: allFiles.length, android, runtime, execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision } };
         },
       });
       if (!replayed) {
@@ -1388,6 +1779,11 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
             fileCount: result.fileCount,
             errors: result.errors.length,
             warnings: result.warnings.length,
+            android: {
+              presetPresent: result.android.presetPresent,
+              presetCount: result.android.presets.length,
+              packages: result.android.presets.map(preset => preset.packageName),
+            },
             runtime: {
               status: result.runtime.status,
               binary: result.runtime.binary ?? null,

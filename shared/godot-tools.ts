@@ -116,6 +116,21 @@ export const godotTools = [
     annotations: writes,
   },
   {
+    name: 'openmotion_godot_prepare_android_export',
+    title: 'OpenGame · Prepare Godot Android Export',
+    description: 'Prepare a Godot 4.7 Android export preset without building an APK. Writes or updates the Android preset in export_presets.cfg (ARM64, package name, version code/name), ensures a project icon (generating a placeholder icon.svg when none exists), and optionally sets handheld orientation in project.godot, all through the execution gate and journaled transaction. Returns a static readiness report. Export templates, the Android SDK/JDK, release signing, and the actual APK/AAB export still require Godot editor verification; this tool never claims APK success.',
+    inputSchema: object({
+      id: projectId,
+      ...executionGateProperties,
+      packageName: { type: 'string', minLength: 3, maxLength: 128, pattern: '^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$', description: 'Android application ID in reverse-domain form, for example com.example.mygame.' },
+      versionName: { type: 'string', minLength: 1, maxLength: 32, pattern: '^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$', description: 'User-visible version name, for example 1.0.0.' },
+      versionCode: { type: 'integer', minimum: 1, maximum: 2100000000, description: 'Android version code; must increase for every distributed build.' },
+      orientation: { type: 'string', enum: ['landscape', 'portrait'], description: 'Optional handheld orientation written to project.godot display settings.' },
+      iconPath: { type: 'string', minLength: 5, maxLength: 240, pattern: '^[A-Za-z0-9_./-]+\\.(svg|png)$', description: 'Optional existing project-relative .svg or .png icon. When omitted, an existing configured icon is kept, an existing icon.svg is reused, or a placeholder icon.svg is generated.' },
+    }, ['id', 'packageName', 'versionName', 'versionCode', ...executionGateRequired]),
+    annotations: writes,
+  },
+  {
     name: 'openmotion_godot_validate_project',
     title: 'OpenGame · Validate Godot Project',
     description: 'Run static checks for project.godot, its main scene, scene resource references and declared Android ARM64 GDExtension library paths. Set runtime=true to also run headless Godot import and main-scene boot validation in a temporary copy when a Godot binary is configured with OPENGAME_GODOT_BIN or available as godot/godot4 on PATH; runtime validation records separate revision-bound evidence and reports unavailable when no binary can be used.',

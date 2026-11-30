@@ -741,6 +741,8 @@ export function formatSuperAgentToolLabel(tool: string, args?: Record<string, un
       return 'Imported Godot asset';
     case 'openmotion_godot_install_android_arm64_extension':
       return 'Installed Godot Android extension';
+    case 'openmotion_godot_prepare_android_export':
+      return 'Prepared Godot Android export';
     case 'openmotion_godot_validate_project':
       return 'Validated Godot project';
     case 'openmotion_create_project':

@@ -10,7 +10,8 @@ This fork adds an initial Godot project workflow alongside the existing HTML/Thr
 - \`openmotion_godot_write_files\`: writes a bounded batch of text files.
 - \`openmotion_godot_build_scene\`: generates a deterministic 2D \`.tscn\` scene from a structured node tree with collision-shape SubResources and script/texture ExtResources.
 - \`openmotion_godot_import_asset\`: imports one signature-checked binary asset (PNG, JPEG, WebP, WAV, or Ogg) from a host file path through the gated transaction.
-- \`openmotion_godot_validate_project\`: performs static structure, scene resource-graph, asset signature, and Android ARM64 GDExtension path checks; with \`runtime: true\`, it also runs bounded headless Godot import and main-scene boot checks in a temporary copy when a Godot binary is available.
+- \`openmotion_godot_prepare_android_export\`: writes or updates the ARM64 Android preset in \`export_presets.cfg\`, ensures a project icon, and optionally sets handheld orientation, returning a static readiness report without building an APK.
+- \`openmotion_godot_validate_project\`: performs static structure, scene resource-graph, asset signature, Android ARM64 GDExtension path, and Android export preset checks; with \`runtime: true\`, it also runs bounded headless Godot import and main-scene boot checks in a temporary copy when a Godot binary is available.
 
 Projects are stored under the OpenGame workspace's \`godot-projects/<id>/\` directory, separate from Hyperframes and web-game projects. The Godot tools are exposed in the phase-one MCP profile. Mutations require an approved execution-plan task bound to the project, plan revision, engine, and task, plus the current project revision from the get-project tool and a stable request ID. Multi-file writes and Android ARM64 extension installs run as journaled transactions with rollback and prepared-transaction recovery; rollback refuses to overwrite foreign changes. Validation records persistent evidence bound to the exact project revision; runtime validation uses a separate evidence kind from static validation.
 
@@ -44,14 +45,21 @@ Use `openmotion_godot_build_scene` instead of hand-writing `.tscn` text for 2D s
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
 
-Validation is static by default. It checks the project configuration, main scene, scene resource references, binary asset signatures, `.import` source files, and any declared Android ARM64 GDExtension library paths. With `runtime: true`, validation also copies the bounded project snapshot to a temporary directory and runs headless Godot `--import` plus a main-scene boot check (`--quit-after`) when a Godot executable is configured through `OPENGAME_GODOT_BIN` or found as `godot`/`godot4` on `PATH`. Runtime validation treats nonzero exits, timeouts, and Godot error output (including script errors with exit code 0) as failures, verifies that the original project revision is unchanged, and records separate runtime evidence. If no usable binary is available, it returns `GODOT_BINARY_UNAVAILABLE` and does not claim runtime success. Runtime validation does not prove gameplay quality, visual output, C++ compilation, Android export, or on-device GDExtension loading.
+## Android export preparation
+
+Use `openmotion_godot_prepare_android_export` when a Godot project is ready for Android delivery preparation. Supply the Android package name (reverse-domain application ID), version name, and version code; optionally supply a handheld orientation and an existing `.svg`/`.png` icon path. The tool requires a valid `project.godot` and an existing main scene, then writes or updates the Android preset in `export_presets.cfg` (ARM64 only, debug-default signing, export path `./builds/android/<project-id>.apk`), preserves other presets already in that file, ensures `application/config/icon` points at an existing icon (generating a placeholder `icon.svg` when none exists), and optionally sets `window/handheld/orientation`. All writes run through the same execution gate and journaled transaction as other Godot mutations. When a `.gdextension` is declared, the preset enables `variant/extensions_support` and the result warns that native-extension export also requires the Gradle build and Android build template in Godot.
+
+Preparation is static and never builds an APK or AAB: the result always reports `apkBuilt: false` with export templates, Android SDK/JDK setup, and signing marked unverified. After preparing, run `openmotion_godot_validate_project`, open the project in Godot 4.7 to confirm the preset loads under **Project > Export > Android**, install matching export templates, configure the SDK/JDK paths and any release keystore in the editor (never commit keystores or passwords), then export and test on an ARM64 device. Static validation checks Android preset package identity, version code/name, ARM64 enablement, export path, extension-support consistency, and icon presence; it does not prove Godot accepts the preset or that an export succeeds.
+
+Validation is static by default. It checks the project configuration, main scene, scene resource references, binary asset signatures, `.import` source files, any declared Android ARM64 GDExtension library paths, and Android export preset settings when `export_presets.cfg` is present. With `runtime: true`, validation also copies the bounded project snapshot to a temporary directory and runs headless Godot `--import` plus a main-scene boot check (`--quit-after`) when a Godot executable is configured through `OPENGAME_GODOT_BIN` or found as `godot`/`godot4` on `PATH`. Runtime validation treats nonzero exits, timeouts, and Godot error output (including script errors with exit code 0) as failures, verifies that the original project revision is unchanged, and records separate runtime evidence. If no usable binary is available, it returns `GODOT_BINARY_UNAVAILABLE` and does not claim runtime success. Runtime validation does not prove gameplay quality, visual output, C++ compilation, Android export, or on-device GDExtension loading.
 
 ## Next milestones
 
-1. Add an exportable project archive/download route for the local Studio.
-2. Integrate the existing \`godot-cpp\` Android ARM64 build workflow as an optional native-extension build target.
-3. Add an optional GDExtension source scaffold and a remote Android ARM64 build handoff.
-4. Add game-generation instructions so the Agent selects Godot explicitly instead of producing HTML/Three.js.
+1. Verify the generated Android preset and a debug APK export with a real Godot 4.7 binary, export templates, and Android SDK/JDK; until then Android export remains unverified.
+2. Add an exportable project archive/download route for the local Studio.
+3. Integrate the existing \`godot-cpp\` Android ARM64 build workflow as an optional native-extension build target.
+4. Add an optional GDExtension source scaffold and a remote Android ARM64 build handoff.
+5. Add game-generation instructions so the Agent selects Godot explicitly instead of producing HTML/Three.js.
 
 
 ## Building the native extension with the companion repository
