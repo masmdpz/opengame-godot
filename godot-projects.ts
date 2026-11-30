@@ -121,6 +121,52 @@ async function inspectAndroidArm64Library(sourcePath: unknown): Promise<{ path: 
   return { path: resolved, size: info.size };
 }
 
+const MAX_ASSET_BYTES = 32 * 1024 * 1024;
+const ASSET_KINDS: Record<string, string> = {
+  '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp', '.wav': 'wav', '.ogg': 'ogg',
+};
+
+function assetSignatureMatches(kind: string, header: Buffer): boolean {
+  switch (kind) {
+    case 'png':
+      return header.length >= 8 && header.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    case 'jpeg':
+      return header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+    case 'webp':
+      return header.length >= 12 && header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP';
+    case 'wav':
+      return header.length >= 12 && header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WAVE';
+    case 'ogg':
+      return header.length >= 4 && header.toString('ascii', 0, 4) === 'OggS';
+    default:
+      return false;
+  }
+}
+
+async function inspectGodotAsset(sourcePath: unknown): Promise<{ path: string; size: number; kind: string; hash: string }> {
+  if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath)) {
+    throw new Error('Asset sourcePath must be an absolute local file path');
+  }
+  const resolved = path.resolve(sourcePath);
+  const kind = ASSET_KINDS[path.extname(resolved).toLowerCase()];
+  if (!kind) throw new Error('Unsupported Godot asset extension: ' + path.extname(resolved));
+  const info = await lstat(resolved);
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error('Asset source must be a regular, non-symlink file');
+  if (info.size < 12 || info.size > MAX_ASSET_BYTES) throw new Error('Asset must be between 12 bytes and 32 MiB');
+  const handle = await openFile(resolved, 'r');
+  const header = Buffer.alloc(16);
+  let bytesRead = 0;
+  try {
+    ({ bytesRead } = await handle.read(header, 0, header.length, 0));
+  } finally {
+    await handle.close();
+  }
+  if (!assetSignatureMatches(kind, header.subarray(0, bytesRead))) {
+    throw new Error('Asset file signature does not match its extension: ' + path.basename(resolved));
+  }
+  return { path: resolved, size: info.size, kind, hash: await fileHash(resolved) };
+}
+
 async function atomicCopy(source: string, target: string): Promise<void> {
   const temporary = target + '.' + randomUUID() + '.tmp';
   try {
@@ -805,6 +851,41 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
     });
   }
 
+  if (name === 'motion_godot_import_asset') {
+    const directory = await projectDirectory(workspace, args.id);
+    assertProjectId(args.id);
+    const gate = godotGate(args, args.id);
+    const inspected = await inspectGodotAsset(args.sourcePath);
+    const targetPath = cleanRelativePath(args.targetPath);
+    if (ASSET_KINDS[path.extname(targetPath).toLowerCase()] !== inspected.kind) {
+      throw new Error('Asset targetPath extension must match the source asset type');
+    }
+    return lockProject(directory, async () => {
+      const { result, replayed } = await store.runMutation({
+        scope: `godot:${args.id}:import_asset`,
+        gate,
+        input: { operation: 'import_asset', args: { ...stripGodotGate(args), sourceHash: inspected.hash } },
+        currentRevision: () => projectRevision(directory),
+        operation: async () => {
+          const current = await inspectGodotAsset(args.sourcePath);
+          if (current.hash !== inspected.hash) throw new Error('Asset source changed during import');
+          const revision = await transact(directory, [{ path: targetPath, source: current.path }], gate.expectedRevision);
+          return {
+            id: args.id,
+            revision,
+            path: targetPath,
+            kind: current.kind,
+            size: current.size,
+            hash: current.hash,
+            note: 'Binary asset copied and signature-checked. Godot generates import metadata when the project is opened in the editor.',
+            execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision },
+          };
+        },
+      });
+      return replayed ? { ...result, replayed: true } : result;
+    });
+  }
+
   if (name === 'motion_godot_install_android_arm64_extension') {
     const directory = await projectDirectory(workspace, args.id);
     assertProjectId(args.id);
@@ -964,6 +1045,33 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
               } catch { errors.push('Missing Android ARM64 library: ' + relativeLibrary); }
             }
             if (!libraryEntries.length) warnings.push('No Android ARM64 library entries found in ' + file.path);
+          }
+          for (const file of allFiles) {
+            const kind = ASSET_KINDS[path.extname(file.path).toLowerCase()];
+            if (kind) {
+              const handle = await openFile(path.join(directory, file.path), 'r');
+              const header = Buffer.alloc(16);
+              let bytesRead = 0;
+              try {
+                ({ bytesRead } = await handle.read(header, 0, header.length, 0));
+              } finally {
+                await handle.close();
+              }
+              if (!assetSignatureMatches(kind, header.subarray(0, bytesRead))) {
+                errors.push('Asset file signature does not match its extension: ' + file.path);
+              }
+            }
+            if (file.path.endsWith('.import')) {
+              const importText = await readFile(path.join(directory, file.path), 'utf8');
+              const sourceMatch = importText.match(/^source_file\s*=\s*"res:\/\/([^"]+)"$/m);
+              if (sourceMatch) {
+                try {
+                  const target = await safeTarget(directory, cleanRelativePath(sourceMatch[1]));
+                  const info = await lstat(target);
+                  if (!info.isFile()) errors.push('Import source is not a file: ' + sourceMatch[1]);
+                } catch { errors.push('Missing or unsafe import source: ' + sourceMatch[1]); }
+              }
+            }
           }
           if (!/renderer\/rendering_method(?:\.mobile)?\s*=\s*"gl_compatibility"/.test(projectText)) {
             warnings.push('Compatibility renderer is not explicitly configured; test performance on the target Android device.');

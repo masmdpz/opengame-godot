@@ -22,6 +22,7 @@ async function godotExecution(workspace: string, projectId: string) {
       { id: 'create', title: 'Create', dependsOn: [] },
       { id: 'write', title: 'Write', dependsOn: ['create'] },
       { id: 'build', title: 'Build scene', dependsOn: ['create'] },
+      { id: 'import', title: 'Import asset', dependsOn: ['create'] },
       { id: 'install', title: 'Install', dependsOn: ['create'] },
       { id: 'validate', title: 'Validate', dependsOn: ['create'] },
     ],
@@ -293,6 +294,51 @@ test('Godot structured scene builder rejects missing resources and invalid trees
   const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-scene-game' }, workspace) as any;
   assert.equal(after.revision, before.revision);
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken.tscn'), false);
+}));
+
+test('Godot asset import copies signature-checked binaries through the gate', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'asset-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'asset-game', ...plan.createGate }, workspace);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  const sourcePath = path.join(workspace, 'player.png');
+  await writeFile(sourcePath, png);
+  const gate = await plan.gate('import');
+  const imported = await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'asset-game', ...gate, sourcePath, targetPath: 'assets/player.png',
+  }, workspace) as any;
+  assert.equal(imported.kind, 'png');
+  assert.equal(imported.size, png.length);
+  assert.equal(imported.hash, createHash('sha256').update(png).digest('hex'));
+  const copied = await readFile(path.join(workspace, 'godot-projects', 'asset-game', 'assets', 'player.png'));
+  assert.deepEqual(copied, png);
+
+  const replayed = await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'asset-game', ...gate, sourcePath, targetPath: 'assets/player.png',
+  }, workspace) as any;
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.hash, imported.hash);
+
+  const built = await dispatchGodotTool('motion_godot_build_scene', {
+    id: 'asset-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node2D',
+    nodes: [{ name: 'Player', type: 'Sprite2D', texture: 'assets/player.png' }],
+  }, workspace) as any;
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['assets/player.png']);
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'asset-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+
+  const fakeWav = path.join(workspace, 'fake.wav');
+  await writeFile(fakeWav, 'not a wave file at all');
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_import_asset', { id: 'asset-game', ...await plan.gate('import'), sourcePath: fakeWav, targetPath: 'audio/fake.wav' }, workspace),
+    /signature does not match/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_import_asset', { id: 'asset-game', ...await plan.gate('import'), sourcePath, targetPath: 'assets/player.wav' }, workspace),
+    /targetPath extension must match/,
+  );
+  const project = await dispatchGodotTool('motion_godot_get_project', { id: 'asset-game' }, workspace) as any;
+  assert.ok(!project.files.some((file: any) => file.path === 'audio/fake.wav'));
 }));
 
 test('Godot validation reports undefined scene resource references', () => temporaryWorkspace(async workspace => {

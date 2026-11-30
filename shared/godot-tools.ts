@@ -89,6 +89,18 @@ export const godotTools = [
     annotations: writes,
   },
   {
+    name: 'openmotion_godot_import_asset',
+    title: 'OpenGame · Import Godot Asset',
+    description: 'Import one binary asset (PNG, JPEG, WebP, WAV, or Ogg) from an absolute local file path on the OpenGame host into a Godot project. Validates the file signature against its extension, copies it through the execution gate and journaled transaction, and returns its SHA-256 hash. Godot generates import metadata when the project is opened in the editor; this tool does not run the editor.',
+    inputSchema: object({
+      id: projectId,
+      ...executionGateProperties,
+      sourcePath: { type: 'string', minLength: 1, maxLength: 1024, description: 'Absolute path to the asset file on the local OpenGame host.' },
+      targetPath: { type: 'string', minLength: 5, maxLength: 240, pattern: '^[A-Za-z0-9_./-]+\\.(png|jpg|jpeg|webp|wav|ogg)$', description: 'Project-relative destination path; its extension must match the source asset type.' },
+    }, ['id', 'sourcePath', 'targetPath', ...executionGateRequired]),
+    annotations: writes,
+  },
+  {
     name: 'openmotion_godot_install_android_arm64_extension',
     title: 'OpenGame · Install Android ARM64 GDExtension',
     description: 'Install a user-supplied Android ARM64 Debug and Release .so pair from local filesystem paths on the OpenGame host. Checks ELF64 little-endian AArch64 headers, copies the libraries into bin/android and generates a Godot 4.7 .gdextension descriptor. Does not compile the C++ sources or test loading in Godot.',

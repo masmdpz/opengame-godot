@@ -11,6 +11,7 @@ test('Godot MCP tools expose unique names and strict object schemas', () => {
     'openmotion_godot_read_file',
     'openmotion_godot_write_files',
     'openmotion_godot_build_scene',
+    'openmotion_godot_import_asset',
     'openmotion_godot_install_android_arm64_extension',
     'openmotion_godot_validate_project',
   ]);
