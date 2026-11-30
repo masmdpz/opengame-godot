@@ -383,13 +383,15 @@ test('SuperAgentConversations runs Codex RPC dynamic tools, extracts artifacts, 
     /REQUEST_ID_CONFLICT/,
   );
 
-  // Wait for approval prompt to arrive
-  for (let i = 0; i < 60 && !approvalPrompted; i++) {
+  // Wait until the approval request is actually pending (tool chain latency varies by machine)
+  let waiting = await service.get(chat.id);
+  for (let i = 0; i < 1000 && waiting.state !== 'waiting'; i++) {
     await new Promise(r => setTimeout(r, 15));
+    waiting = await service.get(chat.id);
   }
-  const waiting = await service.get(chat.id);
   assert.equal(waiting.state, 'waiting');
   assert.equal(waiting.approvals.length, 1);
+  assert.ok(approvalPrompted);
 
   await service.answer(chat.id, waiting.approvals[0].id, true);
 
@@ -954,6 +956,7 @@ test('SuperAgentConversations supports game intent, initial game artifact, openm
     playableAd: true,
   });
   const gameId = createdGame.game.id;
+  const plan = await gatedGamePlan(store.directory, gameId, ['code', 'meta']);
 
   const phase1 = new Phase1Service(store, pluginRoot, {
     origin: () => 'http://127.0.0.1:4173',
@@ -975,7 +978,7 @@ test('SuperAgentConversations supports game intent, initial game artifact, openm
       if (method === 'initialize') return {};
       if (method === 'thread/start') return { thread: { id: 'thread-game-1' } };
       if (method === 'turn/start') {
-        queueMicrotask(() => {
+        void (async () => {
           this.onNotification({
             id: 201,
             method: 'item/tool/call',
@@ -988,10 +991,11 @@ test('SuperAgentConversations supports game intent, initial game artifact, openm
                   { path: 'index.html', content: '<!doctype html><canvas id="c"></canvas><script src="./logic.js"></script>' },
                   { path: 'logic.js', content: 'window.__GAME_READY__ = true;' },
                 ],
+                ...await plan.gate('code'),
               },
             },
           });
-        });
+        })();
         return { turn: { id: 'turn-game-1' } };
       }
       return {};
@@ -999,7 +1003,7 @@ test('SuperAgentConversations supports game intent, initial game artifact, openm
 
     send(payload: any) {
       if (payload.id === 201) {
-        queueMicrotask(() => {
+        void (async () => {
           this.onNotification({
             id: 202,
             method: 'item/tool/call',
@@ -1011,10 +1015,11 @@ test('SuperAgentConversations supports game intent, initial game artifact, openm
                 title: 'Star Drifter 99',
                 description: 'Portrait space wave dodger',
                 controls: 'Move with arrow keys',
+                ...await plan.gate('meta'),
               },
             },
           });
-        });
+        })();
       }
       if (payload.id === 202) {
         queueMicrotask(() => {
@@ -1067,9 +1072,9 @@ test('SuperAgentConversations supports game intent, initial game artifact, openm
     phase1: () => phase1,
   });
 
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 1000; i++) {
     const snap = await service.get(chat.id);
-    if (snap.state === 'idle' || snap.state === 'failed') break;
+    if ((snap.state === 'idle' && snap.title === 'Star Drifter 99') || snap.state === 'failed') break;
     await new Promise(resolve => setTimeout(resolve, 15));
   }
 
