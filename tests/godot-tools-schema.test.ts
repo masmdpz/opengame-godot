@@ -10,6 +10,7 @@ test('Godot MCP tools expose unique names and strict object schemas', () => {
     'openmotion_godot_get_project',
     'openmotion_godot_read_file',
     'openmotion_godot_write_files',
+    'openmotion_godot_build_scene',
     'openmotion_godot_install_android_arm64_extension',
     'openmotion_godot_validate_project',
   ]);
@@ -18,6 +19,19 @@ test('Godot MCP tools expose unique names and strict object schemas', () => {
     assert.equal(tool.inputSchema.additionalProperties, false, tool.name);
     assert.ok(Array.isArray(tool.inputSchema.required), tool.name);
   }
+});
+
+test('Structured 2D scene building requires a scene tree and the execution gate', () => {
+  const tool = godotTools.find(item => item.name === 'openmotion_godot_build_scene');
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.required, [
+    'id', 'scenePath', 'rootName', 'rootType', 'nodes',
+    'planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId',
+  ]);
+  assert.equal(tool.inputSchema.properties.nodes.type, 'array');
+  assert.equal(tool.inputSchema.properties.nodes.maxItems, 200);
+  assert.deepEqual(tool.inputSchema.properties.rootType.enum, ['Node2D', 'CharacterBody2D', 'StaticBody2D', 'Area2D', 'Node']);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
 });
 
 test('Android extension installation requires both artifacts and a valid entry symbol', () => {

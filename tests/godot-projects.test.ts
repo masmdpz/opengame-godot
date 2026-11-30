@@ -21,6 +21,7 @@ async function godotExecution(workspace: string, projectId: string) {
     tasks: [
       { id: 'create', title: 'Create', dependsOn: [] },
       { id: 'write', title: 'Write', dependsOn: ['create'] },
+      { id: 'build', title: 'Build scene', dependsOn: ['create'] },
       { id: 'install', title: 'Install', dependsOn: ['create'] },
       { id: 'validate', title: 'Validate', dependsOn: ['create'] },
     ],
@@ -205,6 +206,108 @@ test('Godot gate rejects stale revisions and failed extension installs leave no 
   );
   const project = await dispatchGodotTool('motion_godot_get_project', { id: 'gate-game' }, workspace) as any;
   assert.equal(project.files.some((file: any) => file.path.startsWith('bin/')), false);
+}));
+
+test('Godot structured scene builder emits a gated 2D scene with shapes and script resources', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'scene-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'scene-game', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'scene-game', ...await plan.gate('write'),
+    files: [{ path: 'scripts/player.gd', content: 'extends CharacterBody2D\n' }],
+  }, workspace);
+  const buildGate = await plan.gate('build');
+  const built = await dispatchGodotTool('motion_godot_build_scene', {
+    id: 'scene-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node2D', rootScript: 'scripts/main.gd',
+    nodes: [
+      { name: 'Player', type: 'CharacterBody2D', position: [100, 200], script: 'scripts/player.gd' },
+      { name: 'Collision', type: 'CollisionShape2D', parent: 'Player', shape: { kind: 'rectangle', size: [32, 48] } },
+      { name: 'Visual', type: 'Polygon2D', parent: 'Player', polygon: [[-16, -24], [16, -24], [0, 24]], color: [0.15, 0.78, 0.67] },
+      { name: 'Ground', type: 'StaticBody2D', position: [640, 680] },
+      { name: 'GroundShape', type: 'CollisionShape2D', parent: 'Ground', shape: { kind: 'rectangle', size: [1280, 80] } },
+      { name: 'Camera', type: 'Camera2D', parent: 'Player' },
+    ],
+  }, workspace) as any;
+  assert.equal(built.scenePath, 'main.tscn');
+  assert.equal(built.nodeCount, 7);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['scripts/main.gd', 'scripts/player.gd']);
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), ['RectangleShape2D', 'RectangleShape2D']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'scene-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[gd_scene load_steps=5 format=3\]/);
+  assert.match(scene.content, /\[sub_resource type="RectangleShape2D" id="RectangleShape2D_1"\]\nsize = Vector2\(32, 48\)/);
+  assert.match(scene.content, /\[node name="Collision" type="CollisionShape2D" parent="Player"\]\nshape = SubResource\("RectangleShape2D_1"\)/);
+  assert.match(scene.content, /polygon = PackedVector2Array\(-16, -24, 16, -24, 0, 24\)/);
+  assert.match(scene.content, /script = ExtResource\("2_ext2"\)/);
+
+  const replayed = await dispatchGodotTool('motion_godot_build_scene', {
+    id: 'scene-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node2D', rootScript: 'scripts/main.gd',
+    nodes: [
+      { name: 'Player', type: 'CharacterBody2D', position: [100, 200], script: 'scripts/player.gd' },
+      { name: 'Collision', type: 'CollisionShape2D', parent: 'Player', shape: { kind: 'rectangle', size: [32, 48] } },
+      { name: 'Visual', type: 'Polygon2D', parent: 'Player', polygon: [[-16, -24], [16, -24], [0, 24]], color: [0.15, 0.78, 0.67] },
+      { name: 'Ground', type: 'StaticBody2D', position: [640, 680] },
+      { name: 'GroundShape', type: 'CollisionShape2D', parent: 'Ground', shape: { kind: 'rectangle', size: [1280, 80] } },
+      { name: 'Camera', type: 'Camera2D', parent: 'Player' },
+    ],
+  }, workspace) as any;
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.revision, built.revision);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'scene-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured scene builder rejects missing resources and invalid trees without writing', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-scene-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-scene-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-scene-game' }, workspace) as any;
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene', {
+      id: 'bad-scene-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken.tscn', rootName: 'Level', rootType: 'Node2D',
+      nodes: [{ name: 'Player', type: 'CharacterBody2D', script: 'scripts/missing.gd' }],
+    }, workspace),
+    /Scene resource does not exist: scripts\/missing\.gd/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene', {
+      id: 'bad-scene-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken.tscn', rootName: 'Level', rootType: 'Node2D',
+      nodes: [{ name: 'Shape', type: 'CollisionShape2D', shape: { kind: 'circle', radius: 12 } }],
+    }, workspace),
+    /must be a child of CharacterBody2D, StaticBody2D, or Area2D/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene', {
+      id: 'bad-scene-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken.tscn', rootName: 'Level', rootType: 'Node2D',
+      nodes: [
+        { name: 'Player', type: 'Node2D' },
+        { name: 'Player', type: 'Node2D' },
+      ],
+    }, workspace),
+    /Duplicate scene node path: Player/,
+  );
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-scene-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken.tscn'), false);
+}));
+
+test('Godot validation reports undefined scene resource references', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'graph-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'graph-game', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'graph-game', ...await plan.gate('write'),
+    files: [{
+      path: 'main.tscn',
+      content: '[gd_scene load_steps=2 format=3]\n\n[node name="Main" type="Node2D"]\n\n[node name="Shape" type="CollisionShape2D" parent="."]\nshape = SubResource("MissingShape_1")\n',
+    }],
+  }, workspace);
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'graph-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, false);
+  assert.ok(validation.errors.some((error: string) => error.includes('references undefined SubResource: MissingShape_1')));
 }));
 
 test('Godot prepared transaction recovery rolls back partial writes without overwriting foreign changes', () => temporaryWorkspace(async workspace => {

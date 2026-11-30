@@ -428,6 +428,238 @@ func _draw() -> void:
 	draw_circle(center, 72.0, Color("#26c6aa"))
 `;
 
+// Structured 2D scene builder. Generates deterministic .tscn text from a
+// bounded node-tree description so agents do not hand-write scene syntax.
+const SCENE_NODE_TYPES = new Set([
+  'Node', 'Node2D', 'CharacterBody2D', 'StaticBody2D', 'Area2D',
+  'CollisionShape2D', 'Polygon2D', 'Line2D', 'Sprite2D', 'Camera2D', 'Marker2D',
+]);
+const SCENE_ROOT_TYPES = new Set(['Node2D', 'CharacterBody2D', 'StaticBody2D', 'Area2D', 'Node']);
+const COLLISION_OBJECT_TYPES = new Set(['CharacterBody2D', 'StaticBody2D', 'Area2D']);
+const TEXTURE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.bmp', '.tga']);
+const MAX_SCENE_NODES = 200;
+const MAX_SCENE_COORDINATE = 1_000_000;
+
+function formatSceneNumber(value: number): string {
+  return String(Number(value.toFixed(6)));
+}
+
+function sceneVector2(value: unknown, label: string): [number, number] {
+  if (!Array.isArray(value) || value.length !== 2
+    || value.some(item => typeof item !== 'number' || !Number.isFinite(item) || Math.abs(item) > MAX_SCENE_COORDINATE)) {
+    throw new Error(`${label} must be a pair of finite numbers`);
+  }
+  return [value[0], value[1]];
+}
+
+function sceneColor(value: unknown, label: string): string {
+  if (!Array.isArray(value) || (value.length !== 3 && value.length !== 4)
+    || value.some(item => typeof item !== 'number' || !Number.isFinite(item) || item < 0 || item > 1)) {
+    throw new Error(`${label} must contain 3 or 4 color components in the range 0-1`);
+  }
+  const [r, g, b, a = 1] = value as number[];
+  return `Color(${formatSceneNumber(r)}, ${formatSceneNumber(g)}, ${formatSceneNumber(b)}, ${formatSceneNumber(a)})`;
+}
+
+function sceneNodeName(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$/.test(value)) {
+    throw new Error(`${label} must be a valid Godot node name`);
+  }
+  return value;
+}
+
+function sceneScriptPath(value: unknown, label: string): string {
+  const relative = cleanRelativePath(value);
+  if (path.extname(relative).toLowerCase() !== '.gd') throw new Error(`${label} must reference a .gd script`);
+  return relative;
+}
+
+function buildGodotScene(args: Record<string, unknown>) {
+  const scenePath = cleanRelativePath(args.scenePath);
+  if (!scenePath.toLowerCase().endsWith('.tscn')) throw new Error('scenePath must reference a .tscn scene');
+  const rootName = sceneNodeName(args.rootName, 'rootName');
+  if (typeof args.rootType !== 'string' || !SCENE_ROOT_TYPES.has(args.rootType)) {
+    throw new Error('rootType must be one of: ' + [...SCENE_ROOT_TYPES].join(', '));
+  }
+  if (!Array.isArray(args.nodes) || args.nodes.length > MAX_SCENE_NODES) {
+    throw new Error(`nodes must be an array of at most ${MAX_SCENE_NODES} entries`);
+  }
+
+  const extResources: Array<{ id: string; type: string; path: string }> = [];
+  const extByKey = new Map<string, string>();
+  const extResource = (type: string, resourcePath: string): string => {
+    const key = type + ':' + resourcePath;
+    const existing = extByKey.get(key);
+    if (existing) return existing;
+    const id = `${extResources.length + 1}_ext${extResources.length + 1}`;
+    extResources.push({ id, type, path: resourcePath });
+    extByKey.set(key, id);
+    return id;
+  };
+  const subResources: Array<{ id: string; type: string; lines: string[] }> = [];
+
+  const rootLines: string[] = [];
+  if (args.rootScript !== undefined) {
+    rootLines.push(`script = ExtResource("${extResource('Script', sceneScriptPath(args.rootScript, 'rootScript'))}")`);
+  }
+
+  const nodeTypeByPath = new Map<string, string>();
+  const nodeSections: string[] = [];
+  for (const raw of args.nodes) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each scene node must be an object');
+    const node = raw as Record<string, unknown>;
+    const name = sceneNodeName(node.name, 'node name');
+    if (typeof node.type !== 'string' || !SCENE_NODE_TYPES.has(node.type)) {
+      throw new Error('Unsupported scene node type: ' + String(node.type));
+    }
+    const type = node.type;
+    const parent = node.parent === undefined ? '.' : node.parent;
+    if (typeof parent !== 'string' || !parent) throw new Error('node parent must be a root-relative path');
+    let parentType: string;
+    if (parent === '.') parentType = args.rootType;
+    else {
+      const found = nodeTypeByPath.get(parent);
+      if (!found) throw new Error(`Scene node parent is not declared before its children: ${parent}`);
+      parentType = found;
+    }
+    const nodePath = parent === '.' ? name : parent + '/' + name;
+    if (nodeTypeByPath.has(nodePath)) throw new Error('Duplicate scene node path: ' + nodePath);
+    nodeTypeByPath.set(nodePath, type);
+
+    const isCanvasItem = type !== 'Node';
+    const lines: string[] = [];
+    if (node.position !== undefined) {
+      if (!isCanvasItem) throw new Error(`Node ${nodePath} of type Node does not support position`);
+      const [x, y] = sceneVector2(node.position, `position of ${nodePath}`);
+      lines.push(`position = Vector2(${formatSceneNumber(x)}, ${formatSceneNumber(y)})`);
+    }
+    if (node.rotation !== undefined) {
+      if (!isCanvasItem || typeof node.rotation !== 'number' || !Number.isFinite(node.rotation)) {
+        throw new Error(`rotation of ${nodePath} must be a finite number of radians on a 2D node`);
+      }
+      lines.push(`rotation = ${formatSceneNumber(node.rotation)}`);
+    }
+    if (node.scale !== undefined) {
+      if (!isCanvasItem) throw new Error(`Node ${nodePath} of type Node does not support scale`);
+      const [x, y] = sceneVector2(node.scale, `scale of ${nodePath}`);
+      if (x === 0 || y === 0) throw new Error(`scale of ${nodePath} must not contain zero`);
+      lines.push(`scale = Vector2(${formatSceneNumber(x)}, ${formatSceneNumber(y)})`);
+    }
+    if (node.visible !== undefined) {
+      if (!isCanvasItem || typeof node.visible !== 'boolean') throw new Error(`visible of ${nodePath} must be a boolean on a 2D node`);
+      if (!node.visible) lines.push('visible = false');
+    }
+    if (node.zIndex !== undefined) {
+      if (!isCanvasItem || !Number.isInteger(node.zIndex) || (node.zIndex as number) < -4096 || (node.zIndex as number) > 4096) {
+        throw new Error(`zIndex of ${nodePath} must be an integer between -4096 and 4096`);
+      }
+      lines.push(`z_index = ${node.zIndex}`);
+    }
+    if (node.script !== undefined) {
+      lines.push(`script = ExtResource("${extResource('Script', sceneScriptPath(node.script, `script of ${nodePath}`))}")`);
+    }
+
+    if (type === 'CollisionShape2D') {
+      if (!COLLISION_OBJECT_TYPES.has(parentType)) {
+        throw new Error(`CollisionShape2D ${nodePath} must be a child of CharacterBody2D, StaticBody2D, or Area2D`);
+      }
+      const shape = node.shape as Record<string, unknown> | undefined;
+      if (!shape || typeof shape !== 'object' || Array.isArray(shape)) throw new Error(`CollisionShape2D ${nodePath} requires a shape`);
+      const shapeLines: string[] = [];
+      let shapeType: string;
+      if (shape.kind === 'rectangle') {
+        const [width, height] = sceneVector2(shape.size, `rectangle size of ${nodePath}`);
+        if (width <= 0 || height <= 0) throw new Error(`rectangle size of ${nodePath} must be positive`);
+        shapeType = 'RectangleShape2D';
+        shapeLines.push(`size = Vector2(${formatSceneNumber(width)}, ${formatSceneNumber(height)})`);
+      } else if (shape.kind === 'circle' || shape.kind === 'capsule') {
+        if (typeof shape.radius !== 'number' || !Number.isFinite(shape.radius) || shape.radius <= 0) {
+          throw new Error(`${shape.kind} radius of ${nodePath} must be a positive number`);
+        }
+        shapeType = shape.kind === 'circle' ? 'CircleShape2D' : 'CapsuleShape2D';
+        shapeLines.push(`radius = ${formatSceneNumber(shape.radius)}`);
+        if (shape.kind === 'capsule') {
+          if (typeof shape.height !== 'number' || !Number.isFinite(shape.height) || shape.height <= 0) {
+            throw new Error(`capsule height of ${nodePath} must be a positive number`);
+          }
+          shapeLines.push(`height = ${formatSceneNumber(shape.height)}`);
+        }
+      } else {
+        throw new Error(`shape kind of ${nodePath} must be rectangle, circle, or capsule`);
+      }
+      const shapeId = `${shapeType}_${subResources.length + 1}`;
+      subResources.push({ id: shapeId, type: shapeType, lines: shapeLines });
+      lines.push(`shape = SubResource("${shapeId}")`);
+    } else if (node.shape !== undefined) {
+      throw new Error(`shape is only supported on CollisionShape2D nodes: ${nodePath}`);
+    }
+
+    if (type === 'Polygon2D') {
+      if (!Array.isArray(node.polygon) || node.polygon.length < 3 || node.polygon.length > 512) {
+        throw new Error(`Polygon2D ${nodePath} requires 3-512 polygon points`);
+      }
+      const points = node.polygon.map((point, index) => sceneVector2(point, `polygon point ${index} of ${nodePath}`));
+      lines.push(`polygon = PackedVector2Array(${points.map(([x, y]) => `${formatSceneNumber(x)}, ${formatSceneNumber(y)}`).join(', ')})`);
+      if (node.color !== undefined) lines.push(`color = ${sceneColor(node.color, `color of ${nodePath}`)}`);
+    } else if (node.polygon !== undefined) {
+      throw new Error(`polygon is only supported on Polygon2D nodes: ${nodePath}`);
+    }
+
+    if (type === 'Line2D') {
+      if (!Array.isArray(node.points) || node.points.length < 2 || node.points.length > 512) {
+        throw new Error(`Line2D ${nodePath} requires 2-512 points`);
+      }
+      const points = node.points.map((point, index) => sceneVector2(point, `line point ${index} of ${nodePath}`));
+      lines.push(`points = PackedVector2Array(${points.map(([x, y]) => `${formatSceneNumber(x)}, ${formatSceneNumber(y)}`).join(', ')})`);
+      if (node.width !== undefined) {
+        if (typeof node.width !== 'number' || !Number.isFinite(node.width) || node.width <= 0) {
+          throw new Error(`width of ${nodePath} must be a positive number`);
+        }
+        lines.push(`width = ${formatSceneNumber(node.width)}`);
+      }
+      if (node.color !== undefined) lines.push(`default_color = ${sceneColor(node.color, `color of ${nodePath}`)}`);
+    } else {
+      if (node.points !== undefined) throw new Error(`points is only supported on Line2D nodes: ${nodePath}`);
+      if (node.width !== undefined) throw new Error(`width is only supported on Line2D nodes: ${nodePath}`);
+    }
+
+    if (type === 'Sprite2D') {
+      if (node.texture !== undefined) {
+        const texturePath = cleanRelativePath(node.texture);
+        if (!TEXTURE_EXTENSIONS.has(path.extname(texturePath).toLowerCase())) {
+          throw new Error(`texture of ${nodePath} must reference a supported image file`);
+        }
+        lines.push(`texture = ExtResource("${extResource('Texture2D', texturePath)}")`);
+      }
+      if (node.color !== undefined) lines.push(`modulate = ${sceneColor(node.color, `color of ${nodePath}`)}`);
+    } else {
+      if (node.texture !== undefined) throw new Error(`texture is only supported on Sprite2D nodes: ${nodePath}`);
+      if (node.color !== undefined && type !== 'Polygon2D' && type !== 'Line2D') {
+        throw new Error(`color is only supported on Polygon2D, Line2D, and Sprite2D nodes: ${nodePath}`);
+      }
+    }
+
+    nodeSections.push(`[node name="${name}" type="${type}" parent="${parent}"]` + (lines.length ? '\n' + lines.join('\n') : ''));
+  }
+
+  const sections: string[] = [`[gd_scene load_steps=${extResources.length + subResources.length + 1} format=3]`];
+  for (const resource of extResources) {
+    sections.push(`[ext_resource type="${resource.type}" path="res://${resource.path}" id="${resource.id}"]`);
+  }
+  for (const resource of subResources) {
+    sections.push(`[sub_resource type="${resource.type}" id="${resource.id}"]\n${resource.lines.join('\n')}`);
+  }
+  sections.push(`[node name="${rootName}" type="${args.rootType}"]` + (rootLines.length ? '\n' + rootLines.join('\n') : ''));
+  sections.push(...nodeSections);
+  return {
+    scenePath,
+    content: sections.join('\n\n') + '\n',
+    nodeCount: args.nodes.length + 1,
+    extResources,
+    subResources: subResources.map(resource => ({ id: resource.id, type: resource.type })),
+  };
+}
+
 export async function dispatchGodotTool(name: string, args: Record<string, unknown>, workspace: string) {
   const store = new GameExecutionStore(workspace);
   if (name === 'motion_godot_create_project') {
@@ -540,6 +772,39 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
     });
   }
 
+  if (name === 'motion_godot_build_scene') {
+    const directory = await projectDirectory(workspace, args.id);
+    assertProjectId(args.id);
+    const gate = godotGate(args, args.id);
+    return lockProject(directory, async () => {
+      const { result, replayed } = await store.runMutation({
+        scope: `godot:${args.id}:build_scene`,
+        gate,
+        input: { operation: 'build_scene', args: stripGodotGate(args) },
+        currentRevision: () => projectRevision(directory),
+        operation: async () => {
+          const scene = buildGodotScene(args);
+          for (const resource of scene.extResources) {
+            const target = await safeTarget(directory, resource.path).catch(() => null);
+            const info = target ? await lstat(target).catch(() => null) : null;
+            if (!info?.isFile()) throw new Error('Scene resource does not exist: ' + resource.path);
+          }
+          const revision = await transact(directory, [{ path: scene.scenePath, content: scene.content }], gate.expectedRevision);
+          return {
+            id: args.id,
+            revision,
+            scenePath: scene.scenePath,
+            nodeCount: scene.nodeCount,
+            extResources: scene.extResources,
+            subResources: scene.subResources,
+            execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision },
+          };
+        },
+      });
+      return replayed ? { ...result, replayed: true } : result;
+    });
+  }
+
   if (name === 'motion_godot_install_android_arm64_extension') {
     const directory = await projectDirectory(workspace, args.id);
     assertProjectId(args.id);
@@ -633,19 +898,59 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
               sceneTarget = await safeTarget(directory, cleanRelativePath(mainSceneMatch[1]));
             } catch { /* Report the unsafe or absent scene below. */ }
             if (!sceneTarget) errors.push('Main scene does not exist or uses an unsafe path: ' + mainSceneMatch[1]);
-            else {
-              const sceneText = await readFile(sceneTarget, 'utf8');
-              const resourcePaths = [...sceneText.matchAll(/(?:path|source_file)\s*=\s*"res:\/\/([^"]+)"/g)].map(match => match[1]);
-              for (const reference of resourcePaths) {
-                try {
-                  const target = await safeTarget(directory, cleanRelativePath(reference));
-                  const info = await lstat(target);
-                  if (!info.isFile()) errors.push('Scene resource is not a file: ' + reference);
-                } catch { errors.push('Missing or unsafe scene resource: ' + reference); }
-              }
-            }
           }
           const allFiles = await inventory(directory);
+          // Resource-graph checks for every scene: external resource files must
+          // exist, ExtResource/SubResource references must be defined, and node
+          // parents must resolve to earlier nodes.
+          for (const sceneFile of allFiles.filter(item => item.path.endsWith('.tscn'))) {
+            const sceneText = await readFile(path.join(directory, sceneFile.path), 'utf8');
+            const resourcePaths = [...sceneText.matchAll(/(?:path|source_file)\s*=\s*"res:\/\/([^"]+)"/g)].map(match => match[1]);
+            for (const reference of resourcePaths) {
+              try {
+                const target = await safeTarget(directory, cleanRelativePath(reference));
+                const info = await lstat(target);
+                if (!info.isFile()) errors.push('Scene resource is not a file: ' + reference);
+              } catch { errors.push('Missing or unsafe scene resource: ' + reference); }
+            }
+            const extIds = new Set<string>();
+            for (const match of sceneText.matchAll(/\[ext_resource[^\]]*\bid="([^"]+)"/g)) {
+              if (extIds.has(match[1])) errors.push(`Duplicate ExtResource id in ${sceneFile.path}: ${match[1]}`);
+              extIds.add(match[1]);
+            }
+            const subIds = new Set<string>();
+            for (const match of sceneText.matchAll(/\[sub_resource[^\]]*\bid="([^"]+)"/g)) {
+              if (subIds.has(match[1])) errors.push(`Duplicate SubResource id in ${sceneFile.path}: ${match[1]}`);
+              subIds.add(match[1]);
+            }
+            for (const match of sceneText.matchAll(/ExtResource\("([^"]+)"\)/g)) {
+              if (!extIds.has(match[1])) errors.push(`Scene ${sceneFile.path} references undefined ExtResource: ${match[1]}`);
+            }
+            for (const match of sceneText.matchAll(/SubResource\("([^"]+)"\)/g)) {
+              if (!subIds.has(match[1])) errors.push(`Scene ${sceneFile.path} references undefined SubResource: ${match[1]}`);
+            }
+            const nodePaths = new Set<string>();
+            let sawRoot = false;
+            for (const match of sceneText.matchAll(/\[node ([^\]]+)\]/g)) {
+              const attributes = match[1];
+              const nodeName = attributes.match(/\bname="([^"]+)"/)?.[1];
+              if (!nodeName) { errors.push(`Scene ${sceneFile.path} contains a node without a name`); continue; }
+              const parent = attributes.match(/\bparent="([^"]+)"/)?.[1];
+              if (parent === undefined) {
+                if (sawRoot) errors.push(`Scene ${sceneFile.path} contains more than one root node`);
+                sawRoot = true;
+                continue;
+              }
+              if (parent !== '.' && !nodePaths.has(parent)) {
+                errors.push(`Scene ${sceneFile.path} node ${nodeName} references unknown parent: ${parent}`);
+                continue;
+              }
+              const nodePath = parent === '.' ? nodeName : parent + '/' + nodeName;
+              if (nodePaths.has(nodePath)) errors.push(`Scene ${sceneFile.path} contains duplicate node path: ${nodePath}`);
+              nodePaths.add(nodePath);
+            }
+            if (!sawRoot) errors.push(`Scene ${sceneFile.path} has no root node`);
+          }
           for (const file of allFiles.filter(item => item.path.endsWith('.gdextension'))) {
             const descriptor = await readFile(path.join(directory, file.path), 'utf8');
             const base = path.posix.dirname(file.path);

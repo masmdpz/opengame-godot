@@ -735,6 +735,8 @@ export function formatSuperAgentToolLabel(tool: string, args?: Record<string, un
       return 'Read Godot source file';
     case 'openmotion_godot_write_files':
       return 'Updated Godot source files';
+    case 'openmotion_godot_build_scene':
+      return 'Built Godot 2D scene';
     case 'openmotion_godot_install_android_arm64_extension':
       return 'Installed Godot Android extension';
     case 'openmotion_godot_validate_project':

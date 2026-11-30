@@ -8,7 +8,8 @@ This fork adds an initial Godot project workflow alongside the existing HTML/Thr
 - \`openmotion_godot_get_project\`: returns project metadata and a bounded relative file inventory.
 - \`openmotion_godot_read_file\`: reads one project-relative UTF-8 source/configuration file.
 - \`openmotion_godot_write_files\`: writes a bounded batch of text files.
-- \`openmotion_godot_validate_project\`: performs static structure and Android ARM64 GDExtension path checks.
+- \`openmotion_godot_build_scene\`: generates a deterministic 2D \`.tscn\` scene from a structured node tree with collision-shape SubResources and script/texture ExtResources.
+- \`openmotion_godot_validate_project\`: performs static structure, scene resource-graph, and Android ARM64 GDExtension path checks.
 
 Projects are stored under the OpenGame workspace's \`godot-projects/<id>/\` directory, separate from Hyperframes and web-game projects. The Godot tools are exposed in the phase-one MCP profile. Mutations require an approved execution-plan task bound to the project, plan revision, engine, and task, plus the current project revision from the get-project tool and a stable request ID. Multi-file writes and Android ARM64 extension installs run as journaled transactions with rollback and prepared-transaction recovery; rollback refuses to overwrite foreign changes. Static validation records persistent evidence bound to the exact project revision.
 
@@ -33,6 +34,10 @@ The Termux process must have Android shared-storage permission and the target di
 ## Starter project defaults
 
 The generated project targets Godot 4.7, uses a 1280×720 viewport and explicitly selects the Compatibility renderer for an Android-friendly baseline. It includes \`project.godot\`, \`main.tscn\`, and \`scripts/main.gd\`.
+
+## Structured 2D scenes
+
+Use `openmotion_godot_build_scene` instead of hand-writing `.tscn` text for 2D scenes. The tool accepts a root node plus up to 200 child nodes from a bounded subset (`Node`, `Node2D`, `CharacterBody2D`, `StaticBody2D`, `Area2D`, `CollisionShape2D`, `Polygon2D`, `Line2D`, `Sprite2D`, `Camera2D`, `Marker2D`), each with an optional parent path, transform, visibility, z-index, and `.gd` script attachment. `CollisionShape2D` nodes require a rectangle, circle, or capsule shape and a collision-object parent; shapes are emitted as SubResources. Scripts and `Sprite2D` textures become ExtResources and must already exist in the project, so write scripts first with `openmotion_godot_write_files`. The generated scene is written through the same execution gate and journaled transaction as other Godot mutations, and the result reports the node count plus the external and sub-resource graph. `openmotion_godot_validate_project` checks every scene's resource files, ExtResource/SubResource references, and node parents. Generated scenes are static text: opening the project in Godot 4.7 is still required to verify engine parsing and runtime behavior. 3D nodes, animations, tilemaps, and binary asset import are not covered yet.
 
 ## Safety and validation boundaries
 
