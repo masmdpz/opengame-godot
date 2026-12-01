@@ -350,6 +350,103 @@ test('Godot structured scene builder rejects missing resources and invalid trees
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits a gated foundation scene with meshes, physics, camera, light, and environment', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'scene-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'scene-3d-game', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'scene-3d-game', ...await plan.gate('write'),
+    files: [
+      { path: 'scripts/main_3d.gd', content: 'extends Node3D\n' },
+      { path: 'scripts/player_3d.gd', content: 'extends CharacterBody3D\n' },
+    ],
+  }, workspace);
+  const nodes = [
+    { name: 'Player', type: 'CharacterBody3D', position: [0, 1, 0], script: 'scripts/player_3d.gd', collisionLayer: 2, collisionMask: 1 },
+    { name: 'PlayerShape', type: 'CollisionShape3D', parent: 'Player', position: [0, 0.9, 0], shape: { kind: 'capsule', radius: 0.4, height: 1.8 } },
+    { name: 'PlayerVisual', type: 'MeshInstance3D', parent: 'Player', position: [0, 0.9, 0], mesh: { kind: 'capsule', radius: 0.4, height: 1.8 }, material: { albedoColor: [0.15, 0.78, 0.67], roughness: 0.6 } },
+    { name: 'Ground', type: 'StaticBody3D', position: [0, -0.5, 0] },
+    { name: 'GroundShape', type: 'CollisionShape3D', parent: 'Ground', shape: { kind: 'box', size: [20, 1, 20] } },
+    { name: 'GroundVisual', type: 'MeshInstance3D', parent: 'Ground', mesh: { kind: 'box', size: [20, 1, 20] }, material: { albedoColor: [0.2, 0.25, 0.3] } },
+    { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], rotation: [-0.4, 0, 0], current: true, fov: 70, near: 0.1, far: 200 },
+    { name: 'Sun', type: 'DirectionalLight3D', rotation: [-0.8, -0.4, 0], lightColor: [1, 0.95, 0.85], lightEnergy: 1.2, shadowEnabled: true },
+    { name: 'Environment', type: 'WorldEnvironment', environment: { backgroundColor: [0.05, 0.07, 0.1], ambientColor: [0.8, 0.9, 1], ambientEnergy: 0.7 } },
+    { name: 'Spawn', type: 'Marker3D', position: [0, 1, 2] },
+  ];
+  const buildGate = await plan.gate('build');
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'scene-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', rootScript: 'scripts/main_3d.gd', nodes,
+  }, workspace) as any;
+  assert.equal(built.scenePath, 'main.tscn');
+  assert.equal(built.nodeCount, 11);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['scripts/main_3d.gd', 'scripts/player_3d.gd']);
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), [
+    'CapsuleShape3D', 'CapsuleMesh', 'StandardMaterial3D',
+    'BoxShape3D', 'BoxMesh', 'StandardMaterial3D', 'Environment',
+  ]);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'scene-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[gd_scene load_steps=10 format=3\]/);
+  assert.match(scene.content, /\[node name="Player" type="CharacterBody3D" parent="\."\]\ntransform = Transform3D\(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0\)/);
+  assert.match(scene.content, /collision_layer = 2/);
+  assert.match(scene.content, /\[sub_resource type="BoxMesh" id="BoxMesh_5"\]\nsize = Vector3\(20, 1, 20\)/);
+  assert.match(scene.content, /surface_material_override\/0 = SubResource\("StandardMaterial3D_3"\)/);
+  assert.match(scene.content, /\[node name="Camera" type="Camera3D" parent="\."\][\s\S]*current = true[\s\S]*fov = 70/);
+  assert.match(scene.content, /shadow_enabled = true/);
+  assert.match(scene.content, /background_mode = 1/);
+
+  const replayed = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'scene-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', rootScript: 'scripts/main_3d.gd', nodes,
+  }, workspace) as any;
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.revision, built.revision);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'scene-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects invalid trees without writing', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-scene-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-scene-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-scene-3d-game' }, workspace) as any;
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'bad-scene-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_3d.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Player', type: 'CharacterBody3D', script: 'scripts/missing_3d.gd' }],
+    }, workspace),
+    /Scene resource does not exist: scripts\/missing_3d\.gd/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'bad-scene-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_3d.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Shape', type: 'CollisionShape3D', shape: { kind: 'sphere', radius: 1 } }],
+    }, workspace),
+    /must be a child of CharacterBody3D, StaticBody3D, RigidBody3D, or Area3D/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'bad-scene-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_3d.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Visual', type: 'MeshInstance3D' }],
+    }, workspace),
+    /requires a primitive mesh/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'bad-scene-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_3d.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Camera', type: 'Camera3D', near: 10, far: 5 }],
+    }, workspace),
+    /far of Camera must be greater than near/,
+  );
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-scene-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_3d.tscn'), false);
+}));
+
 test('Godot asset import copies signature-checked binaries through the gate', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'asset-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'asset-game', ...plan.createGate }, workspace);

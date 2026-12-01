@@ -11,6 +11,7 @@ test('Godot MCP tools expose unique names and strict object schemas', () => {
     'openmotion_godot_read_file',
     'openmotion_godot_write_files',
     'openmotion_godot_build_scene',
+    'openmotion_godot_build_scene_3d',
     'openmotion_godot_import_asset',
     'openmotion_godot_install_android_arm64_extension',
     'openmotion_godot_prepare_android_export',
@@ -35,6 +36,22 @@ test('Structured 2D scene building requires a scene tree and the execution gate'
   assert.equal(tool.inputSchema.properties.nodes.maxItems, 200);
   assert.deepEqual(tool.inputSchema.properties.rootType.enum, ['Node2D', 'CharacterBody2D', 'StaticBody2D', 'Area2D', 'Node']);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
+});
+
+test('Structured 3D scene building requires a 3D scene tree and the execution gate', () => {
+  const tool = godotTools.find(item => item.name === 'openmotion_godot_build_scene_3d');
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.required, [
+    'id', 'scenePath', 'rootName', 'rootType', 'nodes',
+    'planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId',
+  ]);
+  assert.equal(tool.inputSchema.properties.nodes.type, 'array');
+  assert.equal(tool.inputSchema.properties.nodes.maxItems, 200);
+  assert.deepEqual(tool.inputSchema.properties.rootType.enum, ['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.mesh);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.environment);
+  assert.match(tool.description, /does not run the Godot editor/);
 });
 
 test('Godot validation exposes optional bounded runtime checks without weakening the gate', () => {

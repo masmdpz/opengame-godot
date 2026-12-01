@@ -2,6 +2,8 @@ import { executionGateProperties, executionGateRequired, executionCreateGateRequ
 const reads = { readOnlyHint: true, openWorldHint: false };
 const writes = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const projectId = { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$' };
+const vector3 = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 };
+const color = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 4, description: 'RGBA components in the range 0–1; alpha defaults to 1.' };
 const object = (properties: Record<string, unknown>, required: string[]) => ({
   type: 'object', properties, required, additionalProperties: false,
 });
@@ -83,6 +85,73 @@ export const godotTools = [
           width: { type: 'number', description: 'Line2D width.' },
           color: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 4, description: 'RGBA components in the range 0–1; alpha defaults to 1.' },
           texture: { type: 'string', minLength: 1, maxLength: 240, description: 'Optional project-relative texture path for Sprite2D.' },
+        }, ['name', 'type']),
+      },
+    }, ['id', 'scenePath', 'rootName', 'rootType', 'nodes', ...executionGateRequired]),
+    annotations: writes,
+  },
+  {
+    name: 'openmotion_godot_build_scene_3d',
+    title: 'OpenGame · Build Godot 3D Scene',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources, Camera3D, DirectionalLight3D, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor, import models, or validate runtime behavior.',
+    inputSchema: object({
+      id: projectId,
+      ...executionGateProperties,
+      scenePath: { type: 'string', minLength: 6, maxLength: 240, pattern: '^[A-Za-z0-9_./-]+\\.tscn$', description: 'Project-relative .tscn path to create or replace.' },
+      rootName: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$' },
+      rootType: { type: 'string', enum: ['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D'] },
+      rootScript: { type: 'string', minLength: 1, maxLength: 240, description: 'Optional project-relative .gd script path for the root node.' },
+      nodes: {
+        type: 'array', minItems: 0, maxItems: 200,
+        items: object({
+          name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$' },
+          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'WorldEnvironment', 'Marker3D'] },
+          parent: { type: 'string', minLength: 1, maxLength: 240, description: 'Root-relative parent path: "." for the root, or a previously declared node path such as "Player" or "Player/Visual". Defaults to ".".' },
+          position: vector3,
+          rotation: { ...vector3, description: 'Euler rotation in radians as [x, y, z].' },
+          scale: vector3,
+          visible: { type: 'boolean' },
+          script: { type: 'string', minLength: 1, maxLength: 240, description: 'Optional project-relative .gd script path.' },
+          collisionLayer: { type: 'integer', minimum: 0, maximum: 4294967295, description: 'CollisionObject3D layer bitmask.' },
+          collisionMask: { type: 'integer', minimum: 0, maximum: 4294967295, description: 'CollisionObject3D mask bitmask.' },
+          mass: { type: 'number', minimum: 0.001, maximum: 1000000, description: 'RigidBody3D mass.' },
+          gravityScale: { type: 'number', minimum: -100, maximum: 100, description: 'RigidBody3D gravity scale.' },
+          freeze: { type: 'boolean', description: 'RigidBody3D freeze state.' },
+          monitoring: { type: 'boolean', description: 'Area3D monitoring state.' },
+          monitorable: { type: 'boolean', description: 'Area3D monitorable state.' },
+          mesh: object({
+            kind: { type: 'string', enum: ['box', 'sphere', 'cylinder', 'capsule', 'plane'] },
+            size: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3, description: 'Box size as [x, y, z], or plane size as [x, z].' },
+            radius: { type: 'number' },
+            height: { type: 'number' },
+            topRadius: { type: 'number', description: 'Cylinder top radius.' },
+            bottomRadius: { type: 'number', description: 'Cylinder bottom radius.' },
+            radialSegments: { type: 'integer', minimum: 3, maximum: 512 },
+            rings: { type: 'integer', minimum: 1, maximum: 512, description: 'Sphere ring count.' },
+          }, ['kind']),
+          material: object({
+            albedoColor: color,
+            roughness: { type: 'number', minimum: 0, maximum: 1 },
+            metallic: { type: 'number', minimum: 0, maximum: 1 },
+          }, []),
+          shape: object({
+            kind: { type: 'string', enum: ['box', 'sphere', 'capsule'] },
+            size: vector3,
+            radius: { type: 'number' },
+            height: { type: 'number', description: 'Capsule total height.' },
+          }, ['kind']),
+          current: { type: 'boolean', description: 'Camera3D current state.' },
+          fov: { type: 'number', minimum: 1, maximum: 179, description: 'Camera3D field of view in degrees.' },
+          near: { type: 'number', minimum: 0.001, maximum: 1000, description: 'Camera3D near plane distance.' },
+          far: { type: 'number', minimum: 0.01, maximum: 100000, description: 'Camera3D far plane distance.' },
+          lightColor: color,
+          lightEnergy: { type: 'number', minimum: 0, maximum: 16 },
+          shadowEnabled: { type: 'boolean' },
+          environment: object({
+            backgroundColor: color,
+            ambientColor: color,
+            ambientEnergy: { type: 'number', minimum: 0, maximum: 16 },
+          }, []),
         }, ['name', 'type']),
       },
     }, ['id', 'scenePath', 'rootName', 'rootType', 'nodes', ...executionGateRequired]),

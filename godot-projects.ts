@@ -978,6 +978,373 @@ function buildGodotScene(args: Record<string, unknown>) {
   };
 }
 
+// Structured 3D scene builder. Generates deterministic .tscn text for the
+// Batch 5 foundation subset while reusing the same gate and transaction path.
+const SCENE_3D_NODE_TYPES = new Set([
+  'Node3D', 'MeshInstance3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
+  'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D',
+  'WorldEnvironment', 'Marker3D',
+]);
+const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
+const NODE_3D_TYPES = new Set([
+  'Node3D', 'MeshInstance3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
+  'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'Marker3D',
+]);
+const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
+
+function sceneVector3(value: unknown, label: string): [number, number, number] {
+  if (!Array.isArray(value) || value.length !== 3
+    || value.some(item => typeof item !== 'number' || !Number.isFinite(item) || Math.abs(item) > MAX_SCENE_COORDINATE)) {
+    throw new Error(`${label} must be a triplet of finite numbers`);
+  }
+  return [value[0], value[1], value[2]];
+}
+
+function scenePositiveVector3(value: unknown, label: string): [number, number, number] {
+  const vector = sceneVector3(value, label);
+  if (vector.some(item => item <= 0)) throw new Error(`${label} must contain positive numbers`);
+  return vector;
+}
+
+function sceneFiniteNumber(value: unknown, label: string, minimum: number, maximum: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < minimum || value > maximum) {
+    throw new Error(`${label} must be a finite number between ${minimum} and ${maximum}`);
+  }
+  return value;
+}
+
+function scenePositiveNumber(value: unknown, label: string, maximum = MAX_SCENE_COORDINATE): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > maximum) {
+    throw new Error(`${label} must be a positive number`);
+  }
+  return value;
+}
+
+function sceneObject(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  return value as Record<string, unknown>;
+}
+
+function assertSceneOnlyKeys(value: Record<string, unknown>, allowed: string[], label: string): void {
+  const allowedSet = new Set(allowed);
+  for (const key of Object.keys(value)) {
+    if (!allowedSet.has(key)) throw new Error(`${key} is not supported for ${label}`);
+  }
+}
+
+function sceneTransform3d(node: Record<string, unknown>, nodePath: string): string | null {
+  if (node.position === undefined && node.rotation === undefined && node.scale === undefined) return null;
+  const position = node.position === undefined ? [0, 0, 0] : sceneVector3(node.position, `position of ${nodePath}`);
+  const rotation = node.rotation === undefined ? [0, 0, 0] : sceneVector3(node.rotation, `rotation of ${nodePath}`);
+  const scale = node.scale === undefined ? [1, 1, 1] : sceneVector3(node.scale, `scale of ${nodePath}`);
+  if (scale.some(item => item === 0)) throw new Error(`scale of ${nodePath} must not contain zero`);
+  const [rx, ry, rz] = rotation;
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const cz = Math.cos(rz), sz = Math.sin(rz);
+  // Godot's default Euler order is YXZ; columns below are the basis axes.
+  const basisX = [cy * cz + sy * sx * sz, cx * sz, -sy * cz + cy * sx * sz];
+  const basisY = [-cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz];
+  const basisZ = [sy * cx, -sx, cy * cx];
+  const values = [
+    basisX[0] * scale[0], basisX[1] * scale[0], basisX[2] * scale[0],
+    basisY[0] * scale[1], basisY[1] * scale[1], basisY[2] * scale[1],
+    basisZ[0] * scale[2], basisZ[1] * scale[2], basisZ[2] * scale[2],
+    position[0], position[1], position[2],
+  ];
+  return `transform = Transform3D(${values.map(formatSceneNumber).join(', ')})`;
+}
+
+function buildGodotScene3d(args: Record<string, unknown>) {
+  const scenePath = cleanRelativePath(args.scenePath);
+  if (!scenePath.toLowerCase().endsWith('.tscn')) throw new Error('scenePath must reference a .tscn scene');
+  const rootName = sceneNodeName(args.rootName, 'rootName');
+  if (typeof args.rootType !== 'string' || !SCENE_3D_ROOT_TYPES.has(args.rootType)) {
+    throw new Error('rootType must be one of: ' + [...SCENE_3D_ROOT_TYPES].join(', '));
+  }
+  if (!Array.isArray(args.nodes) || args.nodes.length > MAX_SCENE_NODES) {
+    throw new Error(`nodes must be an array of at most ${MAX_SCENE_NODES} entries`);
+  }
+
+  const extResources: Array<{ id: string; type: string; path: string }> = [];
+  const extByKey = new Map<string, string>();
+  const extResource = (type: string, resourcePath: string): string => {
+    const key = type + ':' + resourcePath;
+    const existing = extByKey.get(key);
+    if (existing) return existing;
+    const id = `${extResources.length + 1}_ext${extResources.length + 1}`;
+    extResources.push({ id, type, path: resourcePath });
+    extByKey.set(key, id);
+    return id;
+  };
+  const subResources: Array<{ id: string; type: string; lines: string[] }> = [];
+  const addSubResource = (type: string, lines: string[]): string => {
+    const id = `${type}_${subResources.length + 1}`;
+    subResources.push({ id, type, lines });
+    return id;
+  };
+
+  const buildPrimitiveMesh = (rawMesh: unknown, nodePath: string): string => {
+    const mesh = sceneObject(rawMesh, `mesh of ${nodePath}`);
+    const kind = mesh.kind;
+    if (kind === 'box') {
+      assertSceneOnlyKeys(mesh, ['kind', 'size'], `box mesh of ${nodePath}`);
+      const [x, y, z] = scenePositiveVector3(mesh.size, `box mesh size of ${nodePath}`);
+      return addSubResource('BoxMesh', [`size = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`]);
+    }
+    if (kind === 'sphere') {
+      assertSceneOnlyKeys(mesh, ['kind', 'radius', 'height', 'radialSegments', 'rings'], `sphere mesh of ${nodePath}`);
+      const radius = scenePositiveNumber(mesh.radius, `sphere mesh radius of ${nodePath}`);
+      const height = mesh.height === undefined ? radius * 2 : scenePositiveNumber(mesh.height, `sphere mesh height of ${nodePath}`);
+      const lines = [`radius = ${formatSceneNumber(radius)}`, `height = ${formatSceneNumber(height)}`];
+      if (mesh.radialSegments !== undefined) {
+        if (!Number.isInteger(mesh.radialSegments) || (mesh.radialSegments as number) < 3 || (mesh.radialSegments as number) > 512) throw new Error(`radialSegments of ${nodePath} must be an integer between 3 and 512`);
+        lines.push(`radial_segments = ${mesh.radialSegments}`);
+      }
+      if (mesh.rings !== undefined) {
+        if (!Number.isInteger(mesh.rings) || (mesh.rings as number) < 1 || (mesh.rings as number) > 512) throw new Error(`rings of ${nodePath} must be an integer between 1 and 512`);
+        lines.push(`rings = ${mesh.rings}`);
+      }
+      return addSubResource('SphereMesh', lines);
+    }
+    if (kind === 'cylinder') {
+      assertSceneOnlyKeys(mesh, ['kind', 'topRadius', 'bottomRadius', 'height', 'radialSegments'], `cylinder mesh of ${nodePath}`);
+      const topRadius = sceneFiniteNumber(mesh.topRadius, `cylinder topRadius of ${nodePath}`, 0, MAX_SCENE_COORDINATE);
+      const bottomRadius = sceneFiniteNumber(mesh.bottomRadius, `cylinder bottomRadius of ${nodePath}`, 0, MAX_SCENE_COORDINATE);
+      if (topRadius === 0 && bottomRadius === 0) throw new Error(`cylinder mesh of ${nodePath} must have a positive top or bottom radius`);
+      const height = scenePositiveNumber(mesh.height, `cylinder mesh height of ${nodePath}`);
+      const lines = [
+        `top_radius = ${formatSceneNumber(topRadius)}`,
+        `bottom_radius = ${formatSceneNumber(bottomRadius)}`,
+        `height = ${formatSceneNumber(height)}`,
+      ];
+      if (mesh.radialSegments !== undefined) {
+        if (!Number.isInteger(mesh.radialSegments) || (mesh.radialSegments as number) < 3 || (mesh.radialSegments as number) > 512) throw new Error(`radialSegments of ${nodePath} must be an integer between 3 and 512`);
+        lines.push(`radial_segments = ${mesh.radialSegments}`);
+      }
+      return addSubResource('CylinderMesh', lines);
+    }
+    if (kind === 'capsule') {
+      assertSceneOnlyKeys(mesh, ['kind', 'radius', 'height'], `capsule mesh of ${nodePath}`);
+      const radius = scenePositiveNumber(mesh.radius, `capsule mesh radius of ${nodePath}`);
+      const height = scenePositiveNumber(mesh.height, `capsule mesh height of ${nodePath}`);
+      if (height < radius * 2) throw new Error(`capsule mesh height of ${nodePath} must be at least twice its radius`);
+      return addSubResource('CapsuleMesh', [`radius = ${formatSceneNumber(radius)}`, `height = ${formatSceneNumber(height)}`]);
+    }
+    if (kind === 'plane') {
+      assertSceneOnlyKeys(mesh, ['kind', 'size'], `plane mesh of ${nodePath}`);
+      const [x, z] = sceneVector2(mesh.size, `plane mesh size of ${nodePath}`);
+      if (x <= 0 || z <= 0) throw new Error(`plane mesh size of ${nodePath} must be positive`);
+      return addSubResource('PlaneMesh', [`size = Vector2(${formatSceneNumber(x)}, ${formatSceneNumber(z)})`]);
+    }
+    throw new Error(`mesh kind of ${nodePath} must be box, sphere, cylinder, capsule, or plane`);
+  };
+
+  const buildMaterial = (rawMaterial: unknown, nodePath: string): string => {
+    const material = sceneObject(rawMaterial, `material of ${nodePath}`);
+    assertSceneOnlyKeys(material, ['albedoColor', 'roughness', 'metallic'], `material of ${nodePath}`);
+    if (Object.keys(material).length === 0) throw new Error(`material of ${nodePath} requires at least one property`);
+    const lines: string[] = [];
+    if (material.albedoColor !== undefined) lines.push(`albedo_color = ${sceneColor(material.albedoColor, `material albedoColor of ${nodePath}`)}`);
+    if (material.roughness !== undefined) lines.push(`roughness = ${formatSceneNumber(sceneFiniteNumber(material.roughness, `material roughness of ${nodePath}`, 0, 1))}`);
+    if (material.metallic !== undefined) lines.push(`metallic = ${formatSceneNumber(sceneFiniteNumber(material.metallic, `material metallic of ${nodePath}`, 0, 1))}`);
+    return addSubResource('StandardMaterial3D', lines);
+  };
+
+  const buildShape3d = (rawShape: unknown, nodePath: string): string => {
+    const shape = sceneObject(rawShape, `shape of ${nodePath}`);
+    if (shape.kind === 'box') {
+      assertSceneOnlyKeys(shape, ['kind', 'size'], `box shape of ${nodePath}`);
+      const [x, y, z] = scenePositiveVector3(shape.size, `box shape size of ${nodePath}`);
+      return addSubResource('BoxShape3D', [`size = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`]);
+    }
+    if (shape.kind === 'sphere') {
+      assertSceneOnlyKeys(shape, ['kind', 'radius'], `sphere shape of ${nodePath}`);
+      const radius = scenePositiveNumber(shape.radius, `sphere shape radius of ${nodePath}`);
+      return addSubResource('SphereShape3D', [`radius = ${formatSceneNumber(radius)}`]);
+    }
+    if (shape.kind === 'capsule') {
+      assertSceneOnlyKeys(shape, ['kind', 'radius', 'height'], `capsule shape of ${nodePath}`);
+      const radius = scenePositiveNumber(shape.radius, `capsule shape radius of ${nodePath}`);
+      const height = scenePositiveNumber(shape.height, `capsule shape height of ${nodePath}`);
+      if (height < radius * 2) throw new Error(`capsule shape height of ${nodePath} must be at least twice its radius`);
+      return addSubResource('CapsuleShape3D', [`radius = ${formatSceneNumber(radius)}`, `height = ${formatSceneNumber(height)}`]);
+    }
+    throw new Error(`shape kind of ${nodePath} must be box, sphere, or capsule`);
+  };
+
+  const rootLines: string[] = [];
+  if (args.rootScript !== undefined) {
+    rootLines.push(`script = ExtResource("${extResource('Script', sceneScriptPath(args.rootScript, 'rootScript'))}")`);
+  }
+
+  const nodeTypeByPath = new Map<string, string>();
+  const nodeSections: string[] = [];
+  for (const raw of args.nodes) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each scene node must be an object');
+    const node = raw as Record<string, unknown>;
+    const name = sceneNodeName(node.name, 'node name');
+    if (typeof node.type !== 'string' || !SCENE_3D_NODE_TYPES.has(node.type)) {
+      throw new Error('Unsupported 3D scene node type: ' + String(node.type));
+    }
+    const type = node.type;
+    const parent = node.parent === undefined ? '.' : node.parent;
+    if (typeof parent !== 'string' || !parent) throw new Error('node parent must be a root-relative path');
+    let parentType: string;
+    if (parent === '.') parentType = args.rootType;
+    else {
+      const found = nodeTypeByPath.get(parent);
+      if (!found) throw new Error(`Scene node parent is not declared before its children: ${parent}`);
+      parentType = found;
+    }
+    const nodePath = parent === '.' ? name : parent + '/' + name;
+    if (nodeTypeByPath.has(nodePath)) throw new Error('Duplicate scene node path: ' + nodePath);
+    if (parentType === 'WorldEnvironment' || parentType === 'CollisionShape3D') {
+      throw new Error(`Scene node ${nodePath} cannot be a child of ${parentType}`);
+    }
+    nodeTypeByPath.set(nodePath, type);
+
+    const isNode3d = NODE_3D_TYPES.has(type);
+    const lines: string[] = [];
+    if (node.position !== undefined || node.rotation !== undefined || node.scale !== undefined) {
+      if (!isNode3d) throw new Error(`Node ${nodePath} of type ${type} does not support a 3D transform`);
+      const transform = sceneTransform3d(node, nodePath);
+      if (transform) lines.push(transform);
+    }
+    if (node.visible !== undefined) {
+      if (!isNode3d || typeof node.visible !== 'boolean') throw new Error(`visible of ${nodePath} must be a boolean on a 3D node`);
+      if (!node.visible) lines.push('visible = false');
+    }
+    if (node.script !== undefined) {
+      lines.push(`script = ExtResource("${extResource('Script', sceneScriptPath(node.script, `script of ${nodePath}`))}")`);
+    }
+
+    if (COLLISION_OBJECT_3D_TYPES.has(type)) {
+      for (const [field, property] of [['collisionLayer', 'collision_layer'], ['collisionMask', 'collision_mask']] as const) {
+        if (node[field] !== undefined) {
+          if (!Number.isInteger(node[field]) || (node[field] as number) < 0 || (node[field] as number) > 4294967295) {
+            throw new Error(`${field} of ${nodePath} must be an integer between 0 and 4294967295`);
+          }
+          lines.push(`${property} = ${node[field]}`);
+        }
+      }
+    } else {
+      if (node.collisionLayer !== undefined) throw new Error(`collisionLayer is only supported on collision object nodes: ${nodePath}`);
+      if (node.collisionMask !== undefined) throw new Error(`collisionMask is only supported on collision object nodes: ${nodePath}`);
+    }
+
+    if (type === 'RigidBody3D') {
+      if (node.mass !== undefined) lines.push(`mass = ${formatSceneNumber(scenePositiveNumber(node.mass, `mass of ${nodePath}`, 1000000))}`);
+      if (node.gravityScale !== undefined) lines.push(`gravity_scale = ${formatSceneNumber(sceneFiniteNumber(node.gravityScale, `gravityScale of ${nodePath}`, -100, 100))}`);
+      if (node.freeze !== undefined) {
+        if (typeof node.freeze !== 'boolean') throw new Error(`freeze of ${nodePath} must be a boolean`);
+        if (node.freeze) lines.push('freeze = true');
+      }
+    } else {
+      if (node.mass !== undefined) throw new Error(`mass is only supported on RigidBody3D nodes: ${nodePath}`);
+      if (node.gravityScale !== undefined) throw new Error(`gravityScale is only supported on RigidBody3D nodes: ${nodePath}`);
+      if (node.freeze !== undefined) throw new Error(`freeze is only supported on RigidBody3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'Area3D') {
+      for (const field of ['monitoring', 'monitorable'] as const) {
+        if (node[field] !== undefined) {
+          if (typeof node[field] !== 'boolean') throw new Error(`${field} of ${nodePath} must be a boolean`);
+          if (!node[field]) lines.push(`${field} = false`);
+        }
+      }
+    } else {
+      if (node.monitoring !== undefined) throw new Error(`monitoring is only supported on Area3D nodes: ${nodePath}`);
+      if (node.monitorable !== undefined) throw new Error(`monitorable is only supported on Area3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'MeshInstance3D') {
+      if (node.mesh === undefined) throw new Error(`MeshInstance3D ${nodePath} requires a primitive mesh`);
+      const meshId = buildPrimitiveMesh(node.mesh, nodePath);
+      lines.push(`mesh = SubResource("${meshId}")`);
+      if (node.material !== undefined) lines.push(`surface_material_override/0 = SubResource("${buildMaterial(node.material, nodePath)}")`);
+    } else {
+      if (node.mesh !== undefined) throw new Error(`mesh is only supported on MeshInstance3D nodes: ${nodePath}`);
+      if (node.material !== undefined) throw new Error(`material is only supported on MeshInstance3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'CollisionShape3D') {
+      if (!COLLISION_OBJECT_3D_TYPES.has(parentType)) {
+        throw new Error(`CollisionShape3D ${nodePath} must be a child of CharacterBody3D, StaticBody3D, RigidBody3D, or Area3D`);
+      }
+      if (node.shape === undefined) throw new Error(`CollisionShape3D ${nodePath} requires a shape`);
+      lines.push(`shape = SubResource("${buildShape3d(node.shape, nodePath)}")`);
+    } else if (node.shape !== undefined) {
+      throw new Error(`shape is only supported on CollisionShape3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'Camera3D') {
+      if (node.current !== undefined) {
+        if (typeof node.current !== 'boolean') throw new Error(`current of ${nodePath} must be a boolean`);
+        if (node.current) lines.push('current = true');
+      }
+      if (node.fov !== undefined) lines.push(`fov = ${formatSceneNumber(sceneFiniteNumber(node.fov, `fov of ${nodePath}`, 1, 179))}`);
+      const near = node.near === undefined ? 0.05 : scenePositiveNumber(node.near, `near of ${nodePath}`, 1000);
+      const far = node.far === undefined ? 4000 : scenePositiveNumber(node.far, `far of ${nodePath}`, 100000);
+      if (far <= near) throw new Error(`far of ${nodePath} must be greater than near`);
+      if (node.near !== undefined) lines.push(`near = ${formatSceneNumber(near)}`);
+      if (node.far !== undefined) lines.push(`far = ${formatSceneNumber(far)}`);
+    } else {
+      if (node.current !== undefined) throw new Error(`current is only supported on Camera3D nodes: ${nodePath}`);
+      if (node.fov !== undefined) throw new Error(`fov is only supported on Camera3D nodes: ${nodePath}`);
+      if (node.near !== undefined) throw new Error(`near is only supported on Camera3D nodes: ${nodePath}`);
+      if (node.far !== undefined) throw new Error(`far is only supported on Camera3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'DirectionalLight3D') {
+      if (node.lightColor !== undefined) lines.push(`light_color = ${sceneColor(node.lightColor, `lightColor of ${nodePath}`)}`);
+      if (node.lightEnergy !== undefined) lines.push(`light_energy = ${formatSceneNumber(sceneFiniteNumber(node.lightEnergy, `lightEnergy of ${nodePath}`, 0, 16))}`);
+      if (node.shadowEnabled !== undefined) {
+        if (typeof node.shadowEnabled !== 'boolean') throw new Error(`shadowEnabled of ${nodePath} must be a boolean`);
+        if (node.shadowEnabled) lines.push('shadow_enabled = true');
+      }
+    } else {
+      if (node.lightColor !== undefined) throw new Error(`lightColor is only supported on DirectionalLight3D nodes: ${nodePath}`);
+      if (node.lightEnergy !== undefined) throw new Error(`lightEnergy is only supported on DirectionalLight3D nodes: ${nodePath}`);
+      if (node.shadowEnabled !== undefined) throw new Error(`shadowEnabled is only supported on DirectionalLight3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'WorldEnvironment') {
+      const environment = node.environment === undefined ? {} : sceneObject(node.environment, `environment of ${nodePath}`);
+      assertSceneOnlyKeys(environment, ['backgroundColor', 'ambientColor', 'ambientEnergy'], `environment of ${nodePath}`);
+      const environmentLines = [
+        'background_mode = 1',
+        `background_color = ${environment.backgroundColor === undefined ? 'Color(0.05, 0.07, 0.1, 1)' : sceneColor(environment.backgroundColor, `environment backgroundColor of ${nodePath}`)}`,
+        'ambient_light_source = 2',
+        `ambient_light_color = ${environment.ambientColor === undefined ? 'Color(1, 1, 1, 1)' : sceneColor(environment.ambientColor, `environment ambientColor of ${nodePath}`)}`,
+        `ambient_light_energy = ${formatSceneNumber(environment.ambientEnergy === undefined ? 0.6 : sceneFiniteNumber(environment.ambientEnergy, `environment ambientEnergy of ${nodePath}`, 0, 16))}`,
+      ];
+      lines.push(`environment = SubResource("${addSubResource('Environment', environmentLines)}")`);
+    } else if (node.environment !== undefined) {
+      throw new Error(`environment is only supported on WorldEnvironment nodes: ${nodePath}`);
+    }
+
+    nodeSections.push(`[node name="${name}" type="${type}" parent="${parent}"]` + (lines.length ? '\n' + lines.join('\n') : ''));
+  }
+
+  const sections: string[] = [`[gd_scene load_steps=${extResources.length + subResources.length + 1} format=3]`];
+  for (const resource of extResources) {
+    sections.push(`[ext_resource type="${resource.type}" path="res://${resource.path}" id="${resource.id}"]`);
+  }
+  for (const resource of subResources) {
+    sections.push(`[sub_resource type="${resource.type}" id="${resource.id}"]\n${resource.lines.join('\n')}`);
+  }
+  sections.push(`[node name="${rootName}" type="${args.rootType}"]` + (rootLines.length ? '\n' + rootLines.join('\n') : ''));
+  sections.push(...nodeSections);
+  return {
+    scenePath,
+    content: sections.join('\n\n') + '\n',
+    nodeCount: args.nodes.length + 1,
+    extResources,
+    subResources: subResources.map(resource => ({ id: resource.id, type: resource.type })),
+  };
+}
+
 // Android export preparation. Generates a static Godot 4.7 Android preset and
 // project settings through the gated transaction; it never runs Godot, never
 // builds an APK/AAB, and never claims export success.
@@ -1290,18 +1657,19 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
     });
   }
 
-  if (name === 'motion_godot_build_scene') {
+  if (name === 'motion_godot_build_scene' || name === 'motion_godot_build_scene_3d') {
     const directory = await projectDirectory(workspace, args.id);
     assertProjectId(args.id);
     const gate = godotGate(args, args.id);
+    const operationName = name === 'motion_godot_build_scene_3d' ? 'build_scene_3d' : 'build_scene';
     return lockProject(directory, async () => {
       const { result, replayed } = await store.runMutation({
-        scope: `godot:${args.id}:build_scene`,
+        scope: `godot:${args.id}:${operationName}`,
         gate,
-        input: { operation: 'build_scene', args: stripGodotGate(args) },
+        input: { operation: operationName, args: stripGodotGate(args) },
         currentRevision: () => projectRevision(directory),
         operation: async () => {
-          const scene = buildGodotScene(args);
+          const scene = operationName === 'build_scene_3d' ? buildGodotScene3d(args) : buildGodotScene(args);
           for (const resource of scene.extResources) {
             const target = await safeTarget(directory, resource.path).catch(() => null);
             const info = target ? await lstat(target).catch(() => null) : null;
