@@ -49,9 +49,23 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.equal(tool.inputSchema.properties.nodes.maxItems, 200);
   assert.deepEqual(tool.inputSchema.properties.rootType.enum, ['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.mesh);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.model);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('ImportedModel3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.environment);
+  assert.match(tool.description, /ImportedModel3D instances of imported GLB models/);
   assert.match(tool.description, /does not run the Godot editor/);
+});
+
+test('Godot asset import accepts GLB models without weakening the gate', () => {
+  const tool = godotTools.find(item => item.name === 'openmotion_godot_import_asset');
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.required, [
+    'id', 'sourcePath', 'targetPath',
+    'planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId',
+  ]);
+  assert.match(tool.inputSchema.properties.targetPath.pattern, /glb/);
+  assert.match(tool.description, /GLB model/);
 });
 
 test('Godot validation exposes optional bounded runtime checks without weakening the gate', () => {

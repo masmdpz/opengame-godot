@@ -93,7 +93,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_build_scene_3d',
     title: 'OpenGame · Build Godot 3D Scene',
-    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources, Camera3D, DirectionalLight3D, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor, import models, or validate runtime behavior.',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides, ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources, Camera3D, DirectionalLight3D, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts and models must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
@@ -105,13 +105,14 @@ export const godotTools = [
         type: 'array', minItems: 0, maxItems: 200,
         items: object({
           name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$' },
-          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'WorldEnvironment', 'Marker3D'] },
+          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'WorldEnvironment', 'Marker3D'] },
           parent: { type: 'string', minLength: 1, maxLength: 240, description: 'Root-relative parent path: "." for the root, or a previously declared node path such as "Player" or "Player/Visual". Defaults to ".".' },
           position: vector3,
           rotation: { ...vector3, description: 'Euler rotation in radians as [x, y, z].' },
           scale: vector3,
           visible: { type: 'boolean' },
           script: { type: 'string', minLength: 1, maxLength: 240, description: 'Optional project-relative .gd script path.' },
+          model: { type: 'string', minLength: 1, maxLength: 240, description: 'Project-relative .glb model path for ImportedModel3D; import it first with openmotion_godot_import_asset.' },
           collisionLayer: { type: 'integer', minimum: 0, maximum: 4294967295, description: 'CollisionObject3D layer bitmask.' },
           collisionMask: { type: 'integer', minimum: 0, maximum: 4294967295, description: 'CollisionObject3D mask bitmask.' },
           mass: { type: 'number', minimum: 0.001, maximum: 1000000, description: 'RigidBody3D mass.' },
@@ -160,12 +161,12 @@ export const godotTools = [
   {
     name: 'openmotion_godot_import_asset',
     title: 'OpenGame · Import Godot Asset',
-    description: 'Import one binary asset (PNG, JPEG, WebP, WAV, or Ogg) from an absolute local file path on the OpenGame host into a Godot project. Validates the file signature against its extension, copies it through the execution gate and journaled transaction, and returns its SHA-256 hash. Godot generates import metadata when the project is opened in the editor; this tool does not run the editor.',
+    description: 'Import one asset (PNG, JPEG, WebP, WAV, Ogg, or GLB model) from an absolute local file path on the OpenGame host into a Godot project. Validates the file signature or GLB container header and JSON chunk against its extension, copies it through the execution gate and journaled transaction, and returns its SHA-256 hash. Godot generates import metadata when the project is opened in the editor; this tool does not run the editor.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
       sourcePath: { type: 'string', minLength: 1, maxLength: 1024, description: 'Absolute path to the asset file on the local OpenGame host.' },
-      targetPath: { type: 'string', minLength: 5, maxLength: 240, pattern: '^[A-Za-z0-9_./-]+\\.(png|jpg|jpeg|webp|wav|ogg)$', description: 'Project-relative destination path; its extension must match the source asset type.' },
+      targetPath: { type: 'string', minLength: 5, maxLength: 240, pattern: '^[A-Za-z0-9_./-]+\\.(png|jpg|jpeg|webp|wav|ogg|glb)$', description: 'Project-relative destination path; its extension must match the source asset type.' },
     }, ['id', 'sourcePath', 'targetPath', ...executionGateRequired]),
     annotations: writes,
   },

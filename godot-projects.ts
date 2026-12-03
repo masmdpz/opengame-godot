@@ -132,7 +132,7 @@ async function inspectAndroidArm64Library(sourcePath: unknown): Promise<{ path: 
 
 const MAX_ASSET_BYTES = 32 * 1024 * 1024;
 const ASSET_KINDS: Record<string, string> = {
-  '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp', '.wav': 'wav', '.ogg': 'ogg',
+  '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp', '.wav': 'wav', '.ogg': 'ogg', '.glb': 'glb',
 };
 
 function assetSignatureMatches(kind: string, header: Buffer): boolean {
@@ -152,6 +152,42 @@ function assetSignatureMatches(kind: string, header: Buffer): boolean {
   }
 }
 
+async function readAssetRange(filePath: string, length: number, position = 0): Promise<Buffer> {
+  const handle = await openFile(filePath, 'r');
+  const buffer = Buffer.alloc(length);
+  try {
+    const { bytesRead } = await handle.read(buffer, 0, length, position);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function glbContainerMatches(filePath: string, size: number): Promise<boolean> {
+  if (size < 20 || size > MAX_ASSET_BYTES) return false;
+  const header = await readAssetRange(filePath, 20);
+  if (header.length < 20) return false;
+  if (header.toString('ascii', 0, 4) !== 'glTF') return false;
+  if (header.readUInt32LE(4) !== 2) return false;
+  if (header.readUInt32LE(8) !== size) return false;
+  const jsonLength = header.readUInt32LE(12);
+  if (header.readUInt32LE(16) !== 0x4e4f534a) return false;
+  if (jsonLength === 0 || jsonLength > size - 20 || jsonLength > MAX_ASSET_BYTES) return false;
+  const jsonBytes = await readAssetRange(filePath, jsonLength, 20);
+  if (jsonBytes.length !== jsonLength) return false;
+  try {
+    const parsed = JSON.parse(jsonBytes.toString('utf8')) as { asset?: { version?: unknown } };
+    return parsed.asset?.version === '2.0';
+  } catch {
+    return false;
+  }
+}
+
+async function assetFileMatches(kind: string, filePath: string, size: number): Promise<boolean> {
+  if (kind === 'glb') return glbContainerMatches(filePath, size);
+  return assetSignatureMatches(kind, await readAssetRange(filePath, 16));
+}
+
 async function inspectGodotAsset(sourcePath: unknown): Promise<{ path: string; size: number; kind: string; hash: string }> {
   if (typeof sourcePath !== 'string' || !path.isAbsolute(sourcePath)) {
     throw new Error('Asset sourcePath must be an absolute local file path');
@@ -162,15 +198,7 @@ async function inspectGodotAsset(sourcePath: unknown): Promise<{ path: string; s
   const info = await lstat(resolved);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Asset source must be a regular, non-symlink file');
   if (info.size < 12 || info.size > MAX_ASSET_BYTES) throw new Error('Asset must be between 12 bytes and 32 MiB');
-  const handle = await openFile(resolved, 'r');
-  const header = Buffer.alloc(16);
-  let bytesRead = 0;
-  try {
-    ({ bytesRead } = await handle.read(header, 0, header.length, 0));
-  } finally {
-    await handle.close();
-  }
-  if (!assetSignatureMatches(kind, header.subarray(0, bytesRead))) {
+  if (!await assetFileMatches(kind, resolved, info.size)) {
     throw new Error('Asset file signature does not match its extension: ' + path.basename(resolved));
   }
   return { path: resolved, size: info.size, kind, hash: await fileHash(resolved) };
@@ -792,6 +820,16 @@ function sceneScriptPath(value: unknown, label: string): string {
   return relative;
 }
 
+const MODEL_EXTENSIONS = new Set(['.glb']);
+
+function sceneModelPath(value: unknown, label: string): string {
+  const relative = cleanRelativePath(value);
+  if (!MODEL_EXTENSIONS.has(path.extname(relative).toLowerCase())) {
+    throw new Error(`${label} must reference a supported model file`);
+  }
+  return relative;
+}
+
 function buildGodotScene(args: Record<string, unknown>) {
   const scenePath = cleanRelativePath(args.scenePath);
   if (!scenePath.toLowerCase().endsWith('.tscn')) throw new Error('scenePath must reference a .tscn scene');
@@ -981,13 +1019,13 @@ function buildGodotScene(args: Record<string, unknown>) {
 // Structured 3D scene builder. Generates deterministic .tscn text for the
 // Batch 5 foundation subset while reusing the same gate and transaction path.
 const SCENE_3D_NODE_TYPES = new Set([
-  'Node3D', 'MeshInstance3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
+  'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D',
   'WorldEnvironment', 'Marker3D',
 ]);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
-  'Node3D', 'MeshInstance3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
+  'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'Marker3D',
 ]);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -1199,6 +1237,9 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     }
     const nodePath = parent === '.' ? name : parent + '/' + name;
     if (nodeTypeByPath.has(nodePath)) throw new Error('Duplicate scene node path: ' + nodePath);
+    if (parentType === 'ImportedModel3D') {
+      throw new Error(`Scene node ${nodePath} cannot be a child of ImportedModel3D because imported model children are not editable in the structured builder`);
+    }
     if (parentType === 'WorldEnvironment' || parentType === 'CollisionShape3D') {
       throw new Error(`Scene node ${nodePath} cannot be a child of ${parentType}`);
     }
@@ -1206,6 +1247,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
 
     const isNode3d = NODE_3D_TYPES.has(type);
     const lines: string[] = [];
+    let modelId: string | null = null;
     if (node.position !== undefined || node.rotation !== undefined || node.scale !== undefined) {
       if (!isNode3d) throw new Error(`Node ${nodePath} of type ${type} does not support a 3D transform`);
       const transform = sceneTransform3d(node, nodePath);
@@ -1216,7 +1258,14 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (!node.visible) lines.push('visible = false');
     }
     if (node.script !== undefined) {
+      if (type === 'ImportedModel3D') throw new Error(`script is not supported on ImportedModel3D nodes: ${nodePath}`);
       lines.push(`script = ExtResource("${extResource('Script', sceneScriptPath(node.script, `script of ${nodePath}`))}")`);
+    }
+    if (type === 'ImportedModel3D') {
+      if (node.model === undefined) throw new Error(`ImportedModel3D ${nodePath} requires a model`);
+      modelId = extResource('PackedScene', sceneModelPath(node.model, `model of ${nodePath}`));
+    } else if (node.model !== undefined) {
+      throw new Error(`model is only supported on ImportedModel3D nodes: ${nodePath}`);
     }
 
     if (COLLISION_OBJECT_3D_TYPES.has(type)) {
@@ -1324,7 +1373,10 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       throw new Error(`environment is only supported on WorldEnvironment nodes: ${nodePath}`);
     }
 
-    nodeSections.push(`[node name="${name}" type="${type}" parent="${parent}"]` + (lines.length ? '\n' + lines.join('\n') : ''));
+    const nodeHeader = modelId
+      ? `[node name="${name}" parent="${parent}" instance=ExtResource("${modelId}")]`
+      : `[node name="${name}" type="${type}" parent="${parent}"]`;
+    nodeSections.push(nodeHeader + (lines.length ? '\n' + lines.join('\n') : ''));
   }
 
   const sections: string[] = [`[gd_scene load_steps=${extResources.length + subResources.length + 1} format=3]`];
@@ -1717,7 +1769,7 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
             kind: current.kind,
             size: current.size,
             hash: current.hash,
-            note: 'Binary asset copied and signature-checked. Godot generates import metadata when the project is opened in the editor.',
+            note: 'Asset copied and signature/container-checked. Godot generates import metadata when the project is opened in the editor.',
             execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision },
           };
         },
@@ -2147,18 +2199,8 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
           const android = { presetPresent: Boolean(presetFile), presets: androidPresets };
           for (const file of allFiles) {
             const kind = ASSET_KINDS[path.extname(file.path).toLowerCase()];
-            if (kind) {
-              const handle = await openFile(path.join(directory, file.path), 'r');
-              const header = Buffer.alloc(16);
-              let bytesRead = 0;
-              try {
-                ({ bytesRead } = await handle.read(header, 0, header.length, 0));
-              } finally {
-                await handle.close();
-              }
-              if (!assetSignatureMatches(kind, header.subarray(0, bytesRead))) {
-                errors.push('Asset file signature does not match its extension: ' + file.path);
-              }
+            if (kind && !await assetFileMatches(kind, path.join(directory, file.path), file.size)) {
+              errors.push('Asset file signature does not match its extension: ' + file.path);
             }
             if (file.path.endsWith('.import')) {
               const importText = await readFile(path.join(directory, file.path), 'utf8');

@@ -94,6 +94,49 @@ esac
 exit 0
 `;
 
+function minimalGlb() {
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+  const indices = new Uint16Array([0, 1, 2]);
+  const binary = Buffer.concat([Buffer.from(positions.buffer), Buffer.from(normals.buffer), Buffer.from(indices.buffer)]);
+  const binaryChunk = Buffer.alloc(Math.ceil(binary.length / 4) * 4);
+  binary.copy(binaryChunk);
+  const gltf = {
+    asset: { version: '2.0', generator: 'OpenGame test fixture' },
+    scene: 0,
+    scenes: [{ name: 'Scene', nodes: [0] }],
+    nodes: [{ name: 'Triangle', mesh: 0 }],
+    meshes: [{ name: 'TriangleMesh', primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] }],
+    materials: [{ name: 'TriangleMaterial', doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.15, 0.78, 0.67, 1], metallicFactor: 0, roughnessFactor: 0.6 } }],
+    buffers: [{ byteLength: binary.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 },
+      { buffer: 0, byteOffset: 36, byteLength: 36, target: 34962 },
+      { buffer: 0, byteOffset: 72, byteLength: 6, target: 34963 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] },
+      { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' },
+    ],
+  };
+  const json = Buffer.from(JSON.stringify(gltf), 'utf8');
+  const jsonChunk = Buffer.alloc(Math.ceil(json.length / 4) * 4, 0x20);
+  json.copy(jsonChunk);
+  const totalLength = 12 + 8 + jsonChunk.length + 8 + binaryChunk.length;
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'ascii');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(totalLength, 8);
+  const jsonHeader = Buffer.alloc(8);
+  jsonHeader.writeUInt32LE(jsonChunk.length, 0);
+  jsonHeader.write('JSON', 4, 'ascii');
+  const binaryHeader = Buffer.alloc(8);
+  binaryHeader.writeUInt32LE(binaryChunk.length, 0);
+  binaryHeader.writeUInt32LE(0x004e4942, 4);
+  return Buffer.concat([header, jsonHeader, jsonChunk, binaryHeader, binaryChunk]);
+}
+
 test('Godot MCP creates a valid starter project and reads its source files', () => temporaryWorkspace(async workspace => {
   const samplePlan = await godotExecution(workspace, 'sample-game');
   const created = await dispatchGodotTool('motion_godot_create_project', { name: 'sample-game', displayName: 'Sample Game', ...samplePlan.createGate }, workspace) as any;
@@ -490,6 +533,57 @@ test('Godot asset import copies signature-checked binaries through the gate', ()
   );
   const project = await dispatchGodotTool('motion_godot_get_project', { id: 'asset-game' }, workspace) as any;
   assert.ok(!project.files.some((file: any) => file.path === 'audio/fake.wav'));
+}));
+
+test('Godot GLB model import instances an imported model in a structured 3D scene', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'model-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'model-game', ...plan.createGate }, workspace);
+  const glb = minimalGlb();
+  const sourcePath = path.join(workspace, 'triangle.glb');
+  await writeFile(sourcePath, glb);
+  const imported = await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'model-game', ...await plan.gate('import'), sourcePath, targetPath: 'models/triangle.glb',
+  }, workspace) as any;
+  assert.equal(imported.kind, 'glb');
+  assert.equal(imported.size, glb.length);
+  assert.equal(imported.hash, createHash('sha256').update(glb).digest('hex'));
+
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'model-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'TriangleModel', type: 'ImportedModel3D', model: 'models/triangle.glb', position: [1, 2, 3], rotation: [0, 0.5, 0], scale: [2, 2, 2] },
+      { name: 'Camera', type: 'Camera3D', position: [0, 2, 6], current: true },
+      { name: 'Sun', type: 'DirectionalLight3D', rotation: [-0.8, -0.4, 0], shadowEnabled: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+  assert.deepEqual(built.extResources, [{ id: '1_ext1', type: 'PackedScene', path: 'models/triangle.glb' }]);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'model-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[ext_resource type="PackedScene" path="res:\/\/models\/triangle\.glb" id="1_ext1"\]/);
+  assert.match(scene.content, /\[node name="TriangleModel" parent="\." instance=ExtResource\("1_ext1"\)\]\ntransform = Transform3D\(/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'model-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+
+  const fakeGlb = path.join(workspace, 'fake.glb');
+  await writeFile(fakeGlb, Buffer.from('glTF-not-a-real-container'));
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_import_asset', { id: 'model-game', ...await plan.gate('import'), sourcePath: fakeGlb, targetPath: 'models/fake.glb' }, workspace),
+    /signature does not match/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'model-game', ...await plan.gate('build'),
+      scenePath: 'levels/model-child.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [
+        { name: 'TriangleModel', type: 'ImportedModel3D', model: 'models/triangle.glb' },
+        { name: 'Child', type: 'Node3D', parent: 'TriangleModel' },
+      ],
+    }, workspace),
+    /imported model children are not editable/,
+  );
 }));
 
 test('Godot validation reports undefined scene resource references', () => temporaryWorkspace(async workspace => {
