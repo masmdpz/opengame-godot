@@ -53,6 +53,13 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('ImportedModel3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.environment);
+  const material = tool.inputSchema.properties.nodes.items.properties.material;
+  assert.ok(material.properties.albedoTexture);
+  assert.ok(material.properties.normalTexture);
+  assert.ok(material.properties.emissionColor);
+  assert.ok(material.properties.uvScale);
+  assert.deepEqual(material.properties.textureRepeat.enum, ['disabled', 'enabled', 'mirror']);
+  assert.match(tool.description, /albedo color and texture/);
   assert.match(tool.description, /ImportedModel3D instances of imported GLB models/);
   assert.match(tool.description, /does not run the Godot editor/);
 });

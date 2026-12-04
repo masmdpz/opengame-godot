@@ -830,6 +830,14 @@ function sceneModelPath(value: unknown, label: string): string {
   return relative;
 }
 
+function sceneTexturePath(value: unknown, label: string): string {
+  const relative = cleanRelativePath(value);
+  if (!TEXTURE_EXTENSIONS.has(path.extname(relative).toLowerCase())) {
+    throw new Error(`${label} must reference a supported image file`);
+  }
+  return relative;
+}
+
 function buildGodotScene(args: Record<string, unknown>) {
   const scenePath = cleanRelativePath(args.scenePath);
   if (!scenePath.toLowerCase().endsWith('.tscn')) throw new Error('scenePath must reference a .tscn scene');
@@ -981,11 +989,7 @@ function buildGodotScene(args: Record<string, unknown>) {
 
     if (type === 'Sprite2D') {
       if (node.texture !== undefined) {
-        const texturePath = cleanRelativePath(node.texture);
-        if (!TEXTURE_EXTENSIONS.has(path.extname(texturePath).toLowerCase())) {
-          throw new Error(`texture of ${nodePath} must reference a supported image file`);
-        }
-        lines.push(`texture = ExtResource("${extResource('Texture2D', texturePath)}")`);
+        lines.push(`texture = ExtResource("${extResource('Texture2D', sceneTexturePath(node.texture, `texture of ${nodePath}`))}")`);
       }
       if (node.color !== undefined) lines.push(`modulate = ${sceneColor(node.color, `color of ${nodePath}`)}`);
     } else {
@@ -1180,12 +1184,54 @@ function buildGodotScene3d(args: Record<string, unknown>) {
 
   const buildMaterial = (rawMaterial: unknown, nodePath: string): string => {
     const material = sceneObject(rawMaterial, `material of ${nodePath}`);
-    assertSceneOnlyKeys(material, ['albedoColor', 'roughness', 'metallic'], `material of ${nodePath}`);
+    assertSceneOnlyKeys(material, [
+      'albedoColor', 'albedoTexture', 'roughness', 'metallic', 'metallicSpecular',
+      'normalTexture', 'normalScale', 'emissionColor', 'emissionTexture', 'emissionEnergy',
+      'uvScale', 'uvOffset', 'textureRepeat',
+    ], `material of ${nodePath}`);
     if (Object.keys(material).length === 0) throw new Error(`material of ${nodePath} requires at least one property`);
+    if (material.normalScale !== undefined && material.normalTexture === undefined) {
+      throw new Error(`material normalScale of ${nodePath} requires normalTexture`);
+    }
+    if (material.emissionEnergy !== undefined && material.emissionColor === undefined && material.emissionTexture === undefined) {
+      throw new Error(`material emissionEnergy of ${nodePath} requires emissionColor or emissionTexture`);
+    }
     const lines: string[] = [];
     if (material.albedoColor !== undefined) lines.push(`albedo_color = ${sceneColor(material.albedoColor, `material albedoColor of ${nodePath}`)}`);
+    if (material.albedoTexture !== undefined) {
+      lines.push(`albedo_texture = ExtResource("${extResource('Texture2D', sceneTexturePath(material.albedoTexture, `material albedoTexture of ${nodePath}`))}")`);
+    }
     if (material.roughness !== undefined) lines.push(`roughness = ${formatSceneNumber(sceneFiniteNumber(material.roughness, `material roughness of ${nodePath}`, 0, 1))}`);
     if (material.metallic !== undefined) lines.push(`metallic = ${formatSceneNumber(sceneFiniteNumber(material.metallic, `material metallic of ${nodePath}`, 0, 1))}`);
+    if (material.metallicSpecular !== undefined) lines.push(`metallic_specular = ${formatSceneNumber(sceneFiniteNumber(material.metallicSpecular, `material metallicSpecular of ${nodePath}`, 0, 1))}`);
+    if (material.normalTexture !== undefined) {
+      lines.push('normal_enabled = true');
+      lines.push(`normal_texture = ExtResource("${extResource('Texture2D', sceneTexturePath(material.normalTexture, `material normalTexture of ${nodePath}`))}")`);
+      if (material.normalScale !== undefined) lines.push(`normal_scale = ${formatSceneNumber(sceneFiniteNumber(material.normalScale, `material normalScale of ${nodePath}`, -16, 16))}`);
+    }
+    if (material.emissionColor !== undefined || material.emissionTexture !== undefined) {
+      lines.push('emission_enabled = true');
+      if (material.emissionColor !== undefined) lines.push(`emission = ${sceneColor(material.emissionColor, `material emissionColor of ${nodePath}`)}`);
+      if (material.emissionTexture !== undefined) {
+        lines.push(`emission_texture = ExtResource("${extResource('Texture2D', sceneTexturePath(material.emissionTexture, `material emissionTexture of ${nodePath}`))}")`);
+      }
+      if (material.emissionEnergy !== undefined) lines.push(`emission_energy_multiplier = ${formatSceneNumber(sceneFiniteNumber(material.emissionEnergy, `material emissionEnergy of ${nodePath}`, 0, 16))}`);
+    }
+    if (material.uvScale !== undefined) {
+      const [x, y] = sceneVector2(material.uvScale, `material uvScale of ${nodePath}`);
+      lines.push(`uv1_scale = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, 1)`);
+    }
+    if (material.uvOffset !== undefined) {
+      const [x, y] = sceneVector2(material.uvOffset, `material uvOffset of ${nodePath}`);
+      lines.push(`uv1_offset = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, 0)`);
+    }
+    if (material.textureRepeat !== undefined) {
+      const repeatModes: Record<string, number> = { disabled: 0, enabled: 1, mirror: 2 };
+      if (typeof material.textureRepeat !== 'string' || !(material.textureRepeat in repeatModes)) {
+        throw new Error(`material textureRepeat of ${nodePath} must be disabled, enabled, or mirror`);
+      }
+      lines.push(`texture_repeat = ${repeatModes[material.textureRepeat]}`);
+    }
     return addSubResource('StandardMaterial3D', lines);
   };
 

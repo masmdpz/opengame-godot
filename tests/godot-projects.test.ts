@@ -449,6 +449,73 @@ test('Godot structured 3D scene builder emits a gated foundation scene with mesh
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits textured materials with normal, emission, and UV settings', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'material-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'material-3d-game', ...plan.createGate }, workspace);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  for (const [source, target] of [['ground.png', 'textures/ground.png'], ['ground_normal.png', 'textures/ground_normal.png']] as const) {
+    const sourcePath = path.join(workspace, source);
+    await writeFile(sourcePath, png);
+    await dispatchGodotTool('motion_godot_import_asset', {
+      id: 'material-3d-game', ...await plan.gate('import'), sourcePath, targetPath: target,
+    }, workspace);
+  }
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'material-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Ground', type: 'StaticBody3D', position: [0, -0.5, 0] },
+      { name: 'GroundShape', type: 'CollisionShape3D', parent: 'Ground', shape: { kind: 'box', size: [20, 1, 20] } },
+      {
+        name: 'GroundVisual', type: 'MeshInstance3D', parent: 'Ground', mesh: { kind: 'box', size: [20, 1, 20] },
+        material: {
+          albedoTexture: 'textures/ground.png', normalTexture: 'textures/ground_normal.png', normalScale: 1.5,
+          roughness: 0.8, uvScale: [4, 4], uvOffset: [0.5, 0.25], textureRepeat: 'mirror',
+        },
+      },
+      {
+        name: 'Lamp', type: 'MeshInstance3D', position: [0, 2, 0], mesh: { kind: 'sphere', radius: 0.3 },
+        material: { albedoColor: [1, 0.8, 0.4], emissionColor: [1, 0.6, 0.2], emissionEnergy: 2, metallic: 0.2, metallicSpecular: 0.5 },
+      },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['textures/ground.png', 'textures/ground_normal.png']);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.type), ['Texture2D', 'Texture2D']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'material-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[ext_resource type="Texture2D" path="res:\/\/textures\/ground\.png"/);
+  assert.match(scene.content, /albedo_texture = ExtResource\("1_ext1"\)/);
+  assert.match(scene.content, /normal_enabled = true\nnormal_texture = ExtResource\("2_ext2"\)\nnormal_scale = 1\.5/);
+  assert.match(scene.content, /uv1_scale = Vector3\(4, 4, 1\)/);
+  assert.match(scene.content, /uv1_offset = Vector3\(0\.5, 0\.25, 0\)/);
+  assert.match(scene.content, /texture_repeat = 2/);
+  assert.match(scene.content, /emission_enabled = true\nemission = Color\(1, 0\.6, 0\.2, 1\)\nemission_energy_multiplier = 2/);
+  assert.match(scene.content, /metallic_specular = 0\.5/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'material-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects invalid materials without writing', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-material-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-material-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-material-3d-game' }, workspace) as any;
+  const buildWithMaterial = async (material: Record<string, unknown>) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-material-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_material.tscn', rootName: 'Level', rootType: 'Node3D',
+    nodes: [{ name: 'Visual', type: 'MeshInstance3D', mesh: { kind: 'box', size: [1, 1, 1] }, material }],
+  }, workspace);
+  await assert.rejects(buildWithMaterial({ normalScale: 2 }), /normalScale of Visual requires normalTexture/);
+  await assert.rejects(buildWithMaterial({ emissionEnergy: 2 }), /emissionEnergy of Visual requires emissionColor or emissionTexture/);
+  await assert.rejects(buildWithMaterial({ albedoTexture: 'scripts/not-a-texture.gd' }), /albedoTexture of Visual must reference a supported image file/);
+  await assert.rejects(buildWithMaterial({ albedoTexture: 'textures/missing.png' }), /Scene resource does not exist: textures\/missing\.png/);
+  await assert.rejects(buildWithMaterial({ textureRepeat: 'wrap' }), /textureRepeat of Visual must be disabled, enabled, or mirror/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-material-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_material.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder rejects invalid trees without writing', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'bad-scene-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'bad-scene-3d-game', ...plan.createGate }, workspace);

@@ -2,6 +2,7 @@ import { executionGateProperties, executionGateRequired, executionCreateGateRequ
 const reads = { readOnlyHint: true, openWorldHint: false };
 const writes = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const projectId = { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$' };
+const vector2 = { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 };
 const vector3 = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 };
 const color = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 4, description: 'RGBA components in the range 0–1; alpha defaults to 1.' };
 const object = (properties: Record<string, unknown>, required: string[]) => ({
@@ -93,7 +94,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_build_scene_3d',
     title: 'OpenGame · Build Godot 3D Scene',
-    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides, ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources, Camera3D, DirectionalLight3D, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts and models must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources, Camera3D, DirectionalLight3D, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts, models, and material textures must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
@@ -132,8 +133,18 @@ export const godotTools = [
           }, ['kind']),
           material: object({
             albedoColor: color,
+            albedoTexture: { type: 'string', minLength: 1, maxLength: 240, description: 'Project-relative texture path for the material albedo; import it first with openmotion_godot_import_asset.' },
             roughness: { type: 'number', minimum: 0, maximum: 1 },
             metallic: { type: 'number', minimum: 0, maximum: 1 },
+            metallicSpecular: { type: 'number', minimum: 0, maximum: 1, description: 'StandardMaterial3D metallic specular strength.' },
+            normalTexture: { type: 'string', minLength: 1, maxLength: 240, description: 'Project-relative normal-map texture path; enables normal mapping on the material.' },
+            normalScale: { type: 'number', minimum: -16, maximum: 16, description: 'Normal-map strength; requires normalTexture.' },
+            emissionColor: color,
+            emissionTexture: { type: 'string', minLength: 1, maxLength: 240, description: 'Project-relative emission texture path; enables emission on the material.' },
+            emissionEnergy: { type: 'number', minimum: 0, maximum: 16, description: 'Emission energy multiplier; requires emissionColor or emissionTexture.' },
+            uvScale: { ...vector2, description: 'UV1 scale as [x, y].' },
+            uvOffset: { ...vector2, description: 'UV1 offset as [x, y].' },
+            textureRepeat: { type: 'string', enum: ['disabled', 'enabled', 'mirror'], description: 'Texture repeat mode for tiled material textures.' },
           }, []),
           shape: object({
             kind: { type: 'string', enum: ['box', 'sphere', 'capsule'] },
