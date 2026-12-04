@@ -51,6 +51,9 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.mesh);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.model);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('ImportedModel3D'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('OmniLight3D'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('SpotLight3D'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.spotAngle);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.environment);
   const material = tool.inputSchema.properties.nodes.items.properties.material;

@@ -516,6 +516,46 @@ test('Godot structured 3D scene builder rejects invalid materials without writin
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_material.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits omni and spot lights with range and attenuation', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'light-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'light-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'light-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Torch', type: 'OmniLight3D', position: [1, 2, 0], lightColor: [1, 0.7, 0.4], lightEnergy: 1.5, shadowEnabled: true, omniRange: 8, omniAttenuation: 1.2 },
+      { name: 'Spot', type: 'SpotLight3D', position: [0, 4, 0], rotation: [-1.2, 0, 0], spotRange: 12, spotAngle: 35, spotAttenuation: 0.8 },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'light-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="Torch" type="OmniLight3D" parent="\."\][\s\S]*omni_range = 8[\s\S]*omni_attenuation = 1\.2/);
+  assert.match(scene.content, /light_energy = 1\.5/);
+  assert.match(scene.content, /\[node name="Spot" type="SpotLight3D" parent="\."\][\s\S]*spot_range = 12[\s\S]*spot_angle = 35[\s\S]*spot_attenuation = 0\.8/);
+
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'light-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_light.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Torch', type: 'OmniLight3D', spotAngle: 30 }],
+    }, workspace),
+    /spotAngle is only supported on SpotLight3D nodes: Torch/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'light-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_light.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Anchor', type: 'Node3D', omniRange: 5 }],
+    }, workspace),
+    /omniRange is only supported on OmniLight3D nodes: Anchor/,
+  );
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'light-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
 test('Godot structured 3D scene builder rejects invalid trees without writing', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'bad-scene-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'bad-scene-3d-game', ...plan.createGate }, workspace);

@@ -1024,14 +1024,15 @@ function buildGodotScene(args: Record<string, unknown>) {
 // Batch 5 foundation subset while reusing the same gate and transaction path.
 const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
-  'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D',
+  'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'WorldEnvironment', 'Marker3D',
 ]);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
-  'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'Marker3D',
+  'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'Marker3D',
 ]);
+const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 
 function sceneVector3(value: unknown, label: string): [number, number, number] {
@@ -1391,7 +1392,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.far !== undefined) throw new Error(`far is only supported on Camera3D nodes: ${nodePath}`);
     }
 
-    if (type === 'DirectionalLight3D') {
+    if (LIGHT_3D_TYPES.has(type)) {
       if (node.lightColor !== undefined) lines.push(`light_color = ${sceneColor(node.lightColor, `lightColor of ${nodePath}`)}`);
       if (node.lightEnergy !== undefined) lines.push(`light_energy = ${formatSceneNumber(sceneFiniteNumber(node.lightEnergy, `lightEnergy of ${nodePath}`, 0, 16))}`);
       if (node.shadowEnabled !== undefined) {
@@ -1399,9 +1400,27 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         if (node.shadowEnabled) lines.push('shadow_enabled = true');
       }
     } else {
-      if (node.lightColor !== undefined) throw new Error(`lightColor is only supported on DirectionalLight3D nodes: ${nodePath}`);
-      if (node.lightEnergy !== undefined) throw new Error(`lightEnergy is only supported on DirectionalLight3D nodes: ${nodePath}`);
-      if (node.shadowEnabled !== undefined) throw new Error(`shadowEnabled is only supported on DirectionalLight3D nodes: ${nodePath}`);
+      if (node.lightColor !== undefined) throw new Error(`lightColor is only supported on light nodes: ${nodePath}`);
+      if (node.lightEnergy !== undefined) throw new Error(`lightEnergy is only supported on light nodes: ${nodePath}`);
+      if (node.shadowEnabled !== undefined) throw new Error(`shadowEnabled is only supported on light nodes: ${nodePath}`);
+    }
+
+    if (type === 'OmniLight3D') {
+      if (node.omniRange !== undefined) lines.push(`omni_range = ${formatSceneNumber(scenePositiveNumber(node.omniRange, `omniRange of ${nodePath}`, 100000))}`);
+      if (node.omniAttenuation !== undefined) lines.push(`omni_attenuation = ${formatSceneNumber(sceneFiniteNumber(node.omniAttenuation, `omniAttenuation of ${nodePath}`, 0, 16))}`);
+    } else {
+      if (node.omniRange !== undefined) throw new Error(`omniRange is only supported on OmniLight3D nodes: ${nodePath}`);
+      if (node.omniAttenuation !== undefined) throw new Error(`omniAttenuation is only supported on OmniLight3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'SpotLight3D') {
+      if (node.spotRange !== undefined) lines.push(`spot_range = ${formatSceneNumber(scenePositiveNumber(node.spotRange, `spotRange of ${nodePath}`, 100000))}`);
+      if (node.spotAngle !== undefined) lines.push(`spot_angle = ${formatSceneNumber(scenePositiveNumber(node.spotAngle, `spotAngle of ${nodePath}`, 180))}`);
+      if (node.spotAttenuation !== undefined) lines.push(`spot_attenuation = ${formatSceneNumber(sceneFiniteNumber(node.spotAttenuation, `spotAttenuation of ${nodePath}`, 0, 16))}`);
+    } else {
+      if (node.spotRange !== undefined) throw new Error(`spotRange is only supported on SpotLight3D nodes: ${nodePath}`);
+      if (node.spotAngle !== undefined) throw new Error(`spotAngle is only supported on SpotLight3D nodes: ${nodePath}`);
+      if (node.spotAttenuation !== undefined) throw new Error(`spotAttenuation is only supported on SpotLight3D nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {
