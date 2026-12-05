@@ -137,6 +137,31 @@ function minimalGlb() {
   return Buffer.concat([header, jsonHeader, jsonChunk, binaryHeader, binaryChunk]);
 }
 
+function minimalWav() {
+  const sampleRate = 8000;
+  const sampleCount = 800;
+  const dataSize = sampleCount * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write('RIFF', 0, 'ascii');
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVE', 8, 'ascii');
+  buffer.write('fmt ', 12, 'ascii');
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36, 'ascii');
+  buffer.writeUInt32LE(dataSize, 40);
+  for (let index = 0; index < sampleCount; index += 1) {
+    const sample = Math.round(Math.sin((index / sampleRate) * Math.PI * 2 * 440) * 12000);
+    buffer.writeInt16LE(sample, 44 + index * 2);
+  }
+  return buffer;
+}
+
 test('Godot MCP creates a valid starter project and reads its source files', () => temporaryWorkspace(async workspace => {
   const samplePlan = await godotExecution(workspace, 'sample-game');
   const created = await dispatchGodotTool('motion_godot_create_project', { name: 'sample-game', displayName: 'Sample Game', ...samplePlan.createGate }, workspace) as any;
@@ -553,6 +578,91 @@ test('Godot structured 3D scene builder emits omni and spot lights with range an
   );
 
   const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'light-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder emits AudioStreamPlayer3D emitters with attenuation settings', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'audio-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'audio-3d-game', ...plan.createGate }, workspace);
+  const sourcePath = path.join(workspace, 'tone.wav');
+  await writeFile(sourcePath, minimalWav());
+  const imported = await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'audio-3d-game', ...await plan.gate('import'), sourcePath, targetPath: 'audio/tone.wav',
+  }, workspace) as any;
+  assert.equal(imported.kind, 'wav');
+
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'audio-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Ground', type: 'MeshInstance3D', position: [0, -0.5, 0], mesh: { kind: 'box', size: [12, 1, 12] } },
+      {
+        name: 'FountainAudio', type: 'AudioStreamPlayer3D', position: [0, 1, 0], audioStream: 'audio/tone.wav',
+        autoplay: true, volumeDb: -6, pitchScale: 1.25, maxDistance: 40, unitSize: 4, maxDb: 2,
+        panningStrength: 1.5, attenuationModel: 'inverseSquare', maxPolyphony: 4,
+      },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+  assert.deepEqual(built.extResources, [{ id: '1_ext1', type: 'AudioStream', path: 'audio/tone.wav' }]);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'audio-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[ext_resource type="AudioStream" path="res:\/\/audio\/tone\.wav" id="1_ext1"\]/);
+  assert.match(scene.content, /\[node name="FountainAudio" type="AudioStreamPlayer3D" parent="\."\][\s\S]*stream = ExtResource\("1_ext1"\)[\s\S]*autoplay = true[\s\S]*volume_db = -6[\s\S]*pitch_scale = 1\.25/);
+  assert.match(scene.content, /max_distance = 40/);
+  assert.match(scene.content, /unit_size = 4/);
+  assert.match(scene.content, /max_db = 2/);
+  assert.match(scene.content, /panning_strength = 1\.5/);
+  assert.match(scene.content, /attenuation_model = 1/);
+  assert.match(scene.content, /max_polyphony = 4/);
+
+  const afterBuild = await dispatchGodotTool('motion_godot_get_project', { id: 'audio-3d-game' }, workspace) as any;
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'audio-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_audio.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Emitter', type: 'AudioStreamPlayer3D' }],
+    }, workspace),
+    /AudioStreamPlayer3D Emitter requires an audioStream/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'audio-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_audio.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Emitter', type: 'AudioStreamPlayer3D', audioStream: 'textures/not-audio.png' }],
+    }, workspace),
+    /audioStream of Emitter must reference a supported audio file/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'audio-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_audio.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Emitter', type: 'AudioStreamPlayer3D', audioStream: 'audio/missing.wav' }],
+    }, workspace),
+    /Scene resource does not exist: audio\/missing\.wav/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'audio-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_audio.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Anchor', type: 'Node3D', volumeDb: -3 }],
+    }, workspace),
+    /volumeDb is only supported on AudioStreamPlayer3D nodes: Anchor/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'audio-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_audio.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Emitter', type: 'AudioStreamPlayer3D', audioStream: 'audio/tone.wav', attenuationModel: 'linear' }],
+    }, workspace),
+    /attenuationModel of Emitter must be inverse, inverseSquare, logarithmic, or disabled/,
+  );
+  const afterRejects = await dispatchGodotTool('motion_godot_get_project', { id: 'audio-3d-game' }, workspace) as any;
+  assert.equal(afterRejects.revision, afterBuild.revision);
+  assert.equal(afterRejects.files.some((file: any) => file.path === 'levels/broken_audio.tscn'), false);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'audio-3d-game', ...await plan.gate('validate') }, workspace) as any;
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 

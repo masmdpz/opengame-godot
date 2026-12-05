@@ -53,7 +53,11 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('ImportedModel3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('OmniLight3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('SpotLight3D'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('AudioStreamPlayer3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.spotAngle);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.audioStream);
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.attenuationModel.enum, ['inverse', 'inverseSquare', 'logarithmic', 'disabled']);
+  assert.equal(tool.inputSchema.properties.nodes.items.properties.maxPolyphony.maximum, 1024);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.environment);
   const material = tool.inputSchema.properties.nodes.items.properties.material;
@@ -64,6 +68,7 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.deepEqual(material.properties.textureRepeat.enum, ['disabled', 'enabled', 'mirror']);
   assert.match(tool.description, /albedo color and texture/);
   assert.match(tool.description, /ImportedModel3D instances of imported GLB models/);
+  assert.match(tool.description, /AudioStreamPlayer3D emitters with imported WAV\/Ogg streams/);
   assert.match(tool.description, /does not run the Godot editor/);
 });
 

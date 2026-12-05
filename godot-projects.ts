@@ -838,6 +838,16 @@ function sceneTexturePath(value: unknown, label: string): string {
   return relative;
 }
 
+const AUDIO_EXTENSIONS = new Set(['.wav', '.ogg']);
+
+function sceneAudioPath(value: unknown, label: string): string {
+  const relative = cleanRelativePath(value);
+  if (!AUDIO_EXTENSIONS.has(path.extname(relative).toLowerCase())) {
+    throw new Error(`${label} must reference a supported audio file`);
+  }
+  return relative;
+}
+
 function buildGodotScene(args: Record<string, unknown>) {
   const scenePath = cleanRelativePath(args.scenePath);
   if (!scenePath.toLowerCase().endsWith('.tscn')) throw new Error('scenePath must reference a .tscn scene');
@@ -1025,12 +1035,13 @@ function buildGodotScene(args: Record<string, unknown>) {
 const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'WorldEnvironment', 'Marker3D',
+  'AudioStreamPlayer3D', 'WorldEnvironment', 'Marker3D',
 ]);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
-  'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'Marker3D',
+  'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
+  'AudioStreamPlayer3D', 'Marker3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -1421,6 +1432,45 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.spotRange !== undefined) throw new Error(`spotRange is only supported on SpotLight3D nodes: ${nodePath}`);
       if (node.spotAngle !== undefined) throw new Error(`spotAngle is only supported on SpotLight3D nodes: ${nodePath}`);
       if (node.spotAttenuation !== undefined) throw new Error(`spotAttenuation is only supported on SpotLight3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'AudioStreamPlayer3D') {
+      if (node.audioStream === undefined) throw new Error(`AudioStreamPlayer3D ${nodePath} requires an audioStream`);
+      lines.push(`stream = ExtResource("${extResource('AudioStream', sceneAudioPath(node.audioStream, `audioStream of ${nodePath}`))}")`);
+      if (node.autoplay !== undefined) {
+        if (typeof node.autoplay !== 'boolean') throw new Error(`autoplay of ${nodePath} must be a boolean`);
+        if (node.autoplay) lines.push('autoplay = true');
+      }
+      if (node.volumeDb !== undefined) lines.push(`volume_db = ${formatSceneNumber(sceneFiniteNumber(node.volumeDb, `volumeDb of ${nodePath}`, -80, 80))}`);
+      if (node.pitchScale !== undefined) lines.push(`pitch_scale = ${formatSceneNumber(sceneFiniteNumber(node.pitchScale, `pitchScale of ${nodePath}`, 0.01, 16))}`);
+      if (node.maxDistance !== undefined) lines.push(`max_distance = ${formatSceneNumber(sceneFiniteNumber(node.maxDistance, `maxDistance of ${nodePath}`, 0, 100000))}`);
+      if (node.unitSize !== undefined) lines.push(`unit_size = ${formatSceneNumber(sceneFiniteNumber(node.unitSize, `unitSize of ${nodePath}`, 0.1, 100000))}`);
+      if (node.maxDb !== undefined) lines.push(`max_db = ${formatSceneNumber(sceneFiniteNumber(node.maxDb, `maxDb of ${nodePath}`, -24, 6))}`);
+      if (node.panningStrength !== undefined) lines.push(`panning_strength = ${formatSceneNumber(sceneFiniteNumber(node.panningStrength, `panningStrength of ${nodePath}`, 0, 16))}`);
+      if (node.attenuationModel !== undefined) {
+        const attenuationModels: Record<string, number> = { inverse: 0, inverseSquare: 1, logarithmic: 2, disabled: 3 };
+        if (typeof node.attenuationModel !== 'string' || !(node.attenuationModel in attenuationModels)) {
+          throw new Error(`attenuationModel of ${nodePath} must be inverse, inverseSquare, logarithmic, or disabled`);
+        }
+        lines.push(`attenuation_model = ${attenuationModels[node.attenuationModel]}`);
+      }
+      if (node.maxPolyphony !== undefined) {
+        if (!Number.isInteger(node.maxPolyphony) || (node.maxPolyphony as number) < 1 || (node.maxPolyphony as number) > 1024) {
+          throw new Error(`maxPolyphony of ${nodePath} must be an integer between 1 and 1024`);
+        }
+        lines.push(`max_polyphony = ${node.maxPolyphony}`);
+      }
+    } else {
+      if (node.audioStream !== undefined) throw new Error(`audioStream is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.autoplay !== undefined) throw new Error(`autoplay is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.volumeDb !== undefined) throw new Error(`volumeDb is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.pitchScale !== undefined) throw new Error(`pitchScale is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.maxDistance !== undefined) throw new Error(`maxDistance is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.unitSize !== undefined) throw new Error(`unitSize is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.maxDb !== undefined) throw new Error(`maxDb is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.panningStrength !== undefined) throw new Error(`panningStrength is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.attenuationModel !== undefined) throw new Error(`attenuationModel is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.maxPolyphony !== undefined) throw new Error(`maxPolyphony is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

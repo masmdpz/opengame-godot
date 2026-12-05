@@ -94,7 +94,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_build_scene_3d',
     title: 'OpenGame · Build Godot 3D Scene',
-    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts, models, and material textures must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
@@ -106,7 +106,7 @@ export const godotTools = [
         type: 'array', minItems: 0, maxItems: 200,
         items: object({
           name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$' },
-          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'WorldEnvironment', 'Marker3D'] },
+          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'AudioStreamPlayer3D', 'WorldEnvironment', 'Marker3D'] },
           parent: { type: 'string', minLength: 1, maxLength: 240, description: 'Root-relative parent path: "." for the root, or a previously declared node path such as "Player" or "Player/Visual". Defaults to ".".' },
           position: vector3,
           rotation: { ...vector3, description: 'Euler rotation in radians as [x, y, z].' },
@@ -164,6 +164,16 @@ export const godotTools = [
           spotRange: { type: 'number', minimum: 0.001, maximum: 100000, description: 'SpotLight3D range in meters.' },
           spotAngle: { type: 'number', minimum: 0.001, maximum: 180, description: 'SpotLight3D cone angle in degrees.' },
           spotAttenuation: { type: 'number', minimum: 0, maximum: 16, description: 'SpotLight3D attenuation curve exponent.' },
+          audioStream: { type: 'string', minLength: 1, maxLength: 240, description: 'Project-relative WAV or Ogg audio path for AudioStreamPlayer3D; import it first with openmotion_godot_import_asset.' },
+          autoplay: { type: 'boolean', description: 'AudioStreamPlayer3D autoplay state.' },
+          volumeDb: { type: 'number', minimum: -80, maximum: 80, description: 'AudioStreamPlayer3D volume in decibels.' },
+          pitchScale: { type: 'number', minimum: 0.01, maximum: 16, description: 'AudioStreamPlayer3D pitch scale.' },
+          maxDistance: { type: 'number', minimum: 0, maximum: 100000, description: 'AudioStreamPlayer3D maximum audible distance in meters; 0 keeps Godot distance attenuation without a hard cutoff.' },
+          unitSize: { type: 'number', minimum: 0.1, maximum: 100000, description: 'AudioStreamPlayer3D unit size in meters for distance attenuation.' },
+          maxDb: { type: 'number', minimum: -24, maximum: 6, description: 'AudioStreamPlayer3D maximum volume in decibels.' },
+          panningStrength: { type: 'number', minimum: 0, maximum: 16, description: 'AudioStreamPlayer3D stereo panning strength.' },
+          attenuationModel: { type: 'string', enum: ['inverse', 'inverseSquare', 'logarithmic', 'disabled'], description: 'AudioStreamPlayer3D distance attenuation model.' },
+          maxPolyphony: { type: 'integer', minimum: 1, maximum: 1024, description: 'AudioStreamPlayer3D maximum simultaneous voices.' },
           environment: object({
             backgroundColor: color,
             ambientColor: color,
