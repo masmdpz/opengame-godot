@@ -54,7 +54,11 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('OmniLight3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('SpotLight3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('AudioStreamPlayer3D'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('RayCast3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.spotAngle);
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.motionMode.enum, ['grounded', 'floating']);
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.platformOnLeave.enum, ['addVelocity', 'addUpwardVelocity', 'doNothing']);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.raycastTargetPosition);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.audioStream);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.attenuationModel.enum, ['inverse', 'inverseSquare', 'logarithmic', 'disabled']);
   assert.equal(tool.inputSchema.properties.nodes.items.properties.maxPolyphony.maximum, 1024);
@@ -69,6 +73,8 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.match(tool.description, /albedo color and texture/);
   assert.match(tool.description, /ImportedModel3D instances of imported GLB models/);
   assert.match(tool.description, /AudioStreamPlayer3D emitters with imported WAV\/Ogg streams/);
+  assert.match(tool.description, /CharacterBody3D movement settings/);
+  assert.match(tool.description, /RayCast3D interaction sensors/);
   assert.match(tool.description, /does not run the Godot editor/);
 });
 

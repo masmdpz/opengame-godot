@@ -1035,13 +1035,13 @@ function buildGodotScene(args: Record<string, unknown>) {
 const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'WorldEnvironment', 'Marker3D',
+  'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D',
 ]);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'Marker3D',
+  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -1340,6 +1340,78 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.collisionMask !== undefined) throw new Error(`collisionMask is only supported on collision object nodes: ${nodePath}`);
     }
 
+    if (type === 'CharacterBody3D') {
+      if (node.motionMode !== undefined) {
+        const motionModes: Record<string, number> = { grounded: 0, floating: 1 };
+        if (typeof node.motionMode !== 'string' || !(node.motionMode in motionModes)) {
+          throw new Error(`motionMode of ${nodePath} must be grounded or floating`);
+        }
+        lines.push(`motion_mode = ${motionModes[node.motionMode]}`);
+      }
+      if (node.upDirection !== undefined) {
+        const [x, y, z] = sceneVector3(node.upDirection, `upDirection of ${nodePath}`);
+        if (x === 0 && y === 0 && z === 0) throw new Error(`upDirection of ${nodePath} must not be zero`);
+        lines.push(`up_direction = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+      for (const [field, property, emitWhen] of [
+        ['slideOnCeiling', 'slide_on_ceiling', false],
+        ['floorStopOnSlope', 'floor_stop_on_slope', false],
+        ['floorConstantSpeed', 'floor_constant_speed', true],
+        ['floorBlockOnWall', 'floor_block_on_wall', false],
+      ] as const) {
+        if (node[field] !== undefined) {
+          if (typeof node[field] !== 'boolean') throw new Error(`${field} of ${nodePath} must be a boolean`);
+          if (node[field] === emitWhen) lines.push(`${property} = ${emitWhen}`);
+        }
+      }
+      if (node.floorMaxAngleDegrees !== undefined) {
+        const degrees = sceneFiniteNumber(node.floorMaxAngleDegrees, `floorMaxAngleDegrees of ${nodePath}`, 0, 180);
+        lines.push(`floor_max_angle = ${formatSceneNumber(degrees * Math.PI / 180)}`);
+      }
+      if (node.wallMinSlideAngleDegrees !== undefined) {
+        const degrees = sceneFiniteNumber(node.wallMinSlideAngleDegrees, `wallMinSlideAngleDegrees of ${nodePath}`, 0, 180);
+        lines.push(`wall_min_slide_angle = ${formatSceneNumber(degrees * Math.PI / 180)}`);
+      }
+      if (node.floorSnapLength !== undefined) lines.push(`floor_snap_length = ${formatSceneNumber(sceneFiniteNumber(node.floorSnapLength, `floorSnapLength of ${nodePath}`, 0, 1000))}`);
+      if (node.safeMargin !== undefined) lines.push(`safe_margin = ${formatSceneNumber(sceneFiniteNumber(node.safeMargin, `safeMargin of ${nodePath}`, 0.001, 256))}`);
+      if (node.maxSlides !== undefined) {
+        if (!Number.isInteger(node.maxSlides) || (node.maxSlides as number) < 1 || (node.maxSlides as number) > 128) {
+          throw new Error(`maxSlides of ${nodePath} must be an integer between 1 and 128`);
+        }
+        lines.push(`max_slides = ${node.maxSlides}`);
+      }
+      if (node.platformOnLeave !== undefined) {
+        const platformModes: Record<string, number> = { addVelocity: 0, addUpwardVelocity: 1, doNothing: 2 };
+        if (typeof node.platformOnLeave !== 'string' || !(node.platformOnLeave in platformModes)) {
+          throw new Error(`platformOnLeave of ${nodePath} must be addVelocity, addUpwardVelocity, or doNothing`);
+        }
+        lines.push(`platform_on_leave = ${platformModes[node.platformOnLeave]}`);
+      }
+      for (const [field, property] of [['platformFloorLayers', 'platform_floor_layers'], ['platformWallLayers', 'platform_wall_layers']] as const) {
+        if (node[field] !== undefined) {
+          if (!Number.isInteger(node[field]) || (node[field] as number) < 0 || (node[field] as number) > 4294967295) {
+            throw new Error(`${field} of ${nodePath} must be an integer between 0 and 4294967295`);
+          }
+          lines.push(`${property} = ${node[field]}`);
+        }
+      }
+    } else {
+      if (node.motionMode !== undefined) throw new Error(`motionMode is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.upDirection !== undefined) throw new Error(`upDirection is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.slideOnCeiling !== undefined) throw new Error(`slideOnCeiling is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.floorStopOnSlope !== undefined) throw new Error(`floorStopOnSlope is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.floorConstantSpeed !== undefined) throw new Error(`floorConstantSpeed is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.floorBlockOnWall !== undefined) throw new Error(`floorBlockOnWall is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.floorMaxAngleDegrees !== undefined) throw new Error(`floorMaxAngleDegrees is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.wallMinSlideAngleDegrees !== undefined) throw new Error(`wallMinSlideAngleDegrees is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.floorSnapLength !== undefined) throw new Error(`floorSnapLength is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.safeMargin !== undefined) throw new Error(`safeMargin is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.maxSlides !== undefined) throw new Error(`maxSlides is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.platformOnLeave !== undefined) throw new Error(`platformOnLeave is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.platformFloorLayers !== undefined) throw new Error(`platformFloorLayers is only supported on CharacterBody3D nodes: ${nodePath}`);
+      if (node.platformWallLayers !== undefined) throw new Error(`platformWallLayers is only supported on CharacterBody3D nodes: ${nodePath}`);
+    }
+
     if (type === 'RigidBody3D') {
       if (node.mass !== undefined) lines.push(`mass = ${formatSceneNumber(scenePositiveNumber(node.mass, `mass of ${nodePath}`, 1000000))}`);
       if (node.gravityScale !== undefined) lines.push(`gravity_scale = ${formatSceneNumber(sceneFiniteNumber(node.gravityScale, `gravityScale of ${nodePath}`, -100, 100))}`);
@@ -1432,6 +1504,42 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.spotRange !== undefined) throw new Error(`spotRange is only supported on SpotLight3D nodes: ${nodePath}`);
       if (node.spotAngle !== undefined) throw new Error(`spotAngle is only supported on SpotLight3D nodes: ${nodePath}`);
       if (node.spotAttenuation !== undefined) throw new Error(`spotAttenuation is only supported on SpotLight3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'RayCast3D') {
+      if (node.raycastTargetPosition !== undefined) {
+        const [x, y, z] = sceneVector3(node.raycastTargetPosition, `raycastTargetPosition of ${nodePath}`);
+        if (x === 0 && y === 0 && z === 0) throw new Error(`raycastTargetPosition of ${nodePath} must not be zero`);
+        lines.push(`target_position = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+      if (node.raycastCollisionMask !== undefined) {
+        if (!Number.isInteger(node.raycastCollisionMask) || (node.raycastCollisionMask as number) < 0 || (node.raycastCollisionMask as number) > 4294967295) {
+          throw new Error(`raycastCollisionMask of ${nodePath} must be an integer between 0 and 4294967295`);
+        }
+        lines.push(`collision_mask = ${node.raycastCollisionMask}`);
+      }
+      for (const [field, property, emitWhen] of [
+        ['raycastEnabled', 'enabled', false],
+        ['raycastExcludeParent', 'exclude_parent', false],
+        ['raycastCollideWithAreas', 'collide_with_areas', true],
+        ['raycastCollideWithBodies', 'collide_with_bodies', false],
+        ['raycastHitFromInside', 'hit_from_inside', true],
+        ['raycastHitBackFaces', 'hit_back_faces', false],
+      ] as const) {
+        if (node[field] !== undefined) {
+          if (typeof node[field] !== 'boolean') throw new Error(`${field} of ${nodePath} must be a boolean`);
+          if (node[field] === emitWhen) lines.push(`${property} = ${emitWhen}`);
+        }
+      }
+    } else {
+      if (node.raycastTargetPosition !== undefined) throw new Error(`raycastTargetPosition is only supported on RayCast3D nodes: ${nodePath}`);
+      if (node.raycastCollisionMask !== undefined) throw new Error(`raycastCollisionMask is only supported on RayCast3D nodes: ${nodePath}`);
+      if (node.raycastEnabled !== undefined) throw new Error(`raycastEnabled is only supported on RayCast3D nodes: ${nodePath}`);
+      if (node.raycastExcludeParent !== undefined) throw new Error(`raycastExcludeParent is only supported on RayCast3D nodes: ${nodePath}`);
+      if (node.raycastCollideWithAreas !== undefined) throw new Error(`raycastCollideWithAreas is only supported on RayCast3D nodes: ${nodePath}`);
+      if (node.raycastCollideWithBodies !== undefined) throw new Error(`raycastCollideWithBodies is only supported on RayCast3D nodes: ${nodePath}`);
+      if (node.raycastHitFromInside !== undefined) throw new Error(`raycastHitFromInside is only supported on RayCast3D nodes: ${nodePath}`);
+      if (node.raycastHitBackFaces !== undefined) throw new Error(`raycastHitBackFaces is only supported on RayCast3D nodes: ${nodePath}`);
     }
 
     if (type === 'AudioStreamPlayer3D') {

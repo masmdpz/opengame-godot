@@ -666,6 +666,109 @@ test('Godot structured 3D scene builder emits AudioStreamPlayer3D emitters with 
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits character movement settings and raycast sensors', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'character-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'character-3d-game', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'character-3d-game', ...await plan.gate('write'),
+    files: [{ path: 'scripts/player_3d.gd', content: 'extends CharacterBody3D\n' }],
+  }, workspace);
+
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'character-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      {
+        name: 'Player', type: 'CharacterBody3D', position: [0, 1, 0], script: 'scripts/player_3d.gd',
+        collisionLayer: 2, collisionMask: 1, motionMode: 'grounded', upDirection: [0, 1, 0],
+        slideOnCeiling: false, floorStopOnSlope: false, floorConstantSpeed: true, floorBlockOnWall: false,
+        floorMaxAngleDegrees: 50, wallMinSlideAngleDegrees: 20, floorSnapLength: 0.25, safeMargin: 0.02,
+        maxSlides: 8, platformOnLeave: 'addUpwardVelocity', platformFloorLayers: 3, platformWallLayers: 4,
+      },
+      { name: 'PlayerShape', type: 'CollisionShape3D', parent: 'Player', position: [0, 0.9, 0], shape: { kind: 'capsule', radius: 0.4, height: 1.8 } },
+      {
+        name: 'GroundCheck', type: 'RayCast3D', parent: 'Player', position: [0, 0.1, 0],
+        raycastTargetPosition: [0, -1.2, 0], raycastCollisionMask: 1, raycastCollideWithAreas: true,
+        raycastHitFromInside: true, raycastHitBackFaces: false, raycastExcludeParent: false,
+      },
+      { name: 'Ground', type: 'StaticBody3D', position: [0, -0.5, 0] },
+      { name: 'GroundShape', type: 'CollisionShape3D', parent: 'Ground', shape: { kind: 'box', size: [20, 1, 20] } },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+      { name: 'InteractRay', type: 'RayCast3D', parent: 'Camera', raycastTargetPosition: [0, 0, -3], raycastEnabled: false },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 8);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'character-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="Player" type="CharacterBody3D" parent="\."\][\s\S]*motion_mode = 0[\s\S]*up_direction = Vector3\(0, 1, 0\)/);
+  assert.match(scene.content, /slide_on_ceiling = false/);
+  assert.match(scene.content, /floor_stop_on_slope = false/);
+  assert.match(scene.content, /floor_constant_speed = true/);
+  assert.match(scene.content, /floor_block_on_wall = false/);
+  assert.match(scene.content, /floor_max_angle = 0\.872665/);
+  assert.match(scene.content, /wall_min_slide_angle = 0\.349066/);
+  assert.match(scene.content, /floor_snap_length = 0\.25/);
+  assert.match(scene.content, /safe_margin = 0\.02/);
+  assert.match(scene.content, /max_slides = 8/);
+  assert.match(scene.content, /platform_on_leave = 1/);
+  assert.match(scene.content, /platform_floor_layers = 3/);
+  assert.match(scene.content, /platform_wall_layers = 4/);
+  assert.match(scene.content, /\[node name="GroundCheck" type="RayCast3D" parent="Player"\][\s\S]*target_position = Vector3\(0, -1\.2, 0\)[\s\S]*collision_mask = 1/);
+  assert.match(scene.content, /collide_with_areas = true/);
+  assert.match(scene.content, /hit_from_inside = true/);
+  assert.match(scene.content, /hit_back_faces = false/);
+  assert.match(scene.content, /exclude_parent = false/);
+  assert.match(scene.content, /\[node name="InteractRay" type="RayCast3D" parent="Camera"\][\s\S]*enabled = false/);
+
+  const afterBuild = await dispatchGodotTool('motion_godot_get_project', { id: 'character-3d-game' }, workspace) as any;
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'character-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_character.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Anchor', type: 'Node3D', floorSnapLength: 0.2 }],
+    }, workspace),
+    /floorSnapLength is only supported on CharacterBody3D nodes: Anchor/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'character-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_character.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Player', type: 'CharacterBody3D', upDirection: [0, 0, 0] }],
+    }, workspace),
+    /upDirection of Player must not be zero/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'character-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_character.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Player', type: 'CharacterBody3D', motionMode: 'swimming' }],
+    }, workspace),
+    /motionMode of Player must be grounded or floating/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'character-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_character.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Ray', type: 'RayCast3D', raycastTargetPosition: [0, 0, 0] }],
+    }, workspace),
+    /raycastTargetPosition of Ray must not be zero/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'character-3d-game', ...await plan.gate('build'),
+      scenePath: 'levels/broken_character.tscn', rootName: 'Level', rootType: 'Node3D',
+      nodes: [{ name: 'Anchor', type: 'Node3D', raycastTargetPosition: [0, -1, 0] }],
+    }, workspace),
+    /raycastTargetPosition is only supported on RayCast3D nodes: Anchor/,
+  );
+  const afterRejects = await dispatchGodotTool('motion_godot_get_project', { id: 'character-3d-game' }, workspace) as any;
+  assert.equal(afterRejects.revision, afterBuild.revision);
+  assert.equal(afterRejects.files.some((file: any) => file.path === 'levels/broken_character.tscn'), false);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'character-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
 test('Godot structured 3D scene builder rejects invalid trees without writing', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'bad-scene-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'bad-scene-3d-game', ...plan.createGate }, workspace);
