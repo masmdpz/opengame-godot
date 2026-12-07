@@ -1,0 +1,265 @@
+# Build the first real OpenGame Android debug APK.
+#
+# Manual-only workflow (workflow_dispatch). It is NOT run on push or pull
+# request, and preparing it here does not push, publish, or release anything.
+#
+# What it does, in order:
+#   1. build-gdextension: compiles the C++ GDExtension from the companion
+#      repository (docs/godot-adapter-mvp.md) into Debug and Release
+#      Android ARM64 (.so) artifacts with godot-cpp 4.7.2 and the Android NDK.
+#   2. build-apk: generates the combined Batch 5 APK scene project with the
+#      OpenGame gated tools (scripts/build-godot-android-apk-project.mjs),
+#      installs the .so pair through the .gdextension descriptor, prepares
+#      the Android export preset, then exports a debug APK with the official
+#      Godot 4.7.2 editor, matching export templates, and the Android SDK/JDK.
+#
+# Known unverified points (OG-P2-002) — the workflow has never run, because
+# running it requires a push and manual dispatch, which need separate user
+# authorization:
+#   - The companion repository layout, its SConstruct targets, and its entry
+#     symbol are taken from docs/godot-adapter-mvp.md and have not been
+#     verified from this VM (GitHub git access from the VM prompts for
+#     credentials, and the API was rate-limited). The entry symbol is a
+#     required dispatch input for exactly that reason: do not guess it.
+#   - Godot 4.7 requires the Gradle build when an Android preset enables
+#     variant/extensions_support; the export step enables it in
+#     export_presets.cfg. Confirm the exact Gradle behaviour at the first
+#     real export.
+#   - On-device installation and testing still need a real ARM64 device and
+#     are not part of this workflow. A green export is not on-device success.
+name: Build Android APK (GDExtension + Godot 4.7.2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      extension-name:
+        description: "Destination GDExtension name (lowercase, e.g. opengame_native)"
+        required: true
+        default: "opengame_native"
+      entry-symbol:
+        description: "C entry symbol exported by the compiled extension library"
+        required: true
+      extension-repo:
+        description: "Companion repository holding the C++ extension source"
+        required: true
+        default: "masmdpz/opengame-mobile-cpp"
+      extension-ref:
+        description: "Branch, tag, or SHA of the extension source to build"
+        required: true
+        default: "main"
+      package-name:
+        description: "Android application ID (reverse-domain)"
+        required: true
+        default: "com.opengame.apkscene"
+      version-name:
+        description: "User-visible version name"
+        required: true
+        default: "0.1.0"
+      version-code:
+        description: "Android version code"
+        required: true
+        default: "1"
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_STATUS: "stable"
+  ANDROID_API: "36"
+  ANDROID_BUILD_TOOLS: "36.1.0"
+  ANDROID_NDK: "29.0.14206865"
+
+jobs:
+  build-gdextension:
+    name: Build Android ARM64 GDExtension (.so)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      debug-artifact: ${{ steps.upload-debug.outputs.artifact-id }}
+      release-artifact: ${{ steps.upload-release.outputs.artifact-id }}
+    steps:
+      - name: Checkout extension source
+        uses: actions/checkout@v6.0.2
+        with:
+          repository: ${{ inputs.extension-repo }}
+          ref: ${{ inputs.extension-ref }}
+          # The companion repository may be private; supply a PAT with
+          # repository read access as EXTENSION_REPO_TOKEN when needed.
+          token: ${{ secrets.EXTENSION_REPO_TOKEN || github.token }}
+          path: extension
+          persist-credentials: false
+
+      - name: Verify extension build layout
+        working-directory: extension
+        run: |
+          ls -la
+          test -f SConstruct || { echo "No SConstruct in the extension checkout; update the build step to the companion repository layout."; exit 1; }
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: |
+          sdkmanager "ndk;${ANDROID_NDK}"
+          echo "ANDROID_NDK_ROOT=${ANDROID_HOME}/ndk/${ANDROID_NDK}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK}" >> "${GITHUB_ENV}"
+
+      - name: Fetch godot-cpp 4.7.2
+        run: git clone --depth 1 --branch "${GODOT_VERSION}" https://github.com/godotengine/godot-cpp.git godot-cpp
+
+      - name: Install SCons
+        run: pip install --user scons
+
+      - name: Build Debug ARM64 library
+        working-directory: extension
+        run: |
+          scons platform=android target=template_debug arch=arm64 godot_cpp="${GITHUB_WORKSPACE}/godot-cpp"
+          find . -name '*.android.template_debug.arm64.so' -print -exec cp {} "${GITHUB_WORKSPACE}/lib${{ inputs.extension-name }}.android.template_debug.arm64.so" \;
+          test -f "${GITHUB_WORKSPACE}/lib${{ inputs.extension-name }}.android.template_debug.arm64.so"
+
+      - name: Build Release ARM64 library
+        working-directory: extension
+        run: |
+          scons platform=android target=template_release arch=arm64 godot_cpp="${GITHUB_WORKSPACE}/godot-cpp"
+          find . -name '*.android.template_release.arm64.so' -print -exec cp {} "${GITHUB_WORKSPACE}/lib${{ inputs.extension-name }}.android.template_release.arm64.so" \;
+          test -f "${GITHUB_WORKSPACE}/lib${{ inputs.extension-name }}.android.template_release.arm64.so"
+
+      - name: Upload Debug library
+        id: upload-debug
+        uses: actions/upload-artifact@v4
+        with:
+          name: gdextension-android-debug
+          path: lib${{ inputs.extension-name }}.android.template_debug.arm64.so
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Release library
+        id: upload-release
+        uses: actions/upload-artifact@v4
+        with:
+          name: gdextension-android-release
+          path: lib${{ inputs.extension-name }}.android.template_release.arm64.so
+          if-no-files-found: error
+          retention-days: 14
+
+  build-apk:
+    name: Generate project and export debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: build-gdextension
+    env:
+      APK_WORKSPACE: ${{ github.workspace }}/apk-workspace
+      PROJECT_DIR: ${{ github.workspace }}/apk-workspace/godot-projects/apk-scene
+    steps:
+      - name: Checkout OpenGame
+        uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26.11.1"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Download extension libraries
+        uses: actions/download-artifact@v4
+        with:
+          path: extension-libs
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: sdkmanager "platform-tools" "build-tools;${ANDROID_BUILD_TOOLS}" "platforms;android-${ANDROID_API}"
+
+      - name: Install Godot 4.7.2 editor and export templates
+        run: |
+          mkdir -p "${HOME}/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}"
+          curl -fL -o /tmp/godot-editor.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_STATUS}/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64.zip"
+          unzip -q -o /tmp/godot-editor.zip -d /tmp/godot-editor
+          echo "GODOT_BIN=/tmp/godot-editor/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64" >> "${GITHUB_ENV}"
+          curl -fL -o /tmp/godot-templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_STATUS}/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_export_templates.tpz"
+          unzip -q -o /tmp/godot-templates.tpz -d /tmp/godot-templates
+          cp -r /tmp/godot-templates/templates/* "${HOME}/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}/"
+          ls "${HOME}/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}/" | head
+
+      - name: Configure Godot editor Android paths
+        run: |
+          mkdir -p "${HOME}/.config/godot"
+          cat > "${HOME}/.config/godot/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${ANDROID_HOME}"
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          EOF
+
+      - name: Generate APK scene project and install extension
+        env:
+          OPENGAME_GODOT_BIN: ${{ env.GODOT_BIN }}
+        run: |
+          node --experimental-strip-types scripts/build-godot-android-apk-project.mjs \
+            --workspace "${APK_WORKSPACE}" \
+            --project-id apk-scene \
+            --package "${{ inputs.package-name }}" \
+            --version-name "${{ inputs.version-name }}" \
+            --version-code "${{ inputs.version-code }}" \
+            --extension-name "${{ inputs.extension-name }}" \
+            --entry-symbol "${{ inputs.entry-symbol }}" \
+            --debug-so "${GITHUB_WORKSPACE}/extension-libs/gdextension-android-debug/lib${{ inputs.extension-name }}.android.template_debug.arm64.so" \
+            --release-so "${GITHUB_WORKSPACE}/extension-libs/gdextension-android-release/lib${{ inputs.extension-name }}.android.template_release.arm64.so" \
+            --out "${GITHUB_WORKSPACE}/apk-project.json"
+
+      - name: Enable Gradle build for the native extension
+        # Godot requires the Gradle build when an Android preset enables
+        # variant/extensions_support. Confirm at the first real export.
+        run: |
+          grep -q 'variant/extensions_support=true' "${PROJECT_DIR}/export_presets.cfg"
+          sed -i 's|^gradle_build/use_gradle_build=false|gradle_build/use_gradle_build=true|' "${PROJECT_DIR}/export_presets.cfg"
+          grep '^gradle_build/use_gradle_build' "${PROJECT_DIR}/export_presets.cfg"
+
+      - name: Export debug APK
+        run: |
+          "${GODOT_BIN}" --headless --path "${PROJECT_DIR}" --import
+          "${GODOT_BIN}" --headless --path "${PROJECT_DIR}" --export-debug Android "${GITHUB_WORKSPACE}/apk-scene.apk"
+          ls -la "${GITHUB_WORKSPACE}/apk-scene.apk"
+          sha256sum "${GITHUB_WORKSPACE}/apk-scene.apk"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: opengame-apk-scene-debug
+          path: apk-scene.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload APK project and build record
+        uses: actions/upload-artifact@v4
+        with:
+          name: opengame-apk-scene-project
+          path: |
+            apk-project.json
+            apk-workspace/godot-projects/apk-scene/project.godot
+            apk-workspace/godot-projects/apk-scene/export_presets.cfg
+            apk-workspace/godot-projects/apk-scene/main.tscn
+            apk-workspace/godot-projects/apk-scene/bin/
+          if-no-files-found: error
+          retention-days: 30
