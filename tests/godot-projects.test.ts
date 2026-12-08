@@ -177,6 +177,9 @@ test('Godot MCP creates a valid starter project and reads its source files', () 
 
   const projectFile = await readFile(path.join(workspace, 'godot-projects', 'sample-game', 'project.godot'), 'utf8');
   assert.match(projectFile, /renderer\/rendering_method="gl_compatibility"/);
+  // Android export requires ETC2/ASTC texture compression; generated projects
+  // must carry it so a real `godot --export-debug` does not fail at preset time.
+  assert.match(projectFile, /textures\/vram_compression\/import_etc2_astc=true/);
 }));
 
 test('Godot MCP writes source files while rejecting traversal and unsupported binary extensions', () => temporaryWorkspace(async workspace => {
