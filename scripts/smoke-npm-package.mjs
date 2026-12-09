@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acceptTransport, protocolClient, testPort } from './smoke-test-package.mjs';
-import { canonical, relativePath, runFile, sha256 } from './runtime-assets.mjs';
+import { canonical, relativePath, resolveNpmCli, runFile, sha256 } from './runtime-assets.mjs';
 import { nativeConfiguration } from './npm-runtime.mjs';
 
 export async function smokeNpm(filename, codexJS) {
@@ -25,7 +25,7 @@ export async function smokeNpm(filename, codexJS) {
   await cp(installer, candidate);
   const env = { ...process.env, npm_config_cache: path.join(out, 'npm-cache'), CODEX_HOME: profile, PORT: process.env.PORT || String(await testPort()) };
   for (const key of ['HYPERFRAMES_FFMPEG_PATH', 'HYPERFRAMES_FFPROBE_PATH', 'HYPERFRAMES_BROWSER_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH', 'MOTION_BROWSER_PATH']) delete env[key];
-  const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+  const npm = (await resolveNpmCli()) ?? path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
   const setup = [npm, 'exec', '--yes', '--package', candidate, '--', 'openmotion', 'setup', '--host', 'codex', '--home', home, '--data-dir', data, '--skills-dir', skills, '--codex', codexJS];
   console.error('Install final npm artifact into isolated profile: ' + out);
   const first = JSON.parse(await runFile(process.execPath, setup, { env, cwd: project }));

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { resolveNpmCli } from './runtime-assets.mjs';
 
 const execute = promisify(execFile);
 const source = 'nexu-io/openmotion';
@@ -66,7 +67,8 @@ export async function installPublicSkill(options: Options) {
     if (!/^name: openmotion\s*$/m.test(content)) throw new Error('Unexpected public Skill at ' + target);
   }
   if (allPresent) return { status: 'present', source };
-  const npm = env.npm_execpath || path.resolve(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+  // Resolve npm instead of guessing the prefix layout; see npm-installer.mjs.
+  const npm = (await resolveNpmCli(process.execPath, process.platform, env)) ?? path.resolve(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
   await run(process.execPath, [npm, 'exec', '--yes', '--package=skills@' + skillsCliVersion, '--', 'skills', 'add',
     `https://github.com/${source}/tree/${ref}`, '--skill', 'openmotion', ...(projectDirectory ? [] : ['--global']), '--agent', scopedDsh ? 'universal' : agents[host], '--copy', '--yes'],
   { env, ...(projectDirectory ? { cwd: projectDirectory } : {}), timeout: 120_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });

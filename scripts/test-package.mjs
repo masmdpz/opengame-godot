@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { download, nativeComponents, relativePath, sha256 } from './runtime-assets.mjs';
+import { download, nativeComponents, relativePath, resolveNpmCli, sha256 } from './runtime-assets.mjs';
 export { download, sha256 } from './runtime-assets.mjs';
 import { access, cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -93,7 +93,7 @@ export async function build(target, version, profile = releaseProfile, templateE
     json.version = version; if (json.packages?.['']) json.packages[''].version = version;
     await writeFile(filename, JSON.stringify(json, null, 2) + '\n');
   }
-  const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+  const npm = (await resolveNpmCli()) ?? path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
   await run(process.execPath, [npm, 'ci', `--os=${info.platform}`, `--cpu=${info.arch}`, '--omit=dev', '--ignore-scripts', '--bin-links=false', '--no-audit', '--no-fund'], { cwd: stage });
   for (const name of [`@esbuild/${info.platform}-${info.arch}`, `@img/sharp-${info.platform}-${info.arch}`, ...(info.platform === 'darwin' ? [`@img/sharp-libvips-${info.platform}-${info.arch}`] : [])]) {
     await access(path.join(stage, 'node_modules', name, 'package.json'));

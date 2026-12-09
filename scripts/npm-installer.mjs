@@ -7,7 +7,7 @@ import os from 'node:os';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { canonical, extractArchive, nativeComponents, obtainAsset, readJSON, relativePath, runFile, sha256, withLock, writeAtomic, writeJSON } from './runtime-assets.mjs';
+import { canonical, extractArchive, nativeComponents, obtainAsset, readJSON, relativePath, resolveNpmCli, runFile, sha256, withLock, writeAtomic, writeJSON } from './runtime-assets.mjs';
 import { defaultInstallationHome as defaultHome, nativeCacheDirectory, ensureNativeRuntime, startNativePreparation } from './npm-runtime.mjs';
 import { hosts, hostPlan, skillTargets, obsoleteSkills, checkSkillOwner, copyHostSkills } from './npm-hosts.mjs';
 import { installPublicSkill } from './install-public-skill.ts';
@@ -123,7 +123,11 @@ export async function setup(options) {
         if (manifest.templateEnvironment) assert.equal((await readJSON(path.join(temporary, 'shared/template-config.json')))?.environment, templateEnvironment, 'Application template environment does not match manifest');
         for (const file of ['mcp.ts', 'scripts/npm-runtime.mjs', 'studio/build/index.html', 'skills/openmotion-video/SKILL.md']) await readFile(path.join(temporary, file));
         assert(!contains(temporary, process.execPath), 'Node must remain external to the lightweight application');
-        const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+        // Resolve npm instead of guessing the prefix layout: split node/npm
+        // installs (node in /usr/bin, npm in /opt/...) have no npm-cli.js
+        // under the node prefix. Keep the prefix guess as a last fallback
+        // so a truly missing npm fails exactly as before.
+        const npm = (await resolveNpmCli()) ?? path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
         if (manifest.bundledDependencies) {
           await verifyBundledDependencies(temporary, manifest.bundledDependencies);
           console.error('OpenMotion: verified prebuilt npm runtime; no dependency download required.');
