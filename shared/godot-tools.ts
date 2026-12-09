@@ -94,7 +94,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_build_scene_3d',
     title: 'OpenMotion · Build Godot 3D Scene',
-    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), AnimationTree state machines over an AnimationPlayer library with condition-driven transitions, and AnimationTree blend trees with 1D blend spaces, NavigationRegion3D walkable areas with hand-authored navigation meshes and NavigationAgent3D pathfinding agents, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional material overrides (StandardMaterial3D with albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat, or ShaderMaterial with a .gdshader ExtResource and typed shader parameters), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), AnimationTree state machines over an AnimationPlayer library with condition-driven transitions, and AnimationTree blend trees with 1D blend spaces, NavigationRegion3D walkable areas with hand-authored navigation meshes and NavigationAgent3D pathfinding agents, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
@@ -167,6 +167,14 @@ export const godotTools = [
             uvScale: { ...vector2, description: 'UV1 scale as [x, y].' },
             uvOffset: { ...vector2, description: 'UV1 offset as [x, y].' },
             textureRepeat: { type: 'string', enum: ['disabled', 'enabled', 'mirror'], description: 'Texture repeat mode for tiled material textures.' },
+            shader: { type: 'string', minLength: 1, maxLength: 240, description: 'Project-relative .gdshader path for a ShaderMaterial; write it first with openmotion_godot_write_files.' },
+            shaderParams: {
+              type: 'object', properties: {}, additionalProperties: object({
+                kind: { type: 'string', enum: ['float', 'int', 'bool', 'vec2', 'vec3', 'vec4', 'color', 'texture'], description: 'Shader parameter kind; determines how the value is formatted.' },
+                value: { description: 'Shader parameter value: a number for float/int, a boolean for bool, [x, y] for vec2, [x, y, z] for vec3, [x, y, z, w] for vec4, [r, g, b] or [r, g, b, a] for color, a project-relative texture path for texture.' },
+              }, ['kind', 'value']),
+              description: 'Shader parameter values by name; requires shader.',
+            },
           }, []),
           shape: object({
             kind: { type: 'string', enum: ['box', 'sphere', 'capsule'] },

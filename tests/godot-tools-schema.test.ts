@@ -88,6 +88,12 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(material.properties.emissionColor);
   assert.ok(material.properties.uvScale);
   assert.deepEqual(material.properties.textureRepeat.enum, ['disabled', 'enabled', 'mirror']);
+  assert.ok(material.properties.shader.description.includes('.gdshader'), 'material shader field describes the .gdshader path');
+  const shaderParams = material.properties.shaderParams;
+  assert.equal(shaderParams.type, 'object');
+  assert.deepEqual(shaderParams.additionalProperties.properties.kind.enum, ['float', 'int', 'bool', 'vec2', 'vec3', 'vec4', 'color', 'texture']);
+  assert.deepEqual(shaderParams.additionalProperties.required, ['kind', 'value'], 'shader params require kind and value');
+  assert.ok(tool.description.includes('ShaderMaterial'), 'tool description mentions ShaderMaterial');
   assert.match(tool.description, /albedo color and texture/);
   assert.match(tool.description, /ImportedModel3D instances of imported GLB models/);
   assert.match(tool.description, /AudioStreamPlayer3D emitters with imported WAV\/Ogg streams/);

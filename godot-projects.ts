@@ -821,6 +821,12 @@ function sceneScriptPath(value: unknown, label: string): string {
   return relative;
 }
 
+function sceneShaderPath(value: unknown, label: string): string {
+  const relative = cleanRelativePath(value);
+  if (path.extname(relative).toLowerCase() !== '.gdshader') throw new Error(`${label} must reference a .gdshader shader`);
+  return relative;
+}
+
 const MODEL_EXTENSIONS = new Set(['.glb']);
 
 function sceneModelPath(value: unknown, label: string): string {
@@ -1233,9 +1239,61 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     assertSceneOnlyKeys(material, [
       'albedoColor', 'albedoTexture', 'roughness', 'metallic', 'metallicSpecular',
       'normalTexture', 'normalScale', 'emissionColor', 'emissionTexture', 'emissionEnergy',
-      'uvScale', 'uvOffset', 'textureRepeat',
+      'uvScale', 'uvOffset', 'textureRepeat', 'shader', 'shaderParams',
     ], `material of ${nodePath}`);
     if (Object.keys(material).length === 0) throw new Error(`material of ${nodePath} requires at least one property`);
+    if (material.shader !== undefined) {
+      assertSceneOnlyKeys(material, ['shader', 'shaderParams'], `material of ${nodePath}`);
+      const shaderLines: string[] = [
+        `shader = ExtResource("${extResource('Shader', sceneShaderPath(material.shader, `material shader of ${nodePath}`))}")`,
+      ];
+      if (material.shaderParams !== undefined) {
+        const params = sceneObject(material.shaderParams, `material shaderParams of ${nodePath}`);
+        for (const name of Object.keys(params).sort()) {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+            throw new Error(`material shader parameter name of ${nodePath} must be a valid shader identifier`);
+          }
+          const param = sceneObject(params[name], `material shader parameter ${name} of ${nodePath}`);
+          assertSceneOnlyKeys(param, ['kind', 'value'], `material shader parameter ${name} of ${nodePath}`);
+          const label = `material shader parameter ${name} of ${nodePath}`;
+          let formatted: string;
+          if (param.kind === 'float') {
+            formatted = formatSceneNumber(sceneFiniteNumber(param.value, label, -1000000, 1000000));
+          } else if (param.kind === 'int') {
+            if (typeof param.value !== 'number' || !Number.isInteger(param.value)) {
+              throw new Error(`${label} must be an integer`);
+            }
+            formatted = String(param.value);
+          } else if (param.kind === 'bool') {
+            if (typeof param.value !== 'boolean') throw new Error(`${label} must be a boolean`);
+            formatted = param.value ? 'true' : 'false';
+          } else if (param.kind === 'vec2') {
+            const [x, y] = sceneVector2(param.value, label);
+            formatted = `Vector2(${formatSceneNumber(x)}, ${formatSceneNumber(y)})`;
+          } else if (param.kind === 'vec3') {
+            const [x, y, z] = sceneVector3(param.value, label);
+            formatted = `Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`;
+          } else if (param.kind === 'vec4') {
+            if (!Array.isArray(param.value) || param.value.length !== 4
+              || param.value.some(item => typeof item !== 'number' || !Number.isFinite(item) || Math.abs(item) > MAX_SCENE_COORDINATE)) {
+              throw new Error(`${label} must contain 4 finite numbers`);
+            }
+            formatted = `Vector4(${param.value.map((item: number) => formatSceneNumber(item)).join(', ')})`;
+          } else if (param.kind === 'color') {
+            formatted = sceneColor(param.value, label);
+          } else if (param.kind === 'texture') {
+            formatted = `ExtResource("${extResource('Texture2D', sceneTexturePath(param.value, label))}")`;
+          } else {
+            throw new Error(`${label} kind must be float, int, bool, vec2, vec3, vec4, color, or texture`);
+          }
+          shaderLines.push(`shader_parameter/${name} = ${formatted}`);
+        }
+      }
+      return addSubResource('ShaderMaterial', shaderLines);
+    }
+    if (material.shaderParams !== undefined) {
+      throw new Error(`material shaderParams of ${nodePath} requires shader`);
+    }
     if (material.normalScale !== undefined && material.normalTexture === undefined) {
       throw new Error(`material normalScale of ${nodePath} requires normalTexture`);
     }

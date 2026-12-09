@@ -1032,6 +1032,62 @@ test('Godot structured 3D scene builder emits textured materials with normal, em
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits ShaderMaterial overrides with typed shader parameters', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'shader-material-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'shader-material-3d-game', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'shader-material-3d-game', ...await plan.gate('write'),
+    files: [{ path: 'shaders/pulse.gdshader', content: 'shader_type spatial;\nuniform vec4 albedo : source_color = vec4(0.8, 0.3, 0.2, 1.0);\nuniform float pulse_speed = 1.0;\nuniform int iterations = 1;\nuniform bool use_pulse = true;\nuniform vec2 offset = vec2(0.0);\nuniform vec3 tint = vec3(1.0);\nuniform vec4 direction = vec4(0.0, 1.0, 0.0, 0.0);\nuniform sampler2D noise_tex;\nvoid fragment() { ALBEDO = albedo.rgb; }\n' }],
+  }, workspace);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  const sourcePath = path.join(workspace, 'noise.png');
+  await writeFile(sourcePath, png);
+  await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'shader-material-3d-game', ...await plan.gate('import'), sourcePath, targetPath: 'textures/noise.png',
+  }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'shader-material-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      {
+        name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] },
+        material: {
+          shader: 'shaders/pulse.gdshader',
+          shaderParams: {
+            albedo: { kind: 'color', value: [0.8, 0.3, 0.2, 1] },
+            pulse_speed: { kind: 'float', value: 1.5 },
+            iterations: { kind: 'int', value: 3 },
+            use_pulse: { kind: 'bool', value: true },
+            offset: { kind: 'vec2', value: [0.1, 0.2] },
+            tint: { kind: 'vec3', value: [1, 0.5, 0] },
+            direction: { kind: 'vec4', value: [0, 1, 0, 0] },
+            noise_tex: { kind: 'texture', value: 'textures/noise.png' },
+          },
+        },
+      },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['shaders/pulse.gdshader', 'textures/noise.png']);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.type), ['Shader', 'Texture2D']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'shader-material-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[ext_resource type="Shader" path="res:\/\/shaders\/pulse\.gdshader"/);
+  assert.match(scene.content, /\[sub_resource type="ShaderMaterial" id="ShaderMaterial_2"\]\nshader = ExtResource\("1_ext1"\)/);
+  assert.match(scene.content, /shader_parameter\/albedo = Color\(0\.8, 0\.3, 0\.2, 1\)/);
+  assert.match(scene.content, /shader_parameter\/pulse_speed = 1\.5/);
+  assert.match(scene.content, /shader_parameter\/iterations = 3/);
+  assert.match(scene.content, /shader_parameter\/use_pulse = true/);
+  assert.match(scene.content, /shader_parameter\/offset = Vector2\(0\.1, 0\.2\)/);
+  assert.match(scene.content, /shader_parameter\/tint = Vector3\(1, 0\.5, 0\)/);
+  assert.match(scene.content, /shader_parameter\/direction = Vector4\(0, 1, 0, 0\)/);
+  assert.match(scene.content, /shader_parameter\/noise_tex = ExtResource\("2_ext2"\)/);
+  assert.match(scene.content, /surface_material_override\/0 = SubResource\("ShaderMaterial_2"\)/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'shader-material-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
 test('Godot structured 3D scene builder rejects invalid materials without writing', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'bad-material-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'bad-material-3d-game', ...plan.createGate }, workspace);
@@ -1046,6 +1102,15 @@ test('Godot structured 3D scene builder rejects invalid materials without writin
   await assert.rejects(buildWithMaterial({ albedoTexture: 'scripts/not-a-texture.gd' }), /albedoTexture of Visual must reference a supported image file/);
   await assert.rejects(buildWithMaterial({ albedoTexture: 'textures/missing.png' }), /Scene resource does not exist: textures\/missing\.png/);
   await assert.rejects(buildWithMaterial({ textureRepeat: 'wrap' }), /textureRepeat of Visual must be disabled, enabled, or mirror/);
+  await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gd', shaderParams: {} }), /shader of Visual must reference a \.gdshader shader/);
+  await assert.rejects(buildWithMaterial({ shader: 'shaders/missing.gdshader' }), /Scene resource does not exist: shaders\/missing\.gdshader/);
+  await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gdshader', albedoColor: [1, 0, 0] }), /albedoColor is not supported for material of Visual/);
+  await assert.rejects(buildWithMaterial({ shaderParams: { albedo: { kind: 'color', value: [1, 0, 0] } } }), /shaderParams of Visual requires shader/);
+  await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gdshader', shaderParams: { speed: { kind: 'vec5', value: 1 } } }), /shader parameter speed of Visual kind must be float, int, bool, vec2, vec3, vec4, color, or texture/);
+  await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gdshader', shaderParams: { speed: { kind: 'float', value: 'fast' } } }), /shader parameter speed of Visual must be a finite number/);
+  await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gdshader', shaderParams: { count: { kind: 'int', value: 1.5 } } }), /shader parameter count of Visual must be an integer/);
+  await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gdshader', shaderParams: { offset: { kind: 'vec2', value: [0, 1, 2] } } }), /shader parameter offset of Visual must be a pair of finite numbers/);
+  await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gdshader', shaderParams: { 'bad-name': { kind: 'float', value: 1 } } }), /shader parameter name of Visual must be a valid shader identifier/);
   const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-material-3d-game' }, workspace) as any;
   assert.equal(after.revision, before.revision);
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_material.tscn'), false);
