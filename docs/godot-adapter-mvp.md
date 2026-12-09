@@ -64,6 +64,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/save-system.gd` is a reusable save/load system for Batch 6 game-state persistence: attach it to any `Node` (or register it as an autoload) and it persists one game-state dictionary as JSON in the user data directory (`user://savegame.json` by default) through `save_game(state)`, `load_game()`, `has_save()`, and `delete_save()`. Values must be JSON-safe (numbers, strings, booleans, arrays, dictionaries); store positions as arrays, not `Vector3`, and rebuild them on load. The system was runtime-verified headless with the real Godot 4.7.2 binary: a saved state round-trips through the file, `has_save()` reports correctly before and after deletion, and loading with no save file returns an empty dictionary.
 
+### Dialogue runner template
+
+`godot-templates/dialogue-runner.gd` is a reusable dialogue runner for Batch 6 quests/dialogue: attach it to any `Node`, call `start_dialogue(lines)` with an array of `{"speaker": ..., "text": ...}` dictionaries, and it emits `line_changed(speaker, text, index, total)` per line and `dialogue_finished` after the last line. It holds no UI itself — connect the signals to HUD Labels and call `advance()` from an input action or a UI button. The runner was runtime-verified headless with the real Godot 4.7.2 binary: a three-line dialogue emits each line in order with the right speaker and index, advancing past the last line emits `dialogue_finished` exactly once, and starting with an empty list finishes immediately.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
