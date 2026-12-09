@@ -96,6 +96,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/audio-manager.gd` is a reusable audio manager for Batch 6 audio systems: attach it to any `Node` and it owns one music player plus a small pool of sound-effect players, so gameplay code never manages players itself — `play_music(stream)` starts a music track, `play_sfx(stream)` plays a one-shot effect on the first free pool player, and volume/enabled settings control music and effects separately. Music and effects are plain `AudioStreamPlayer` nodes, so any imported WAV/Ogg stream works; set the stream to loop in its import settings when the music should repeat. The manager was runtime-verified headless with the real Godot 4.7.2 binary: music plays and reports playing, a sound effect plays on a pool player, disabling music stops it, and the pool reuses players in order.
 
+### Enemy AI template
+
+`godot-templates/enemy-ai-3d.gd` is a reusable enemy AI state machine for Batch 6 NPC behavior: attach it to a `CharacterBody3D` and it cycles through PATROL (walks `Marker3D` waypoints in a sibling `Waypoints` container), CHASE (moves toward the player within `detect_range`), and ATTACK (faces the player and emits `attacked` every `attack_cooldown` seconds within `attack_range`), returning to PATROL when the player leaves `lose_range`. `state_changed(old_state, new_state)` lets a HUD, an `AnimationTree`, or a sound cue follow the AI. Combat damage is separate: connect `attacked` to the player's HealthComponent or to the AudioManager. The AI was runtime-verified headless with the real Godot 4.7.2 binary: with the player far away it patrols, moving the player inside `detect_range` switches it to chase, inside `attack_range` it attacks on cooldown, and moving the player away returns it to patrol.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
