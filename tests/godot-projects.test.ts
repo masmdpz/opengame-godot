@@ -642,6 +642,54 @@ test('Godot structured 3D scene builder rejects invalid HUD control definitions'
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_hud.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits Sprite3D billboarded textures', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'sprite3d-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'sprite3d-3d-game', ...plan.createGate }, workspace);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  const sourcePath = path.join(workspace, 'logo.png');
+  await writeFile(sourcePath, png);
+  await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'sprite3d-3d-game', ...await plan.gate('import'), sourcePath, targetPath: 'textures/logo.png',
+  }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'sprite3d-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Pickup', type: 'Sprite3D', position: [1, 1, 0], texture: 'textures/logo.png', billboard: 'enabled', shaded: true, alphaCut: 'discard' },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 3);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['textures/logo.png']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'sprite3d-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="Pickup" type="Sprite3D" parent="\."\]?\ntransform = Transform3D\(1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0\)\nbillboard = 1\nshaded = true\nalpha_cut = 1\ntexture = ExtResource\("1_ext1"\)/);
+  assert.doesNotMatch(scene.content, /pixel_size/);
+  assert.doesNotMatch(scene.content, /double_sided/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid Sprite3D definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-sprite3d-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-sprite3d-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-sprite3d-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-sprite3d-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_sprite3d.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Pickup', type: 'Sprite3D' },
+  ]), /Sprite3D Pickup requires a texture/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Pickup', type: 'Sprite3D', texture: 'textures/logo.png', alphaCut: 'cutout' },
+  ]), /alphaCut of Pickup must be disabled, discard, or opacity/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, shaded: true },
+  ]), /shaded is only supported on Sprite3D nodes: Box/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-sprite3d-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_sprite3d.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits Label3D world-space text', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'label3d-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'label3d-3d-game', ...plan.createGate }, workspace);

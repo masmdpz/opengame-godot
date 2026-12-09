@@ -1048,7 +1048,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
-  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D',
+  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const UI_TYPES = new Set(['CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
@@ -1056,7 +1056,7 @@ const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D'
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D',
+  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D', 'Sprite3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -2357,12 +2357,54 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       }
     } else {
       if (node.fontSize !== undefined) throw new Error(`fontSize is only supported on Label3D nodes: ${nodePath}`);
-      if (node.pixelSize !== undefined) throw new Error(`pixelSize is only supported on Label3D nodes: ${nodePath}`);
-      if (node.billboard !== undefined) throw new Error(`billboard is only supported on Label3D nodes: ${nodePath}`);
-      if (node.noDepthTest !== undefined) throw new Error(`noDepthTest is only supported on Label3D nodes: ${nodePath}`);
-      if (node.modulate !== undefined) throw new Error(`modulate is only supported on Label3D nodes: ${nodePath}`);
+      if (node.pixelSize !== undefined && type !== 'Sprite3D') throw new Error(`pixelSize is only supported on Label3D and Sprite3D nodes: ${nodePath}`);
+      if (node.billboard !== undefined && type !== 'Sprite3D') throw new Error(`billboard is only supported on Label3D and Sprite3D nodes: ${nodePath}`);
+      if (node.noDepthTest !== undefined && type !== 'Sprite3D') throw new Error(`noDepthTest is only supported on Label3D and Sprite3D nodes: ${nodePath}`);
+      if (node.modulate !== undefined && type !== 'Sprite3D') throw new Error(`modulate is only supported on Label3D and Sprite3D nodes: ${nodePath}`);
       if (node.outlineSize !== undefined) throw new Error(`outlineSize is only supported on Label3D nodes: ${nodePath}`);
       if (node.horizontalAlignment !== undefined) throw new Error(`horizontalAlignment is only supported on Label3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'Sprite3D') {
+      if (node.texture === undefined) {
+        throw new Error(`Sprite3D ${nodePath} requires a texture`);
+      }
+      if (node.pixelSize !== undefined) {
+        const pixelSize = sceneFiniteNumber(node.pixelSize, `pixelSize of ${nodePath}`, 0.0001, 1);
+        if (pixelSize !== 0.01) lines.push(`pixel_size = ${formatSceneNumber(pixelSize)}`);
+      }
+      const billboardModes: Record<string, number> = { disabled: 0, enabled: 1, fixedY: 2, particles: 3 };
+      if (node.billboard !== undefined) {
+        if (typeof node.billboard !== 'string' || !(node.billboard in billboardModes)) {
+          throw new Error(`billboard of ${nodePath} must be disabled, enabled, fixedY, or particles`);
+        }
+        if (billboardModes[node.billboard] !== 0) lines.push(`billboard = ${billboardModes[node.billboard]}`);
+      }
+      if (node.shaded !== undefined) {
+        if (typeof node.shaded !== 'boolean') throw new Error(`shaded of ${nodePath} must be a boolean`);
+        if (node.shaded) lines.push('shaded = true');
+      }
+      if (node.doubleSided !== undefined) {
+        if (typeof node.doubleSided !== 'boolean') throw new Error(`doubleSided of ${nodePath} must be a boolean`);
+        if (!node.doubleSided) lines.push('double_sided = false');
+      }
+      if (node.noDepthTest !== undefined) {
+        if (typeof node.noDepthTest !== 'boolean') throw new Error(`noDepthTest of ${nodePath} must be a boolean`);
+        if (node.noDepthTest) lines.push('no_depth_test = true');
+      }
+      if (node.modulate !== undefined) lines.push(`modulate = ${sceneColor(node.modulate, `modulate of ${nodePath}`)}`);
+      const alphaCuts: Record<string, number> = { disabled: 0, discard: 1, opacity: 2 };
+      if (node.alphaCut !== undefined) {
+        if (typeof node.alphaCut !== 'string' || !(node.alphaCut in alphaCuts)) {
+          throw new Error(`alphaCut of ${nodePath} must be disabled, discard, or opacity`);
+        }
+        if (alphaCuts[node.alphaCut] !== 0) lines.push(`alpha_cut = ${alphaCuts[node.alphaCut]}`);
+      }
+      lines.push(`texture = ExtResource("${extResource('Texture2D', sceneTexturePath(node.texture, `texture of ${nodePath}`))}")`);
+    } else {
+      if (node.shaded !== undefined) throw new Error(`shaded is only supported on Sprite3D nodes: ${nodePath}`);
+      if (node.doubleSided !== undefined) throw new Error(`doubleSided is only supported on Sprite3D nodes: ${nodePath}`);
+      if (node.alphaCut !== undefined) throw new Error(`alphaCut is only supported on Sprite3D nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {
