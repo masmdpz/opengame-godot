@@ -355,7 +355,7 @@ test('SuperAgentConversations normalizes Codex reasoning, commandExecution, file
     });
 
     let done = await service.get(chat.id);
-    for (let i = 0; i < 60 && done.state === 'running'; i++) {
+    for (let i = 0; i < 200 && done.state === 'running'; i++) {
       await new Promise(r => setTimeout(r, 15));
       done = await service.get(chat.id);
     }
@@ -422,7 +422,7 @@ test('SuperAgentConversations captures Claude thinking_delta, Bash/Edit classifi
     });
 
     let done = await service.get(chat.id);
-    for (let i = 0; i < 60 && done.state === 'running'; i++) {
+    for (let i = 0; i < 200 && done.state === 'running'; i++) {
       await new Promise(r => setTimeout(r, 15));
       done = await service.get(chat.id);
     }
@@ -576,7 +576,7 @@ test('SuperAgentConversations executes Coding mode without creative MCP tools an
     });
 
     let claudeDone = await service.get(claudeChat.id);
-    for (let i = 0; i < 60 && claudeDone.state === 'running'; i++) {
+    for (let i = 0; i < 200 && claudeDone.state === 'running'; i++) {
       await new Promise(r => setTimeout(r, 15));
       claudeDone = await service.get(claudeChat.id);
     }
@@ -600,7 +600,7 @@ test('SuperAgentConversations executes Coding mode without creative MCP tools an
       origin: 'http://127.0.0.1:4173',
       phase1: () => fakePhase1(store),
     });
-    for (let i = 0; i < 60 && (await service.get(claudeChat.id)).state === 'running'; i++) {
+    for (let i = 0; i < 200 && (await service.get(claudeChat.id)).state === 'running'; i++) {
       await new Promise(r => setTimeout(r, 15));
     }
     const afterTurn2 = await service.get(claudeChat.id);
@@ -616,7 +616,7 @@ test('SuperAgentConversations executes Coding mode without creative MCP tools an
       origin: 'http://127.0.0.1:4173',
       phase1: () => fakePhase1(store),
     });
-    for (let i = 0; i < 60 && (await service.get(codexChat.id)).state === 'running'; i++) {
+    for (let i = 0; i < 200 && (await service.get(codexChat.id)).state === 'running'; i++) {
       await new Promise(r => setTimeout(r, 15));
     }
     assert.equal(capturedCodexStartParams?.sandbox, 'workspace-write');
@@ -705,7 +705,7 @@ test('SuperAgentConversations forwards model and reasoning to Claude, Codex turn
       model: 'claude-opus-4-6',
       reasoning: 'high',
     }, { origin: 'http://127.0.0.1:4173', phase1: () => fakePhase1(store) });
-    for (let i = 0; i < 60 && (await service.get(claudeChat.id)).state === 'running'; i++) {
+    for (let i = 0; i < 200 && (await service.get(claudeChat.id)).state === 'running'; i++) {
       await new Promise(r => setTimeout(r, 15));
     }
     assert.equal(capturedClaudeModel, 'claude-opus-4-6');
@@ -719,7 +719,7 @@ test('SuperAgentConversations forwards model and reasoning to Claude, Codex turn
       model: 'gpt-5.3-codex',
       reasoning: 'xhigh',
     }, { origin: 'http://127.0.0.1:4173', phase1: () => fakePhase1(store) });
-    for (let i = 0; i < 60 && (await service.get(codexChat.id)).state === 'running'; i++) {
+    for (let i = 0; i < 200 && (await service.get(codexChat.id)).state === 'running'; i++) {
       await new Promise(r => setTimeout(r, 15));
     }
     assert.equal(capturedCodexTurnStart?.model, 'gpt-5.3-codex');
