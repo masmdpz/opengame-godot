@@ -544,6 +544,12 @@ test('Godot structured 3D scene builder emits a procedural sky background', () =
 test('Godot structured 3D scene builder emits CanvasLayer HUD controls', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'hud-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'hud-3d-game', ...plan.createGate }, workspace);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  const sourcePath = path.join(workspace, 'logo.png');
+  await writeFile(sourcePath, png);
+  await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'hud-3d-game', ...await plan.gate('import'), sourcePath, targetPath: 'textures/logo.png',
+  }, workspace);
   const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
     id: 'hud-3d-game', ...await plan.gate('build'),
     scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
@@ -554,10 +560,13 @@ test('Godot structured 3D scene builder emits CanvasLayer HUD controls', () => t
       { name: 'TitleLabel', type: 'Label', parent: 'HUD/StatusPanel', position: [8, 8], size: [100, 24], text: 'Health' },
       { name: 'HealthBar', type: 'ProgressBar', parent: 'HUD/StatusPanel', position: [8, 40], size: [204, 20], minValue: 0, maxValue: 100, value: 75, showPercentage: false },
       { name: 'PauseButton', type: 'Button', parent: 'HUD', anchorsPreset: 'topRight', position: [-116, 16], size: [100, 36], text: 'Pause' },
+      { name: 'Logo', type: 'TextureRect', parent: 'HUD', anchorsPreset: 'center', position: [-100, -50], size: [200, 100], texture: 'textures/logo.png', expandMode: 'ignoreSize', stretchMode: 'keepAspectCentered' },
       { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
     ],
   }, workspace) as any;
-  assert.equal(built.nodeCount, 8);
+  assert.equal(built.nodeCount, 9);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['textures/logo.png']);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.type), ['Texture2D']);
 
   const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'hud-3d-game', path: 'main.tscn' }, workspace) as any;
   assert.match(scene.content, /\[node name="HUD" type="CanvasLayer" parent="\."\]/);
@@ -565,6 +574,7 @@ test('Godot structured 3D scene builder emits CanvasLayer HUD controls', () => t
   assert.match(scene.content, /\[node name="TitleLabel" type="Label" parent="HUD\/StatusPanel"\]\nlayout_mode = 0\noffset_left = 8\noffset_top = 8\noffset_right = 108\noffset_bottom = 32\ntext = "Health"/);
   assert.match(scene.content, /\[node name="HealthBar" type="ProgressBar" parent="HUD\/StatusPanel"\]\nlayout_mode = 0\noffset_left = 8\noffset_top = 40\noffset_right = 212\noffset_bottom = 60\nvalue = 75\nshow_percentage = false/);
   assert.match(scene.content, /\[node name="PauseButton" type="Button" parent="HUD"\]\nanchors_preset = 1\nanchor_left = 1\nanchor_right = 1\noffset_left = -116\noffset_top = 16\noffset_right = -16\noffset_bottom = 52\ntext = "Pause"/);
+  assert.match(scene.content, /\[node name="Logo" type="TextureRect" parent="HUD"\]\nanchors_preset = 8\nanchor_left = 0\.5\nanchor_top = 0\.5\nanchor_right = 0\.5\nanchor_bottom = 0\.5\noffset_left = -100\noffset_top = -50\noffset_right = 100\noffset_bottom = 50\ntexture = ExtResource\("1_ext1"\)\nexpand_mode = 1\nstretch_mode = 5/);
   assert.doesNotMatch(scene.content, /anchors_preset = 0/);
 
   const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'hud-3d-game', ...await plan.gate('validate') }, workspace) as any;
@@ -602,6 +612,26 @@ test('Godot structured 3D scene builder rejects invalid HUD control definitions'
     { name: 'HUD', type: 'CanvasLayer' },
     { name: 'Button', type: 'Button', parent: 'HUD', anchorsPreset: 'middle' },
   ]), /anchorsPreset of HUD\/Button must be one of: /);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Logo', type: 'TextureRect', parent: 'HUD' },
+  ]), /TextureRect HUD\/Logo requires a texture/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Panel', type: 'Panel', parent: 'HUD', texture: 'textures/logo.png' },
+  ]), /texture, expandMode, and stretchMode are only supported on TextureRect nodes: HUD\/Panel/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Logo', type: 'TextureRect', parent: 'HUD', texture: 'textures/logo.png', expandMode: 'wide' },
+  ]), /expandMode of HUD\/Logo must be keepSize, ignoreSize, fitWidth, fitWidthProportional, fitHeight, or fitHeightProportional/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Logo', type: 'TextureRect', parent: 'HUD', texture: 'textures/logo.png', stretchMode: 'stretchy' },
+  ]), /stretchMode of HUD\/Logo must be scale, tile, keep, keepCentered, keepAspect, keepAspectCentered, or keepAspectCovered/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Logo', type: 'TextureRect', parent: 'HUD', texture: '../logo.png' },
+  ]), /Hidden folders, traversal and empty path segments are not allowed/);
   await assert.rejects(buildWithNodes([
     { name: 'HUD', type: 'CanvasLayer' },
     { name: 'Panel', type: 'Panel', parent: 'HUD' },

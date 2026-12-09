@@ -1048,10 +1048,10 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
-  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar',
+  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect',
 ]);
-const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar']);
-const UI_TYPES = new Set(['CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar']);
+const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
+const UI_TYPES = new Set(['CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
@@ -1480,6 +1480,12 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if ((node.minValue !== undefined || node.maxValue !== undefined || node.value !== undefined || node.showPercentage !== undefined) && type !== 'ProgressBar') {
         throw new Error(`ProgressBar values are only supported on ProgressBar nodes: ${nodePath}`);
       }
+      if (type === 'TextureRect' && node.texture === undefined) {
+        throw new Error(`TextureRect ${nodePath} requires a texture`);
+      }
+      if ((node.texture !== undefined || node.expandMode !== undefined || node.stretchMode !== undefined) && type !== 'TextureRect') {
+        throw new Error(`texture, expandMode, and stretchMode are only supported on TextureRect nodes: ${nodePath}`);
+      }
       if (CONTROL_TYPES.has(parentType)) lines.push('layout_mode = 0');
       const [anchorLeft, anchorTop, anchorRight, anchorBottom] = controlPresets[preset];
       if (preset !== 'topLeft') lines.push(`anchors_preset = ${presetNames.indexOf(preset)}`);
@@ -1494,6 +1500,23 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (offsetY !== 0) lines.push(`offset_top = ${formatSceneNumber(offsetY)}`);
       if (offsetRight !== 0) lines.push(`offset_right = ${formatSceneNumber(offsetRight)}`);
       if (offsetBottom !== 0) lines.push(`offset_bottom = ${formatSceneNumber(offsetBottom)}`);
+      if (type === 'TextureRect') {
+        lines.push(`texture = ExtResource("${extResource('Texture2D', sceneTexturePath(node.texture, `texture of ${nodePath}`))}")`);
+        const expandModes: Record<string, number> = { keepSize: 0, ignoreSize: 1, fitWidth: 2, fitWidthProportional: 3, fitHeight: 4, fitHeightProportional: 5 };
+        const stretchModes: Record<string, number> = { scale: 0, tile: 1, keep: 2, keepCentered: 3, keepAspect: 4, keepAspectCentered: 5, keepAspectCovered: 6 };
+        if (node.expandMode !== undefined) {
+          if (typeof node.expandMode !== 'string' || !(node.expandMode in expandModes)) {
+            throw new Error(`expandMode of ${nodePath} must be keepSize, ignoreSize, fitWidth, fitWidthProportional, fitHeight, or fitHeightProportional`);
+          }
+          if (expandModes[node.expandMode] !== 0) lines.push(`expand_mode = ${expandModes[node.expandMode]}`);
+        }
+        if (node.stretchMode !== undefined) {
+          if (typeof node.stretchMode !== 'string' || !(node.stretchMode in stretchModes)) {
+            throw new Error(`stretchMode of ${nodePath} must be scale, tile, keep, keepCentered, keepAspect, keepAspectCentered, or keepAspectCovered`);
+          }
+          if (stretchModes[node.stretchMode] !== 0) lines.push(`stretch_mode = ${stretchModes[node.stretchMode]}`);
+        }
+      }
       if (node.text !== undefined) lines.push(`text = ${sceneString(node.text, `text of ${nodePath}`)}`);
       if (type === 'ProgressBar') {
         const min = node.minValue === undefined ? 0 : sceneFiniteNumber(node.minValue, `minValue of ${nodePath}`, -1000000, 1000000);
