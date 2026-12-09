@@ -94,7 +94,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_build_scene_3d',
     title: 'OpenMotion · Build Godot 3D Scene',
-    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
@@ -106,7 +106,7 @@ export const godotTools = [
         type: 'array', minItems: 0, maxItems: 200,
         items: object({
           name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$' },
-          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D'] },
+          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer'] },
           parent: { type: 'string', minLength: 1, maxLength: 240, description: 'Root-relative parent path: "." for the root, or a previously declared node path such as "Player" or "Player/Visual". Defaults to ".".' },
           position: vector3,
           rotation: { ...vector3, description: 'Euler rotation in radians as [x, y, z].' },
@@ -187,7 +187,10 @@ export const godotTools = [
           spotAngle: { type: 'number', minimum: 0.001, maximum: 180, description: 'SpotLight3D cone angle in degrees.' },
           spotAttenuation: { type: 'number', minimum: 0, maximum: 16, description: 'SpotLight3D attenuation curve exponent.' },
           audioStream: { type: 'string', minLength: 1, maxLength: 240, description: 'Project-relative WAV or Ogg audio path for AudioStreamPlayer3D; import it first with openmotion_godot_import_asset.' },
-          autoplay: { type: 'boolean', description: 'AudioStreamPlayer3D autoplay state.' },
+          autoplay: { oneOf: [
+            { type: 'boolean', description: 'AudioStreamPlayer3D autoplay state.' },
+            { type: 'string', minLength: 1, maxLength: 64, description: 'AnimationPlayer autoplay animation name; must match one of the animations.' },
+          ] },
           volumeDb: { type: 'number', minimum: -80, maximum: 80, description: 'AudioStreamPlayer3D volume in decibels.' },
           pitchScale: { type: 'number', minimum: 0.01, maximum: 16, description: 'AudioStreamPlayer3D pitch scale.' },
           maxDistance: { type: 'number', minimum: 0, maximum: 100000, description: 'AudioStreamPlayer3D maximum audible distance in meters; 0 keeps Godot distance attenuation without a hard cutoff.' },
@@ -201,6 +204,30 @@ export const godotTools = [
             ambientColor: color,
             ambientEnergy: { type: 'number', minimum: 0, maximum: 16 },
           }, []),
+          animations: {
+            type: 'array', minItems: 1, maxItems: 32,
+            description: 'AnimationPlayer animations; each becomes a named Animation in the player library.',
+            items: object({
+              name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$', description: 'Animation name; must be unique within the AnimationPlayer.' },
+              length: { type: 'number', minimum: 0.05, maximum: 600, description: 'Animation length in seconds.' },
+              loopMode: { type: 'string', enum: ['none', 'linear', 'pingpong'], description: 'Animation loop mode; defaults to none.' },
+              tracks: {
+                type: 'array', minItems: 1, maxItems: 64,
+                items: object({
+                  type: { type: 'string', enum: ['position', 'rotation', 'scale'], description: 'Transform track type.' },
+                  nodePath: { type: 'string', minLength: 0, maxLength: 240, description: 'Root-relative path of the animated node, for example "Box" or "Character/Arm"; an empty string targets the scene root. The target must be declared before the AnimationPlayer.' },
+                  keys: {
+                    type: 'array', minItems: 1, maxItems: 512,
+                    items: object({
+                      time: { type: 'number', minimum: 0, description: 'Key time in seconds; keys must have strictly increasing times and not exceed the animation length.' },
+                      value: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 4, description: 'Position or scale as [x, y, z]; rotation as a unit quaternion [x, y, z, w].' },
+                      transition: { type: 'number', minimum: 0, maximum: 1, description: 'Easing transition to the next key; defaults to 1.' },
+                    }, ['time', 'value']),
+                  },
+                }, ['type', 'nodePath', 'keys']),
+              },
+            }, ['name', 'length', 'tracks']),
+          },
         }, ['name', 'type']),
       },
     }, ['id', 'scenePath', 'rootName', 'rootType', 'nodes', ...executionGateRequired]),

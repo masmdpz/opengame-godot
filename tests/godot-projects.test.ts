@@ -477,6 +477,114 @@ test('Godot structured 3D scene builder emits a gated foundation scene with mesh
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits AnimationPlayer libraries with position, rotation, and scale tracks', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'animation-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'animation-3d-game', ...plan.createGate }, workspace);
+  const nodes = [
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, material: { albedoColor: [0.8, 0.3, 0.2], roughness: 0.5 } },
+    {
+      name: 'Anim', type: 'AnimationPlayer', autoplay: 'bounce',
+      animations: [
+        {
+          name: 'bounce', length: 1, loopMode: 'linear',
+          tracks: [
+            { type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 1, 0] }, { time: 0.5, value: [0, 2, 0], transition: 0.25 }, { time: 1, value: [0, 1, 0] }] },
+            { type: 'rotation', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0, 1] }, { time: 1, value: [0, 0.7071, 0, 0.7071] }] },
+            { type: 'scale', nodePath: 'Box', keys: [{ time: 0, value: [1, 1, 1] }, { time: 0.5, value: [1.2, 0.8, 1.2] }, { time: 1, value: [1, 1, 1] }] },
+          ],
+        },
+        {
+          name: 'slide', length: 2.5, loopMode: 'pingpong',
+          tracks: [{ type: 'position', nodePath: '', keys: [{ time: 0, value: [0, 0, 0] }, { time: 2.5, value: [3, 0, 0] }] }],
+        },
+      ],
+    },
+  ];
+  const buildGate = await plan.gate('build');
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace) as any;
+  assert.equal(built.scenePath, 'main.tscn');
+  assert.equal(built.nodeCount, 3);
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), [
+    'BoxMesh', 'StandardMaterial3D', 'Animation', 'Animation', 'AnimationLibrary',
+  ]);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'animation-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="Animation" id="Animation_3"\]\nresource_name = "bounce"\nloop_mode = 1\ntracks\/0\/type = "position_3d"/);
+  assert.match(scene.content, /tracks\/0\/path = NodePath\("Box:position"\)/);
+  assert.match(scene.content, /tracks\/0\/keys = PackedFloat32Array\(0, 1, 0, 1, 0, 0\.5, 0\.25, 0, 2, 0, 1, 1, 0, 1, 0\)/);
+  assert.match(scene.content, /tracks\/1\/type = "rotation_3d"/);
+  assert.match(scene.content, /tracks\/1\/keys = PackedFloat32Array\(0, 1, 0, 0, 0, 1, 1, 1, 0, 0\.7071, 0, 0\.7071\)/);
+  assert.match(scene.content, /\[sub_resource type="Animation" id="Animation_4"\]\nresource_name = "slide"\nlength = 2\.5\nloop_mode = 2/);
+  assert.match(scene.content, /tracks\/0\/path = NodePath\("\.:position"\)/);
+  assert.match(scene.content, /\[sub_resource type="AnimationLibrary" id="AnimationLibrary_5"\]\n_data = \{\n&"bounce": SubResource\("Animation_3"\),\n&"slide": SubResource\("Animation_4"\)\n\}/);
+  assert.match(scene.content, /\[node name="Anim" type="AnimationPlayer" parent="\."\]\nlibraries\/ = SubResource\("AnimationLibrary_5"\)\nautoplay = &"bounce"/);
+
+  const replayed = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace) as any;
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.revision, built.revision);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'animation-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects invalid AnimationPlayer definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'animation-invalid-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'animation-invalid-game', ...plan.createGate }, workspace);
+  const build = async (nodes: unknown[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-invalid-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace);
+  const box = { name: 'Box', type: 'MeshInstance3D', mesh: { kind: 'box', size: [1, 1, 1] } };
+  const player = (animations: unknown, extra: Record<string, unknown> = {}) => ({
+    name: 'Anim', type: 'AnimationPlayer', animations, ...extra,
+  });
+  await assert.rejects(
+    build([box, player([{ name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }] }] }], { autoplay: 'missing' })]),
+    /autoplay of Anim must name one of its animations/,
+  );
+  await assert.rejects(
+    build([{ ...box, animations: [{ name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }] }] }] }]),
+    /animations is only supported on AnimationPlayer nodes/,
+  );
+  await assert.rejects(
+    build([box, player([
+      { name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }] }] },
+      { name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }] }] },
+    ])]),
+    /Duplicate animation name bounce/,
+  );
+  await assert.rejects(
+    build([box, player([{ name: 'spin', length: 1, tracks: [{ type: 'rotation', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0, 0.5] }] }] }])]),
+    /must be a unit quaternion/,
+  );
+  await assert.rejects(
+    build([box, player([{ name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0.5, value: [0, 0, 0] }, { time: 0.5, value: [0, 1, 0] }] }] }])]),
+    /must have strictly increasing times/,
+  );
+  await assert.rejects(
+    build([box, player([{ name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 1.5, value: [0, 0, 0] }] }] }])]),
+    /must be a finite number between 0 and 1/,
+  );
+  await assert.rejects(
+    build([box, player([{ name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Missing', keys: [{ time: 0, value: [0, 0, 0] }] }] }])]),
+    /must be declared before the AnimationPlayer/,
+  );
+  await assert.rejects(
+    build([box, player([{ name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Anim', keys: [{ time: 0, value: [0, 0, 0] }] }] }])]),
+    /cannot target the AnimationPlayer itself/,
+  );
+  await assert.rejects(
+    build([player([{ name: 'bounce', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }] }] }]), box]),
+    /must be declared before the AnimationPlayer/,
+  );
+}));
+
 test('Godot structured 3D scene builder emits textured materials with normal, emission, and UV settings', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'material-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'material-3d-game', ...plan.createGate }, workspace);

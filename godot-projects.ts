@@ -1036,7 +1036,7 @@ function buildGodotScene(args: Record<string, unknown>) {
 const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D',
+  'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer',
 ]);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
@@ -1053,6 +1053,30 @@ function sceneVector3(value: unknown, label: string): [number, number, number] {
     throw new Error(`${label} must be a triplet of finite numbers`);
   }
   return [value[0], value[1], value[2]];
+}
+
+function sceneQuaternion(value: unknown, label: string): [number, number, number, number] {
+  if (!Array.isArray(value) || value.length !== 4
+    || value.some(item => typeof item !== 'number' || !Number.isFinite(item))) {
+    throw new Error(`${label} must be a unit quaternion [x, y, z, w]`);
+  }
+  const magnitude = Math.hypot(value[0], value[1], value[2], value[3]);
+  if (Math.abs(magnitude - 1) > 0.001) throw new Error(`${label} must be a unit quaternion`);
+  return [value[0], value[1], value[2], value[3]];
+}
+
+function sceneAnimationTargetPath(playerPath: string, targetPath: string): string {
+  // Animation track paths resolve relative to the AnimationPlayer's root
+  // node, which defaults to the player's parent. The player itself is never
+  // the base, so a sibling target is "Box", not "../Box".
+  const parentPath = playerPath.includes('/') ? playerPath.slice(0, playerPath.lastIndexOf('/')) : '';
+  const from = parentPath === '' ? [] : parentPath.split('/');
+  const to = targetPath === '' ? [] : targetPath.split('/');
+  let common = 0;
+  while (common < from.length && common < to.length && from[common] === to[common]) common++;
+  const parts = [...Array.from({ length: from.length - common }, () => '..'), ...to.slice(common)];
+  if (parts.length === 0) return '.';
+  return parts.join('/');
 }
 
 function scenePositiveVector3(value: unknown, label: string): [number, number, number] {
@@ -1571,7 +1595,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       }
     } else {
       if (node.audioStream !== undefined) throw new Error(`audioStream is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
-      if (node.autoplay !== undefined) throw new Error(`autoplay is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.autoplay !== undefined && type !== 'AnimationPlayer') throw new Error(`autoplay is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.volumeDb !== undefined) throw new Error(`volumeDb is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.pitchScale !== undefined) throw new Error(`pitchScale is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.maxDistance !== undefined) throw new Error(`maxDistance is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
@@ -1580,6 +1604,97 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.panningStrength !== undefined) throw new Error(`panningStrength is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.attenuationModel !== undefined) throw new Error(`attenuationModel is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.maxPolyphony !== undefined) throw new Error(`maxPolyphony is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'AnimationPlayer') {
+      if (!Array.isArray(node.animations) || node.animations.length < 1 || node.animations.length > 32) {
+        throw new Error(`AnimationPlayer ${nodePath} requires 1 to 32 animations`);
+      }
+      const animationNames = new Set<string>();
+      const libraryEntries: string[] = [];
+      for (const rawAnimation of node.animations as unknown[]) {
+        const animation = sceneObject(rawAnimation, `animation of ${nodePath}`);
+        assertSceneOnlyKeys(animation, ['name', 'length', 'loopMode', 'tracks'], `animation of ${nodePath}`);
+        const animationName = sceneNodeName(animation.name, `name of an animation in ${nodePath}`);
+        if (animationNames.has(animationName)) throw new Error(`Duplicate animation name ${animationName} in AnimationPlayer ${nodePath}`);
+        animationNames.add(animationName);
+        const length = sceneFiniteNumber(animation.length, `length of animation ${animationName} in ${nodePath}`, 0.05, 600);
+        const loopModes: Record<string, number> = { none: 0, linear: 1, pingpong: 2 };
+        let loopMode = 0;
+        if (animation.loopMode !== undefined) {
+          if (typeof animation.loopMode !== 'string' || !(animation.loopMode in loopModes)) {
+            throw new Error(`loopMode of animation ${animationName} in ${nodePath} must be none, linear, or pingpong`);
+          }
+          loopMode = loopModes[animation.loopMode];
+        }
+        if (!Array.isArray(animation.tracks) || animation.tracks.length < 1 || animation.tracks.length > 64) {
+          throw new Error(`Animation ${animationName} in ${nodePath} requires 1 to 64 tracks`);
+        }
+        const animationLines = [`resource_name = "${animationName}"`];
+        if (length !== 1) animationLines.push(`length = ${formatSceneNumber(length)}`);
+        if (loopMode !== 0) animationLines.push(`loop_mode = ${loopMode}`);
+        const seenTracks = new Set<string>();
+        animation.tracks.forEach((rawTrack, trackIndex) => {
+          const track = sceneObject(rawTrack, `track ${trackIndex} of animation ${animationName} in ${nodePath}`);
+          assertSceneOnlyKeys(track, ['type', 'nodePath', 'keys'], `track ${trackIndex} of animation ${animationName} in ${nodePath}`);
+          const trackTypes: Record<string, string> = { position: 'position_3d', rotation: 'rotation_3d', scale: 'scale_3d' };
+          if (typeof track.type !== 'string' || !(track.type in trackTypes)) {
+            throw new Error(`type of track ${trackIndex} in animation ${animationName} in ${nodePath} must be position, rotation, or scale`);
+          }
+          if (typeof track.nodePath !== 'string' || track.nodePath.length > 240) {
+            throw new Error(`nodePath of track ${trackIndex} in animation ${animationName} in ${nodePath} must be a root-relative node path of at most 240 characters`);
+          }
+          const targetPath = track.nodePath;
+          if (targetPath === nodePath) throw new Error(`Animation track of ${nodePath} cannot target the AnimationPlayer itself`);
+          if (targetPath !== '' && !nodeTypeByPath.has(targetPath)) {
+            throw new Error(`Animation track target ${targetPath} of ${nodePath} must be declared before the AnimationPlayer`);
+          }
+          const trackKey = `${track.type}:${targetPath}`;
+          if (seenTracks.has(trackKey)) throw new Error(`Duplicate ${track.type} track for ${targetPath} in animation ${animationName} in ${nodePath}`);
+          seenTracks.add(trackKey);
+          if (!Array.isArray(track.keys) || track.keys.length < 1 || track.keys.length > 512) {
+            throw new Error(`Track ${trackIndex} of animation ${animationName} in ${nodePath} requires 1 to 512 keys`);
+          }
+          const packedKeys: number[] = [];
+          let previousTime = -1;
+          for (const rawKey of track.keys as unknown[]) {
+            const key = sceneObject(rawKey, `key of track ${trackIndex} in animation ${animationName} in ${nodePath}`);
+            assertSceneOnlyKeys(key, ['time', 'value', 'transition'], `key of track ${trackIndex} in animation ${animationName} in ${nodePath}`);
+            const time = sceneFiniteNumber(key.time, `time of a key in track ${trackIndex} of animation ${animationName} in ${nodePath}`, 0, length);
+            if (time <= previousTime) throw new Error(`Keys of track ${trackIndex} in animation ${animationName} in ${nodePath} must have strictly increasing times`);
+            previousTime = time;
+            const transition = key.transition === undefined
+              ? 1
+              : sceneFiniteNumber(key.transition, `transition of a key in track ${trackIndex} of animation ${animationName} in ${nodePath}`, 0, 1);
+            const value = track.type === 'rotation'
+              ? sceneQuaternion(key.value, `value of a key in track ${trackIndex} of animation ${animationName} in ${nodePath}`)
+              : sceneVector3(key.value, `value of a key in track ${trackIndex} of animation ${animationName} in ${nodePath}`);
+            packedKeys.push(time, transition, ...value);
+          }
+          const relativePath = sceneAnimationTargetPath(nodePath, targetPath);
+          const property = track.type === 'position' ? 'position' : track.type === 'rotation' ? 'rotation' : 'scale';
+          animationLines.push(`tracks/${trackIndex}/type = "${trackTypes[track.type]}"`);
+          animationLines.push(`tracks/${trackIndex}/imported = false`);
+          animationLines.push(`tracks/${trackIndex}/enabled = true`);
+          animationLines.push(`tracks/${trackIndex}/path = NodePath("${relativePath}:${property}")`);
+          animationLines.push(`tracks/${trackIndex}/interp = 1`);
+          animationLines.push(`tracks/${trackIndex}/loop_wrap = true`);
+          animationLines.push(`tracks/${trackIndex}/keys = PackedFloat32Array(${packedKeys.map(formatSceneNumber).join(', ')})`);
+        });
+        libraryEntries.push(`&"${animationName}": SubResource("${addSubResource('Animation', animationLines)}")`);
+      }
+      const libraryLines = ['_data = {'];
+      libraryEntries.forEach((entry, index) => libraryLines.push(entry + (index < libraryEntries.length - 1 ? ',' : '')));
+      libraryLines.push('}');
+      lines.push(`libraries/ = SubResource("${addSubResource('AnimationLibrary', libraryLines)}")`);
+      if (node.autoplay !== undefined) {
+        if (typeof node.autoplay !== 'string' || !animationNames.has(node.autoplay)) {
+          throw new Error(`autoplay of ${nodePath} must name one of its animations`);
+        }
+        lines.push(`autoplay = &"${node.autoplay}"`);
+      }
+    } else {
+      if (node.animations !== undefined) throw new Error(`animations is only supported on AnimationPlayer nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

@@ -55,6 +55,11 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('SpotLight3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('AudioStreamPlayer3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('RayCast3D'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('AnimationPlayer'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.animations);
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.animations.items.properties.loopMode.enum, ['none', 'linear', 'pingpong']);
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.animations.items.properties.tracks.items.properties.type.enum, ['position', 'rotation', 'scale']);
+  assert.match(tool.description, /AnimationPlayer nodes with named Animation libraries/);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.spotAngle);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.motionMode.enum, ['grounded', 'floating']);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.platformOnLeave.enum, ['addVelocity', 'addUpwardVelocity', 'doNothing']);
