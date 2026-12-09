@@ -1049,7 +1049,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const CSG_TYPES = new Set(['CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D']);
@@ -1059,7 +1059,7 @@ const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -2425,7 +2425,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.pixelSize !== undefined && type !== 'Sprite3D') throw new Error(`pixelSize is only supported on Label3D and Sprite3D nodes: ${nodePath}`);
       if (node.billboard !== undefined && type !== 'Sprite3D') throw new Error(`billboard is only supported on Label3D and Sprite3D nodes: ${nodePath}`);
       if (node.noDepthTest !== undefined && type !== 'Sprite3D') throw new Error(`noDepthTest is only supported on Label3D and Sprite3D nodes: ${nodePath}`);
-      if (node.modulate !== undefined && type !== 'Sprite3D') throw new Error(`modulate is only supported on Label3D and Sprite3D nodes: ${nodePath}`);
+      if (node.modulate !== undefined && type !== 'Sprite3D' && type !== 'Decal') throw new Error(`modulate is only supported on Label3D, Sprite3D, and Decal nodes: ${nodePath}`);
       if (node.outlineSize !== undefined) throw new Error(`outlineSize is only supported on Label3D nodes: ${nodePath}`);
       if (node.horizontalAlignment !== undefined) throw new Error(`horizontalAlignment is only supported on Label3D nodes: ${nodePath}`);
     }
@@ -2470,6 +2470,26 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.shaded !== undefined) throw new Error(`shaded is only supported on Sprite3D nodes: ${nodePath}`);
       if (node.doubleSided !== undefined) throw new Error(`doubleSided is only supported on Sprite3D nodes: ${nodePath}`);
       if (node.alphaCut !== undefined) throw new Error(`alphaCut is only supported on Sprite3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'Decal') {
+      if (node.decalTexture === undefined) {
+        throw new Error(`Decal ${nodePath} requires a decalTexture`);
+      }
+      if (node.decalSize !== undefined) {
+        const [x, y, z] = sceneVector3(node.decalSize, `decalSize of ${nodePath}`);
+        if (x !== 1 || y !== 1 || z !== 1) lines.push(`size = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+      lines.push(`texture_albedo = ExtResource("${extResource('Texture2D', sceneTexturePath(node.decalTexture, `decalTexture of ${nodePath}`))}")`);
+      if (node.modulate !== undefined) lines.push(`modulate = ${sceneColor(node.modulate, `modulate of ${nodePath}`)}`);
+      if (node.normalFade !== undefined) {
+        const normalFade = sceneFiniteNumber(node.normalFade, `normalFade of ${nodePath}`, 0, 1);
+        if (normalFade !== 0) lines.push(`normal_fade = ${formatSceneNumber(normalFade)}`);
+      }
+    } else {
+      if (node.decalTexture !== undefined) throw new Error(`decalTexture is only supported on Decal nodes: ${nodePath}`);
+      if (node.decalSize !== undefined) throw new Error(`decalSize is only supported on Decal nodes: ${nodePath}`);
+      if (node.normalFade !== undefined) throw new Error(`normalFade is only supported on Decal nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

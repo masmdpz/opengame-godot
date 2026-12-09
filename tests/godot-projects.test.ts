@@ -642,6 +642,52 @@ test('Godot structured 3D scene builder rejects invalid HUD control definitions'
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_hud.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits Decal projected textures', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'decal-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'decal-3d-game', ...plan.createGate }, workspace);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  const sourcePath = path.join(workspace, 'logo.png');
+  await writeFile(sourcePath, png);
+  await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'decal-3d-game', ...await plan.gate('import'), sourcePath, targetPath: 'textures/logo.png',
+  }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'decal-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Scorch', type: 'Decal', position: [0, 0.05, 0], decalTexture: 'textures/logo.png', decalSize: [1, 1, 0.1], modulate: [0.8, 0.8, 0.8, 1], normalFade: 0.2 },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 3);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['textures/logo.png']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'decal-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="Scorch" type="Decal" parent="\."\]?\ntransform = Transform3D\(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0\.05, 0\)\nsize = Vector3\(1, 1, 0\.1\)\ntexture_albedo = ExtResource\("1_ext1"\)\nmodulate = Color\(0\.8, 0\.8, 0\.8, 1\)\nnormal_fade = 0\.2/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid Decal definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-decal-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-decal-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-decal-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-decal-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_decal.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Scorch', type: 'Decal' },
+  ]), /Decal Scorch requires a decalTexture/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Scorch', type: 'Decal', decalTexture: 'textures/logo.png', normalFade: 1.5 },
+  ]), /normalFade of Scorch must be a finite number between 0 and 1/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, decalTexture: 'textures/logo.png' },
+  ]), /decalTexture is only supported on Decal nodes: Box/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-decal-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_decal.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits CSG shapes with materials', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'csg-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'csg-3d-game', ...plan.createGate }, workspace);
