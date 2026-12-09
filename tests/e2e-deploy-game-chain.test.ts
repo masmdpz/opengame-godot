@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { designProjectsFor } from '../design-projects.ts';
+import { starterLogic } from '../game-projects.ts';
 import type { OpenDesignWorkspaceInfo } from '../gateway/account.ts';
 import { AssetLibrary } from '../gateway/asset-library.ts';
 import { SuperAgentConversations } from '../gateway/super-agent.ts';
@@ -292,6 +293,35 @@ test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle wit
       );
       assert.equal(blockedDesignDeploy.error?.code, -32003);
 
+      // 4b. Execution gate: mutating game tools require an approved plan, so
+      // create one and approve every task before the game chain runs. Task
+      // dependencies mirror the gate test: build/verify depend only on the
+      // completed create task, ready on the completed verify task (validation
+      // and simulation record evidence and complete verify), publish on ready.
+      const planRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 15, 'openmotion_execution_plan', {
+        action: 'create_plan', engine: 'web', title: 'E2E game chain',
+        tasks: [
+          { id: 'create', title: 'Create game', dependsOn: [] },
+          { id: 'build', title: 'Build game', dependsOn: ['create'] },
+          { id: 'verify', title: 'Verify game', dependsOn: ['create'] },
+          { id: 'ready', title: 'Mark ready', dependsOn: ['verify'] },
+          { id: 'publish', title: 'Publish game', dependsOn: ['ready'] },
+        ],
+        requestId: 'e2e-plan-1',
+      });
+      const plan = planRes.result.structuredContent;
+      // The plan's projectId becomes the game id on creation.
+      for (const [taskId, id] of [['create', 16], ['build', 17], ['verify', 18], ['ready', 19], ['publish', 35]] as const) {
+        await callHttpTool(mcpUrl, writeToken, writeSessionId, id, 'openmotion_execution_plan', {
+          action: 'approve_task', engine: 'web', planId: plan.id, taskId, planRevision: plan.revision, projectId: plan.projectId, requestId: `e2e-approve-${taskId}`,
+        });
+      }
+      // Every mutating game call returns its new project revision in
+      // execution.projectRevision; the next call must present it.
+      let revision = '';
+      const gate = (taskId: string, requestId: string) => ({ planId: plan.id, taskId, planRevision: plan.revision, expectedRevision: revision, requestId });
+      const trackRevision = (res: any) => { revision = res.result.structuredContent.execution.projectRevision; };
+
       // 5. Full Game Generation Chain over live Streamable HTTP /mcp
       const createdGameRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 20, 'openmotion_game_create', {
         prompt: 'Orbit Pulse arcade dodger with neon HUD',
@@ -300,7 +330,9 @@ test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle wit
         style: 'minimal',
         setting: 'space',
         orientation: 'landscape',
+        planId: plan.id, taskId: 'create', planRevision: plan.revision, requestId: 'e2e-gate-create-1',
       });
+      trackRevision(createdGameRes);
       const createdGame = createdGameRes.result.structuredContent.game;
       assert.equal(createdGame.status, 'draft');
       assert.equal(createdGame.playUrl, `${origin}/api/games/${createdGame.id}/play/index.html`);
@@ -312,37 +344,85 @@ test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle wit
       const buildingRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 21, 'openmotion_game_set_status', {
         id: createdGame.id,
         status: 'building',
+        ...gate('build', 'e2e-gate-building-1'),
       });
+      trackRevision(buildingRes);
       assert.equal(buildingRes.result.structuredContent.status, 'building');
 
       const gameHtmlV1 = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Orbit Pulse</title></head><body><img id="ship" src="${spriteUrl}?v=1" /><canvas id="game" width="800" height="480"></canvas><script>const c=document.getElementById('game'),g=c.getContext('2d');let score=0;function draw(t){g.clearRect(0,0,800,480);g.fillRect(100+Math.sin(t/400)*50,200,32,32);requestAnimationFrame(draw)}requestAnimationFrame(draw);</script></body></html>`;
-      await callHttpTool(mcpUrl, writeToken, writeSessionId, 22, 'openmotion_game_write_files', {
+      const writeFilesRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 22, 'openmotion_game_write_files', {
         id: createdGame.id,
-        files: [{ path: 'index.html', content: gameHtmlV1 }],
+        files: [
+          { path: 'index.html', content: gameHtmlV1 },
+          // A deterministic logic.js lets the chain verify gameplay with
+          // openmotion_game_simulate; the solo game leaves it unused.
+          { path: 'logic.js', content: starterLogic },
+        ],
+        ...gate('build', 'e2e-gate-write-1'),
       });
+      trackRevision(writeFilesRes);
 
       const metaRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 23, 'openmotion_game_update_meta', {
         id: createdGame.id,
         title: 'Orbit Pulse E2E',
         description: 'Arcade space dodger built in E2E test.',
         controls: 'Arrow keys / Mouse',
+        ...gate('build', 'e2e-gate-meta-1'),
       });
+      trackRevision(metaRes);
       assert.equal(metaRes.result.structuredContent.title, 'Orbit Pulse E2E');
 
       const validateRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 24, 'openmotion_game_validate', {
         id: createdGame.id,
+        ...gate('verify', 'e2e-gate-validate-1'),
       });
+      trackRevision(validateRes);
       assert.equal(validateRes.result.structuredContent.passed, true);
+
+      // Marking ready and publishing both require validation plus simulation
+      // (or playtest) evidence bound to the current revision, so simulate
+      // the idle game before requesting ready.
+      const simulateRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 36, 'openmotion_game_simulate', {
+        id: createdGame.id,
+        players: 1,
+        scripts: 'idle',
+        maxTicks: 100,
+        ...gate('verify', 'e2e-gate-simulate-1'),
+      });
+      trackRevision(simulateRes);
+      assert.equal(simulateRes.result.structuredContent.result.over, false);
 
       const readyRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 25, 'openmotion_game_set_status', {
         id: createdGame.id,
         status: 'ready',
+        ...gate('ready', 'e2e-gate-ready-1'),
       });
+      trackRevision(readyRes);
       assert.equal(readyRes.result.structuredContent.status, 'ready');
+
+      // Setting ready rewrote game.json, so the revision changed: record
+      // fresh evidence for the new revision before publishing.
+      const validateRes2 = await callHttpTool(mcpUrl, writeToken, writeSessionId, 37, 'openmotion_game_validate', {
+        id: createdGame.id,
+        ...gate('verify', 'e2e-gate-validate-2'),
+      });
+      trackRevision(validateRes2);
+      assert.equal(validateRes2.result.structuredContent.passed, true);
+      const simulateRes2 = await callHttpTool(mcpUrl, writeToken, writeSessionId, 38, 'openmotion_game_simulate', {
+        id: createdGame.id,
+        players: 1,
+        scripts: 'idle',
+        maxTicks: 100,
+        ...gate('verify', 'e2e-gate-simulate-2'),
+      });
+      trackRevision(simulateRes2);
+      assert.equal(simulateRes2.result.structuredContent.result.over, false);
 
       const localPublishRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 26, 'openmotion_game_publish', {
         id: createdGame.id,
+        ...gate('publish', 'e2e-gate-publish-1'),
       });
+      trackRevision(localPublishRes);
       assert.equal(localPublishRes.result.structuredContent.game.status, 'published');
       assert.equal(localPublishRes.result.structuredContent.playUrl, createdGame.playUrl);
       assert.equal(localPublishRes.result.structuredContent.game.playUrl, createdGame.playUrl);
@@ -387,10 +467,12 @@ test('E2E full chain: Streamable HTTP & stdio MCP deployment, game lifecycle wit
       assert.equal(freshRes.result.structuredContent.freshness, 'fresh');
 
       // Mutate game source -> status detects outdated -> re-publish bumps version & restores fresh
-      await callHttpTool(mcpUrl, writeToken, writeSessionId, 29, 'openmotion_game_write_files', {
+      const writeRes2 = await callHttpTool(mcpUrl, writeToken, writeSessionId, 29, 'openmotion_game_write_files', {
         id: createdGame.id,
         files: [{ path: 'index.html', content: gameHtmlV1.replace('Orbit Pulse', 'Orbit Pulse v2') }],
+        ...gate('build', 'e2e-gate-write-2'),
       });
+      trackRevision(writeRes2);
       const outdatedRes = await callHttpTool(mcpUrl, writeToken, writeSessionId, 30, 'openmotion_assets_use', {
         action: 'web_publish',
         webPublish: { command: 'status', targetKind: 'game', targetId: createdGame.id },

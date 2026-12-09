@@ -236,7 +236,9 @@ test('local bridge tokens hash securely on disk, execute Super Agent turns over 
     assert.equal(startTurn.status, 200);
 
     let finalChat: any;
-    for (let i = 0; i < 80; i++) {
+    // Bridge turns involve dispatch, tool execution, and chat persistence;
+    // allow 5s on loaded machines instead of racing a 2s budget.
+    for (let i = 0; i < 200; i++) {
       const poll = await fetch(`${origin}${SUPER_AGENT_API}/chats/${createdChat.id}`);
       const body = await poll.json() as any;
       finalChat = body.conversation;

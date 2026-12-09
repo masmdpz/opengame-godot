@@ -724,7 +724,7 @@ test('MCP rpc triggers autoUpdate across all creation/generation tools, skips re
     restartDeferred: false,
   };
   const updatedResp: any = await rpc(
-    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'openmotion_game_create', arguments: { prompt: 'A minimal runner' } } },
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'openmotion_game_create', arguments: { prompt: 'A minimal runner', planId: 'plan-1', taskId: 'create', planRevision: 1, requestId: 'req-game-create-1' } } },
     store,
     undefined,
     undefined,
@@ -769,7 +769,7 @@ test('MCP rpc triggers autoUpdate across all creation/generation tools, skips re
 
   // 4) autoUpdate throwing unexpectedly must NEVER block creation
   const resilientResp: any = await rpc(
-    { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'openmotion_game_create', arguments: { prompt: 'Resilient game' } } },
+    { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'openmotion_game_create', arguments: { prompt: 'Resilient game', planId: 'plan-1', taskId: 'create', planRevision: 1, requestId: 'req-game-create-2' } } },
     store,
     undefined,
     undefined,
@@ -793,7 +793,7 @@ test('HTTP MCP creation update reports restartDeferred: true when backend restar
   const store = new WorkspaceStore(dataDir);
   let seenRestartBackend: boolean | undefined;
   const resp: any = await rpc(
-    { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'openmotion_game_create', arguments: { prompt: 'HTTP runner' } } },
+    { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'openmotion_game_create', arguments: { prompt: 'HTTP runner', planId: 'plan-1', taskId: 'create', planRevision: 1, requestId: 'req-game-create-3' } } },
     store,
     undefined,
     undefined,

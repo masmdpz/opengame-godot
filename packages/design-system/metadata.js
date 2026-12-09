@@ -18,9 +18,9 @@ const copy = {
 // Reuse the public README hero unchanged. Its immutable URL and attribution are
 // recorded in repository-media.json and docs/readme/ASSETS.md.
 export const socialImage = Object.freeze({
-  url: 'https://releases.open-design.ai/open-motion/media/sha256/730e1d6235820d39ba8adde42810d1165377992136a3b20290ad5d504abb527b.jpg',
-  width: 1586, height: 992, type: 'image/jpeg',
-  alt: 'OpenMotion video recreation: a reference beside its remake, with the editable Studio timeline below.',
+  url: 'https://releases.open-design.ai/open-motion/media/sha256/162825a48508162d0984a786b5851dc3f013b7849c5c06e2053ceaee3be13ed0.webp',
+  width: 2048, height: 1152, type: 'image/webp',
+  alt: 'OpenGame hero: three game screens — fantasy, city action, and mythic warrior — above the OpenGame wordmark and mascot characters holding controllers.',
 });
 
 export function pageMetadata(locale = 'zh-CN') {

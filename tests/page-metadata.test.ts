@@ -39,7 +39,7 @@ test('sharing copy stays public, localized and HTML-safe', () => {
 
 test('social previews reuse the registered README hero and matching card fields', async () => {
   const manifest = JSON.parse(await readFile(new URL('../repository-media.json', import.meta.url), 'utf8'));
-  const hero = manifest.files.find((file: { path: string }) => file.path === 'docs/readme/brand-hero.jpg');
+  const hero = manifest.files.find((file: { path: string }) => file.path === 'docs/readme/opengame-hero.webp');
   assert.ok(hero, 'The README hero must retain its public media record.');
   assert.equal(socialImage.url, hero.url);
   assert.ok(socialImage.url.includes(hero.sha256), 'The share URL must identify immutable original bytes.');
@@ -50,7 +50,7 @@ test('social previews reuse the registered README hero and matching card fields'
   assert.equal(meta.name['twitter:image'], meta.property['og:image']);
   assert.equal(meta.name['twitter:image:alt'], meta.property['og:image:alt']);
   assert.equal(meta.property['og:image:secure_url'], meta.property['og:image']);
-  assert.equal(meta.property['og:image:type'], 'image/jpeg');
+  assert.equal(meta.property['og:image:type'], 'image/webp');
 });
 
 test('bookmark assets retain the product symbol and correctly sized PNG fallbacks', async () => {

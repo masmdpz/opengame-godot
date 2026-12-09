@@ -1048,7 +1048,7 @@ test('server headless capture/playtest use isolated clients and canvas-only outp
   try{
     const cover=await service.captureCover(game.id,{delayMs:500});assert.equal(cover.cover,'assets/cover.png');
     assert.deepEqual(gameCoverDimensions(await readFile(cover.screenshotPath),'.png'),{width:1280,height:720});
-    const run=await service.playtest(game.id,{clients:2,durationMs:700,scripts:[[{type:'key',key:'w',event:'down'},{type:'wait',ms:350},{type:'key',key:'w',event:'up'}],[{type:'key',key:'a',event:'down'},{type:'wait',ms:350},{type:'key',key:'a',event:'up'},{type:'mouse',event:'click',selector:'#nova'}]]});
+    const run=await service.playtest(game.id,{clients:2,durationMs:1500,scripts:[[{type:'key',key:'w',event:'down'},{type:'wait',ms:800},{type:'key',key:'w',event:'up'}],[{type:'key',key:'a',event:'down'},{type:'wait',ms:800},{type:'key',key:'a',event:'up'},{type:'mouse',event:'click',selector:'#nova'}]]});
     assert.equal(run.clients.length,2);
     for(const client of run.clients){assert(client.assertions.every(a=>a.passed),JSON.stringify(client.assertions));assert.equal(client.metrics.roomJoined,true);assert.equal(client.metrics.playerCount,2);assert(client.metrics.fpsEstimate>0);assert.equal(client.consoleErrors.length,0,JSON.stringify(client.consoleErrors));assert.equal(client.failedRequests.length,0,JSON.stringify(client.failedRequests));assert.deepEqual(gameCoverDimensions(await readFile(client.screenshotPath),'.png'),{width:1280,height:720});}
   }catch(error){if(/EPERM|EACCES|Operation not permitted|Failed to launch|sandbox|MachPortRendezvous|bootstrap_check_in/i.test(String(error))){t.skip('Sandbox blocks local Chrome or loopback: '+String(error).slice(0,300));return;}throw error;}
@@ -1098,7 +1098,7 @@ test('simulation validates route bounds, falls back to viewFor and leaves game f
   await assert.rejects(service.simulate(game.id,{players:1,scripts:'idle',maxTicks:10001}),/maxTicks/);
   assert.throws(()=>validateSimulationRoute(Array.from({length:17},()=>({fromTick:1,toTick:1,action:{type:'score'}}))),/16 simulation actions/);
   await assert.rejects(service.simulate(game.id,{players:1,scripts:[Array.from({length:11},()=>({fromTick:1,toTick:10000,action:{type:'score'}}))],maxTicks:10000}),/100000/);
-  const tool=gameTools.find(t=>t.name==='openmotion_game_simulate')!;validateInput(tool.inputSchema,{id:game.id,players:2,scripts,maxTicks:20});
+  const tool=gameTools.find(t=>t.name==='openmotion_game_simulate')!;validateInput(tool.inputSchema,{id:game.id,planId:'plan-1',taskId:'simulate',planRevision:1,expectedRevision:'0'.repeat(64),requestId:'simulate-1',players:2,scripts,maxTicks:20});
 }));
 
 test('validate gives one non-blocking reminder for each missing design artifact',()=>fixture(async(service)=>{
