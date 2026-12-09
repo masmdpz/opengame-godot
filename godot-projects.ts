@@ -2824,6 +2824,10 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         'glowEnabled', 'glowIntensity', 'glowStrength', 'glowBloom', 'glowBlendMode',
         'tonemapMode', 'tonemapExposure', 'tonemapWhite',
         'adjustmentEnabled', 'adjustmentBrightness', 'adjustmentContrast', 'adjustmentSaturation',
+        'volumetricFogEnabled', 'volumetricFogDensity', 'volumetricFogAlbedo', 'volumetricFogEmission',
+        'volumetricFogEmissionEnergy', 'volumetricFogGiInject', 'volumetricFogAnisotropy',
+        'volumetricFogLength', 'volumetricFogDetailSpread', 'volumetricFogAmbientInject',
+        'volumetricFogSkyAffect', 'volumetricFogTemporalReprojectionEnabled', 'volumetricFogTemporalReprojectionAmount',
       ], `environment of ${nodePath}`);
       if (environment.sky !== undefined && environment.backgroundColor !== undefined) {
         throw new Error(`environment backgroundColor of ${nodePath} conflicts with sky`);
@@ -2872,6 +2876,10 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (environment.adjustmentEnabled !== true && adjustmentKeys.some(key => environment[key] !== undefined)) {
         throw new Error(`environment adjustment settings of ${nodePath} require adjustmentEnabled`);
       }
+      const volumetricFogKeys = ['volumetricFogDensity', 'volumetricFogAlbedo', 'volumetricFogEmission', 'volumetricFogEmissionEnergy', 'volumetricFogGiInject', 'volumetricFogAnisotropy', 'volumetricFogLength', 'volumetricFogDetailSpread', 'volumetricFogAmbientInject', 'volumetricFogSkyAffect', 'volumetricFogTemporalReprojectionEnabled', 'volumetricFogTemporalReprojectionAmount'];
+      if (environment.volumetricFogEnabled !== true && volumetricFogKeys.some(key => environment[key] !== undefined)) {
+        throw new Error(`environment volumetric fog settings of ${nodePath} require volumetricFogEnabled`);
+      }
       const tonemapModes: Record<string, number> = { linear: 0, reinhard: 1, filmic: 2, aces: 3, agx: 4 };
       const glowBlendModes: Record<string, number> = { additive: 0, screen: 1, softlight: 2, replace: 3, mix: 4 };
       const environmentLines = [
@@ -2912,6 +2920,19 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (environment.adjustmentBrightness !== undefined) environmentLines.push(`adjustment_brightness = ${formatSceneNumber(sceneFiniteNumber(environment.adjustmentBrightness, `environment adjustmentBrightness of ${nodePath}`, 0, 8))}`);
       if (environment.adjustmentContrast !== undefined) environmentLines.push(`adjustment_contrast = ${formatSceneNumber(sceneFiniteNumber(environment.adjustmentContrast, `environment adjustmentContrast of ${nodePath}`, 0, 8))}`);
       if (environment.adjustmentSaturation !== undefined) environmentLines.push(`adjustment_saturation = ${formatSceneNumber(sceneFiniteNumber(environment.adjustmentSaturation, `environment adjustmentSaturation of ${nodePath}`, 0, 8))}`);
+      if (environment.volumetricFogEnabled !== undefined) environmentLines.push(`volumetric_fog_enabled = ${environment.volumetricFogEnabled ? 'true' : 'false'}`);
+      if (environment.volumetricFogDensity !== undefined) environmentLines.push(`volumetric_fog_density = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogDensity, `environment volumetricFogDensity of ${nodePath}`, 0, 1))}`);
+      if (environment.volumetricFogAlbedo !== undefined) environmentLines.push(`volumetric_fog_albedo = ${sceneColor(environment.volumetricFogAlbedo, `environment volumetricFogAlbedo of ${nodePath}`)}`);
+      if (environment.volumetricFogEmission !== undefined) environmentLines.push(`volumetric_fog_emission = ${sceneColor(environment.volumetricFogEmission, `environment volumetricFogEmission of ${nodePath}`)}`);
+      if (environment.volumetricFogEmissionEnergy !== undefined) environmentLines.push(`volumetric_fog_emission_energy = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogEmissionEnergy, `environment volumetricFogEmissionEnergy of ${nodePath}`, 0, 16))}`);
+      if (environment.volumetricFogGiInject !== undefined) environmentLines.push(`volumetric_fog_gi_inject = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogGiInject, `environment volumetricFogGiInject of ${nodePath}`, 0, 1))}`);
+      if (environment.volumetricFogAnisotropy !== undefined) environmentLines.push(`volumetric_fog_anisotropy = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogAnisotropy, `environment volumetricFogAnisotropy of ${nodePath}`, 0, 1))}`);
+      if (environment.volumetricFogLength !== undefined) environmentLines.push(`volumetric_fog_length = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogLength, `environment volumetricFogLength of ${nodePath}`, 0, 1000))}`);
+      if (environment.volumetricFogDetailSpread !== undefined) environmentLines.push(`volumetric_fog_detail_spread = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogDetailSpread, `environment volumetricFogDetailSpread of ${nodePath}`, 0, 16))}`);
+      if (environment.volumetricFogAmbientInject !== undefined) environmentLines.push(`volumetric_fog_ambient_inject = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogAmbientInject, `environment volumetricFogAmbientInject of ${nodePath}`, 0, 1))}`);
+      if (environment.volumetricFogSkyAffect !== undefined) environmentLines.push(`volumetric_fog_sky_affect = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogSkyAffect, `environment volumetricFogSkyAffect of ${nodePath}`, 0, 1))}`);
+      if (environment.volumetricFogTemporalReprojectionEnabled !== undefined) environmentLines.push(`volumetric_fog_temporal_reprojection_enabled = ${environment.volumetricFogTemporalReprojectionEnabled ? 'true' : 'false'}`);
+      if (environment.volumetricFogTemporalReprojectionAmount !== undefined) environmentLines.push(`volumetric_fog_temporal_reprojection_amount = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogTemporalReprojectionAmount, `environment volumetricFogTemporalReprojectionAmount of ${nodePath}`, 0, 1))}`);
       lines.push(`environment = SubResource("${addSubResource('Environment', environmentLines)}")`);
     } else if (node.environment !== undefined) {
       throw new Error(`environment is only supported on WorldEnvironment nodes: ${nodePath}`);

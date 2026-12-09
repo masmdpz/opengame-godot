@@ -131,9 +131,11 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.description.includes('light shadow blur/bias/opacity and DirectionalLight3D shadow modes'), 'tool description mentions light shadow settings');
   assert.deepEqual(environment.properties.tonemapMode.enum, ['linear', 'reinhard', 'filmic', 'aces', 'agx']);
   assert.deepEqual(environment.properties.glowBlendMode.enum, ['additive', 'screen', 'softlight', 'replace', 'mix']);
-  assert.ok(tool.description.includes('WorldEnvironment settings (background color or procedural sky, ambient light, fog, glow, tonemapping, and color adjustment)'), 'tool description mentions the extended environment settings');
+  assert.ok(tool.description.includes('WorldEnvironment settings (background color or procedural sky, ambient light, fog, glow, tonemapping, color adjustment, and volumetric fog)'), 'tool description mentions the extended environment settings');
   assert.ok(environment.properties.adjustmentEnabled);
   assert.ok(environment.properties.adjustmentBrightness);
+  assert.ok(environment.properties.volumetricFogEnabled);
+  assert.ok(environment.properties.volumetricFogDensity);
   assert.deepEqual(environment.properties.ambientLightSource.enum, ['background', 'disabled', 'color']);
   assert.ok(environment.properties.sky.properties.skyTopColor);
   assert.ok(environment.properties.sky.properties.sunAngleMax);
