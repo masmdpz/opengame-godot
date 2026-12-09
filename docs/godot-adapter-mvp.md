@@ -104,6 +104,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/event-trigger-3d.gd` is a reusable gameplay event trigger for Batch 6 level design: attach it to an `Area3D` with a `CollisionShape3D` child defining the zone, and it emits `triggered(body)` when a physics body enters and `exited(body)` when one leaves. With `one_shot` (default true) it fires once and then stops monitoring until `reset()` is called — the right shape for cutscenes, quest updates, checkpoints, and one-time pickups; with `one_shot` false it fires on every entry. Connect `triggered` to gameplay code (start a DialogueRunner, advance a quest objective, spawn enemies, play a sound). The trigger was runtime-verified headless with the real Godot 4.7.2 binary: a body entering the zone fires once, leaving and re-entering does not fire again while one-shot, and after `reset()` it fires again.
 
+### Debug overlay template
+
+`godot-templates/debug-overlay.gd` is a reusable debug overlay for Batch 6 debugging tools: attach it to a `CanvasLayer` and on `_ready` it builds its own panel and labels, so no Control children are needed in the scene. Every `update_interval` seconds it refreshes an FPS line, the `target_path` node's position, and any custom watch lines set with `set_watch(key, value)` (cleared with `clear_watch(key)`). Press F3 or call `toggle_overlay()` to show or hide the panel; `is_overlay_visible()` reports its state. It is a development aid — hide it or remove the node for a shipped build. The overlay was runtime-verified headless with the real Godot 4.7.2 binary: the panel shows the FPS and the target position, the position line tracks a moving target, a watch line set from gameplay code appears, and toggling hides and shows the panel.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
