@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pageMetadata, renderPageMetadata, socialImage } from '../packages/design-system/metadata.js';
 import { designTokens } from '../scripts/design-tokens.ts';
@@ -45,7 +46,13 @@ test('social previews reuse the registered README hero and matching card fields'
   assert.ok(socialImage.url.includes(hero.sha256), 'The share URL must identify immutable original bytes.');
   assert.ok(hero.bytes < 5 * 1024 * 1024, 'Keep the image within the large social card size limit.');
   const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
-  assert.ok(readme.includes(socialImage.url), 'The website and README must use the same hero.');
+  assert.ok(readme.includes('docs/readme/opengame-hero.webp'), 'The README must display the registered hero.');
+  // Same hero by bytes, not by URL string: the README displays the local
+  // file (it must stay self-contained for readme-resources and the packaged
+  // README rewrite), while the website shares the immutable URL of those
+  // exact bytes.
+  const heroBytes = await readFile(new URL('../docs/readme/opengame-hero.webp', import.meta.url));
+  assert.equal(createHash('sha256').update(heroBytes).digest('hex'), hero.sha256, 'The website and README must use the same hero.');
   const meta = pageMetadata();
   assert.equal(meta.name['twitter:image'], meta.property['og:image']);
   assert.equal(meta.name['twitter:image:alt'], meta.property['og:image:alt']);
