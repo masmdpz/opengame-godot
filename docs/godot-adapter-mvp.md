@@ -52,6 +52,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/player-controller-3d.gd` is a reusable third-person `CharacterBody3D` controller for Batch 6 gameplay: WASD movement relative to the camera yaw, sprint, jumping with coyote time and a jump buffer, gravity, and optional mouse look through a `Pivot` child carrying the `Camera3D`. It exposes `is_moving`, `is_sprinting`, and `speed_ratio` for AnimationTree sync. Copy it into the project (for example `scripts/player_controller_3d.gd`) with `openmotion_godot_write_files`, then attach it to the `CharacterBody3D` with the builder's `script` field; the scene needs a floor (`StaticBody3D` with a `CollisionShape3D`) for the controller to stand on. It reads the input actions `move_left`, `move_right`, `move_forward`, `move_back`, `jump`, and `sprint`, which the project must define under `[input]` in `project.godot` (or at runtime with `InputMap`). The controller was runtime-verified headless with the real Godot 4.7.2 binary: with simulated input actions it walks forward, sprints, and jumps, and its velocity settles back to zero when input stops.
 
+### Camera rig template
+
+`godot-templates/camera-rig-3d.gd` is a reusable follow-camera rig for Batch 6: attach it to a `Node3D` with a `Camera3D` child, set `targetPath` to the node to follow (for example the player `CharacterBody3D`), and the rig follows with exponential smoothing, keeps a fixed world offset, and looks at the target. It snaps to the target on `_ready` so the first frame is already framed correctly, and `add_shake(strength)` adds impact shake that decays to zero on its own. The rig was runtime-verified headless with the real Godot 4.7.2 binary: it snaps to the target plus offset, follows the target as it moves, and shake offsets the camera and then settles back to zero.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.

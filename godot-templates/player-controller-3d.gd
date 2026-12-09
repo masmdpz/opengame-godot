@@ -36,10 +36,22 @@ var speed_ratio: float = 0.0
 var _coyote_timer: float = 0.0
 var _jump_buffer_timer: float = 0.0
 var _pivot: Node3D = null
+var _camera: Camera3D = null
+
+
+func _find_camera() -> Camera3D:
+	if _pivot == null:
+		return null
+	for child in _pivot.get_children():
+		var camera = child as Camera3D
+		if camera != null:
+			return camera
+	return null
 
 
 func _ready() -> void:
 	_pivot = get_node_or_null(pivot_path) as Node3D
+	_camera = _find_camera()
 	if capture_mouse:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -51,9 +63,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if motion == null:
 		return
 	_pivot.rotate_y(-motion.relative.x * mouse_sensitivity)
-	var camera = _pivot.get_node_or_null("Camera3D") as Camera3D
-	if camera != null:
-		camera.rotation.x = clampf(camera.rotation.x - motion.relative.y * mouse_sensitivity, -1.45, 1.45)
+	if _camera != null:
+		_camera.rotation.x = clampf(_camera.rotation.x - motion.relative.y * mouse_sensitivity, -1.45, 1.45)
 
 
 func _input_vector() -> Vector2:
