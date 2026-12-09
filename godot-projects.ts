@@ -1569,7 +1569,18 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         if (typeof node.current !== 'boolean') throw new Error(`current of ${nodePath} must be a boolean`);
         if (node.current) lines.push('current = true');
       }
+      if (node.projection !== undefined && node.projection !== 'perspective' && node.projection !== 'orthogonal') {
+        throw new Error(`projection of ${nodePath} must be perspective or orthogonal`);
+      }
+      if (node.projection === 'orthogonal') lines.push('projection = 1');
+      if (node.fov !== undefined && node.projection === 'orthogonal') {
+        throw new Error(`fov of ${nodePath} requires projection perspective`);
+      }
+      if (node.size !== undefined && node.projection !== 'orthogonal') {
+        throw new Error(`size of ${nodePath} requires projection orthogonal`);
+      }
       if (node.fov !== undefined) lines.push(`fov = ${formatSceneNumber(sceneFiniteNumber(node.fov, `fov of ${nodePath}`, 1, 179))}`);
+      if (node.size !== undefined) lines.push(`size = ${formatSceneNumber(sceneFiniteNumber(node.size, `size of ${nodePath}`, 0.01, 100000))}`);
       const near = node.near === undefined ? 0.05 : scenePositiveNumber(node.near, `near of ${nodePath}`, 1000);
       const far = node.far === undefined ? 4000 : scenePositiveNumber(node.far, `far of ${nodePath}`, 100000);
       if (far <= near) throw new Error(`far of ${nodePath} must be greater than near`);

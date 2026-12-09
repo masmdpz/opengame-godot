@@ -541,6 +541,46 @@ test('Godot structured 3D scene builder emits a procedural sky background', () =
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits orthogonal cameras with size', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'camera-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'camera-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'camera-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] } },
+      { name: 'OrthoCamera', type: 'Camera3D', position: [0, 3, 6], projection: 'orthogonal', size: 8, current: true, near: 0.1, far: 100 },
+      { name: 'PerspCamera', type: 'Camera3D', position: [0, 3, 6], fov: 70, near: 0.1, far: 200 },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'camera-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="OrthoCamera" type="Camera3D" parent="\."\][\s\S]*?current = true\nprojection = 1\nsize = 8\nnear = 0\.1\nfar = 100/);
+  assert.match(scene.content, /\[node name="PerspCamera" type="Camera3D" parent="\."\][\s\S]*?fov = 70\nnear = 0\.1\nfar = 200/);
+  assert.doesNotMatch(scene.content, /projection = 0/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'camera-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects mismatched camera projection settings', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-camera-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-camera-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-camera-3d-game' }, workspace) as any;
+  const buildWithCamera = async (camera: Record<string, unknown>) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-camera-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_camera.tscn', rootName: 'Level', rootType: 'Node3D',
+    nodes: [{ name: 'Camera', type: 'Camera3D', ...camera }],
+  }, workspace);
+  await assert.rejects(buildWithCamera({ projection: 'frustum' }), /projection of Camera must be perspective or orthogonal/);
+  await assert.rejects(buildWithCamera({ projection: 'orthogonal', fov: 70 }), /fov of Camera requires projection perspective/);
+  await assert.rejects(buildWithCamera({ size: 8 }), /size of Camera requires projection orthogonal/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-camera-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_camera.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder rejects conflicting sky and ambient settings', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'bad-sky-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'bad-sky-3d-game', ...plan.createGate }, workspace);
