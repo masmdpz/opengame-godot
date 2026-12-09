@@ -2088,7 +2088,23 @@ function buildGodotScene3d(args: Record<string, unknown>) {
 
     if (type === 'WorldEnvironment') {
       const environment = node.environment === undefined ? {} : sceneObject(node.environment, `environment of ${nodePath}`);
-      assertSceneOnlyKeys(environment, ['backgroundColor', 'ambientColor', 'ambientEnergy'], `environment of ${nodePath}`);
+      assertSceneOnlyKeys(environment, [
+        'backgroundColor', 'ambientColor', 'ambientEnergy',
+        'fogEnabled', 'fogLightColor', 'fogLightEnergy', 'fogSunScatter', 'fogDensity',
+        'fogHeight', 'fogHeightDensity', 'fogAerialPerspective', 'fogSkyAffect',
+        'glowEnabled', 'glowIntensity', 'glowStrength', 'glowBloom', 'glowBlendMode',
+        'tonemapMode', 'tonemapExposure', 'tonemapWhite',
+      ], `environment of ${nodePath}`);
+      const fogKeys = ['fogLightColor', 'fogLightEnergy', 'fogSunScatter', 'fogDensity', 'fogHeight', 'fogHeightDensity', 'fogAerialPerspective', 'fogSkyAffect'];
+      if (environment.fogEnabled !== true && fogKeys.some(key => environment[key] !== undefined)) {
+        throw new Error(`environment fog settings of ${nodePath} require fogEnabled`);
+      }
+      const glowKeys = ['glowIntensity', 'glowStrength', 'glowBloom', 'glowBlendMode'];
+      if (environment.glowEnabled !== true && glowKeys.some(key => environment[key] !== undefined)) {
+        throw new Error(`environment glow settings of ${nodePath} require glowEnabled`);
+      }
+      const tonemapModes: Record<string, number> = { linear: 0, reinhard: 1, filmic: 2, aces: 3, agx: 4 };
+      const glowBlendModes: Record<string, number> = { additive: 0, screen: 1, softlight: 2, replace: 3, mix: 4 };
       const environmentLines = [
         'background_mode = 1',
         `background_color = ${environment.backgroundColor === undefined ? 'Color(0.05, 0.07, 0.1, 1)' : sceneColor(environment.backgroundColor, `environment backgroundColor of ${nodePath}`)}`,
@@ -2096,6 +2112,33 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         `ambient_light_color = ${environment.ambientColor === undefined ? 'Color(1, 1, 1, 1)' : sceneColor(environment.ambientColor, `environment ambientColor of ${nodePath}`)}`,
         `ambient_light_energy = ${formatSceneNumber(environment.ambientEnergy === undefined ? 0.6 : sceneFiniteNumber(environment.ambientEnergy, `environment ambientEnergy of ${nodePath}`, 0, 16))}`,
       ];
+      if (environment.tonemapMode !== undefined) {
+        if (typeof environment.tonemapMode !== 'string' || !(environment.tonemapMode in tonemapModes)) {
+          throw new Error(`environment tonemapMode of ${nodePath} must be linear, reinhard, filmic, aces, or agx`);
+        }
+        environmentLines.push(`tonemap_mode = ${tonemapModes[environment.tonemapMode]}`);
+      }
+      if (environment.tonemapExposure !== undefined) environmentLines.push(`tonemap_exposure = ${formatSceneNumber(sceneFiniteNumber(environment.tonemapExposure, `environment tonemapExposure of ${nodePath}`, 0, 16))}`);
+      if (environment.tonemapWhite !== undefined) environmentLines.push(`tonemap_white = ${formatSceneNumber(sceneFiniteNumber(environment.tonemapWhite, `environment tonemapWhite of ${nodePath}`, 0, 16))}`);
+      if (environment.glowEnabled !== undefined) environmentLines.push(`glow_enabled = ${environment.glowEnabled ? 'true' : 'false'}`);
+      if (environment.glowIntensity !== undefined) environmentLines.push(`glow_intensity = ${formatSceneNumber(sceneFiniteNumber(environment.glowIntensity, `environment glowIntensity of ${nodePath}`, 0, 8))}`);
+      if (environment.glowStrength !== undefined) environmentLines.push(`glow_strength = ${formatSceneNumber(sceneFiniteNumber(environment.glowStrength, `environment glowStrength of ${nodePath}`, 0, 2))}`);
+      if (environment.glowBloom !== undefined) environmentLines.push(`glow_bloom = ${formatSceneNumber(sceneFiniteNumber(environment.glowBloom, `environment glowBloom of ${nodePath}`, 0, 1))}`);
+      if (environment.glowBlendMode !== undefined) {
+        if (typeof environment.glowBlendMode !== 'string' || !(environment.glowBlendMode in glowBlendModes)) {
+          throw new Error(`environment glowBlendMode of ${nodePath} must be additive, screen, softlight, replace, or mix`);
+        }
+        environmentLines.push(`glow_blend_mode = ${glowBlendModes[environment.glowBlendMode]}`);
+      }
+      if (environment.fogEnabled !== undefined) environmentLines.push(`fog_enabled = ${environment.fogEnabled ? 'true' : 'false'}`);
+      if (environment.fogLightColor !== undefined) environmentLines.push(`fog_light_color = ${sceneColor(environment.fogLightColor, `environment fogLightColor of ${nodePath}`)}`);
+      if (environment.fogLightEnergy !== undefined) environmentLines.push(`fog_light_energy = ${formatSceneNumber(sceneFiniteNumber(environment.fogLightEnergy, `environment fogLightEnergy of ${nodePath}`, 0, 16))}`);
+      if (environment.fogSunScatter !== undefined) environmentLines.push(`fog_sun_scatter = ${formatSceneNumber(sceneFiniteNumber(environment.fogSunScatter, `environment fogSunScatter of ${nodePath}`, 0, 1))}`);
+      if (environment.fogDensity !== undefined) environmentLines.push(`fog_density = ${formatSceneNumber(sceneFiniteNumber(environment.fogDensity, `environment fogDensity of ${nodePath}`, 0, 1))}`);
+      if (environment.fogAerialPerspective !== undefined) environmentLines.push(`fog_aerial_perspective = ${formatSceneNumber(sceneFiniteNumber(environment.fogAerialPerspective, `environment fogAerialPerspective of ${nodePath}`, 0, 1))}`);
+      if (environment.fogSkyAffect !== undefined) environmentLines.push(`fog_sky_affect = ${formatSceneNumber(sceneFiniteNumber(environment.fogSkyAffect, `environment fogSkyAffect of ${nodePath}`, 0, 1))}`);
+      if (environment.fogHeight !== undefined) environmentLines.push(`fog_height = ${formatSceneNumber(sceneFiniteNumber(environment.fogHeight, `environment fogHeight of ${nodePath}`, -10000, 10000))}`);
+      if (environment.fogHeightDensity !== undefined) environmentLines.push(`fog_height_density = ${formatSceneNumber(sceneFiniteNumber(environment.fogHeightDensity, `environment fogHeightDensity of ${nodePath}`, 0, 1))}`);
       lines.push(`environment = SubResource("${addSubResource('Environment', environmentLines)}")`);
     } else if (node.environment !== undefined) {
       throw new Error(`environment is only supported on WorldEnvironment nodes: ${nodePath}`);

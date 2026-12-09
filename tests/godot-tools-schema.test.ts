@@ -82,6 +82,10 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.equal(tool.inputSchema.properties.nodes.items.properties.maxPolyphony.maximum, 1024);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.shape);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.environment);
+  const environment = tool.inputSchema.properties.nodes.items.properties.environment;
+  assert.deepEqual(environment.properties.tonemapMode.enum, ['linear', 'reinhard', 'filmic', 'aces', 'agx']);
+  assert.deepEqual(environment.properties.glowBlendMode.enum, ['additive', 'screen', 'softlight', 'replace', 'mix']);
+  assert.ok(tool.description.includes('WorldEnvironment settings (background and ambient light, fog, glow, and tonemapping)'), 'tool description mentions the extended environment settings');
   const material = tool.inputSchema.properties.nodes.items.properties.material;
   assert.ok(material.properties.albedoTexture);
   assert.ok(material.properties.normalTexture);
