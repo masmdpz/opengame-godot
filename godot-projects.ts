@@ -1048,7 +1048,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
-  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D',
+  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const UI_TYPES = new Set(['CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
@@ -1056,7 +1056,7 @@ const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D'
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D',
+  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -2313,6 +2313,56 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       }
     } else {
       if (node.particles !== undefined) throw new Error(`particles is only supported on GPUParticles3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'Label3D') {
+      if (node.text === undefined) {
+        throw new Error(`Label3D ${nodePath} requires text`);
+      }
+      if (node.pixelSize !== undefined) {
+        const pixelSize = sceneFiniteNumber(node.pixelSize, `pixelSize of ${nodePath}`, 0.0001, 1);
+        if (pixelSize !== 0.005) lines.push(`pixel_size = ${formatSceneNumber(pixelSize)}`);
+      }
+      const billboardModes: Record<string, number> = { disabled: 0, enabled: 1, fixedY: 2, particles: 3 };
+      if (node.billboard !== undefined) {
+        if (typeof node.billboard !== 'string' || !(node.billboard in billboardModes)) {
+          throw new Error(`billboard of ${nodePath} must be disabled, enabled, fixedY, or particles`);
+        }
+        if (billboardModes[node.billboard] !== 0) lines.push(`billboard = ${billboardModes[node.billboard]}`);
+      }
+      if (node.noDepthTest !== undefined) {
+        if (typeof node.noDepthTest !== 'boolean') throw new Error(`noDepthTest of ${nodePath} must be a boolean`);
+        if (node.noDepthTest) lines.push('no_depth_test = true');
+      }
+      if (node.modulate !== undefined) lines.push(`modulate = ${sceneColor(node.modulate, `modulate of ${nodePath}`)}`);
+      lines.push(`text = ${sceneString(node.text, `text of ${nodePath}`)}`);
+      if (node.fontSize !== undefined) {
+        if (!Number.isInteger(node.fontSize) || (node.fontSize as number) < 1 || (node.fontSize as number) > 4096) {
+          throw new Error(`fontSize of ${nodePath} must be an integer between 1 and 4096`);
+        }
+        if (node.fontSize !== 16) lines.push(`font_size = ${node.fontSize}`);
+      }
+      if (node.outlineSize !== undefined) {
+        if (!Number.isInteger(node.outlineSize) || (node.outlineSize as number) < 0 || (node.outlineSize as number) > 1024) {
+          throw new Error(`outlineSize of ${nodePath} must be an integer between 0 and 1024`);
+        }
+        if (node.outlineSize !== 0) lines.push(`outline_size = ${node.outlineSize}`);
+      }
+      const alignments: Record<string, number> = { left: 0, center: 1, right: 2, fill: 3 };
+      if (node.horizontalAlignment !== undefined) {
+        if (typeof node.horizontalAlignment !== 'string' || !(node.horizontalAlignment in alignments)) {
+          throw new Error(`horizontalAlignment of ${nodePath} must be left, center, right, or fill`);
+        }
+        if (alignments[node.horizontalAlignment] !== 1) lines.push(`horizontal_alignment = ${alignments[node.horizontalAlignment]}`);
+      }
+    } else {
+      if (node.fontSize !== undefined) throw new Error(`fontSize is only supported on Label3D nodes: ${nodePath}`);
+      if (node.pixelSize !== undefined) throw new Error(`pixelSize is only supported on Label3D nodes: ${nodePath}`);
+      if (node.billboard !== undefined) throw new Error(`billboard is only supported on Label3D nodes: ${nodePath}`);
+      if (node.noDepthTest !== undefined) throw new Error(`noDepthTest is only supported on Label3D nodes: ${nodePath}`);
+      if (node.modulate !== undefined) throw new Error(`modulate is only supported on Label3D nodes: ${nodePath}`);
+      if (node.outlineSize !== undefined) throw new Error(`outlineSize is only supported on Label3D nodes: ${nodePath}`);
+      if (node.horizontalAlignment !== undefined) throw new Error(`horizontalAlignment is only supported on Label3D nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

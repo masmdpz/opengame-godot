@@ -642,6 +642,52 @@ test('Godot structured 3D scene builder rejects invalid HUD control definitions'
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_hud.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits Label3D world-space text', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'label3d-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'label3d-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'label3d-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Sign', type: 'Label3D', position: [0, 2, 0], text: 'Welcome', fontSize: 64, pixelSize: 0.01, billboard: 'enabled', noDepthTest: true, modulate: [1, 0.9, 0.2, 1], outlineSize: 8, horizontalAlignment: 'center' },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 3);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'label3d-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="Sign" type="Label3D" parent="\."\]?\ntransform = Transform3D\(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0\)\npixel_size = 0\.01\nbillboard = 1\nno_depth_test = true\nmodulate = Color\(1, 0\.9, 0\.2, 1\)\ntext = "Welcome"\nfont_size = 64\noutline_size = 8/);
+  assert.doesNotMatch(scene.content, /horizontal_alignment/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid Label3D definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-label3d-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-label3d-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-label3d-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-label3d-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_label3d.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sign', type: 'Label3D' },
+  ]), /Label3D Sign requires text/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sign', type: 'Label3D', text: 'Hi', billboard: 'spinning' },
+  ]), /billboard of Sign must be disabled, enabled, fixedY, or particles/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sign', type: 'Label3D', text: 'Hi', horizontalAlignment: 'justified' },
+  ]), /horizontalAlignment of Sign must be left, center, right, or fill/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sign', type: 'Label3D', text: 'Hi', fontSize: 0 },
+  ]), /fontSize of Sign must be an integer between 1 and 4096/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, fontSize: 32 },
+  ]), /fontSize is only supported on Label3D nodes: Box/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-label3d-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_label3d.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits GPUParticles3D emitters with a process material', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'particles-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'particles-3d-game', ...plan.createGate }, workspace);

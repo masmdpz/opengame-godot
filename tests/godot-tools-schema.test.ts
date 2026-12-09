@@ -96,6 +96,9 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.particles.properties.processMaterial.properties.emissionShape.enum, ['point', 'sphere', 'box']);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.particles.properties.drawPassMesh.properties.kind.enum, ['quad']);
   assert.ok(tool.description.includes('GPUParticles3D emitters with ParticleProcessMaterial settings'), 'tool description mentions GPUParticles3D');
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.billboard.enum, ['disabled', 'enabled', 'fixedY', 'particles']);
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.horizontalAlignment.enum, ['left', 'center', 'right', 'fill']);
+  assert.ok(tool.description.includes('Label3D world-space text'), 'tool description mentions Label3D');
   assert.deepEqual(environment.properties.tonemapMode.enum, ['linear', 'reinhard', 'filmic', 'aces', 'agx']);
   assert.deepEqual(environment.properties.glowBlendMode.enum, ['additive', 'screen', 'softlight', 'replace', 'mix']);
   assert.ok(tool.description.includes('WorldEnvironment settings (background color or procedural sky, ambient light, fog, glow, and tonemapping)'), 'tool description mentions the extended environment settings');
