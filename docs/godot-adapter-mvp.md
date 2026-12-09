@@ -84,6 +84,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/terrain-generator.gd` is a reusable procedural terrain for Batch 6 terrain/procedural generation: attach it to a `MeshInstance3D` and on `_ready` it builds a heightmap grid mesh from seeded `FastNoiseLite` (same settings always make the same terrain) and assigns it to the node. `height_at(x, z)` samples the same noise so gameplay code can place objects, NPCs, or the player on the surface; call `generate()` again after changing an exported setting at runtime to rebuild. StaticBody3D collision is not generated here — for walkable terrain, add a `StaticBody3D` with a matching heightmap collision shape or flatten the play area. The generator was runtime-verified headless with the real Godot 4.7.2 binary: a 16×16 terrain with 16 subdivisions builds a mesh with 289 vertices and 512 triangles, heights span the expected range, and `height_at` matches the mesh surface.
 
+### Animation state sync template
+
+`godot-templates/animation-state-sync.gd` is a reusable animation/gameplay synchronization component for Batch 6: attach it to a node (for example a child of the player `CharacterBody3D`) and every frame it reads the player controller's `is_moving` / `is_sprinting` state and plays the matching animation on an `AnimationPlayer` — `run` while sprinting, `walk` while moving, `idle` otherwise. It only switches when the state changes and skips animation names the player does not have, so a missing or partially built animation library never logs errors; `current_state()` returns "idle", "walk", or "run" for HUD or gameplay code. The sync was runtime-verified headless with the real Godot 4.7.2 binary: with simulated input the player walks and the sync plays "walk", sprints and it plays "run", and stops and it returns to "idle".
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
