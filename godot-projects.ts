@@ -1049,7 +1049,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'AudioStreamPlayer', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const CSG_TYPES = new Set(['CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D']);
@@ -1059,7 +1059,7 @@ const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -1870,7 +1870,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.volumeDb !== undefined) throw new Error(`volumeDb is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
       if (node.pitchScale !== undefined) throw new Error(`pitchScale is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
       if (node.bus !== undefined) throw new Error(`bus is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
-      if (node.maxDistance !== undefined) throw new Error(`maxDistance is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.maxDistance !== undefined && type !== 'ReflectionProbe') throw new Error(`maxDistance is only supported on AudioStreamPlayer3D and ReflectionProbe nodes: ${nodePath}`);
       if (node.unitSize !== undefined) throw new Error(`unitSize is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.maxDb !== undefined) throw new Error(`maxDb is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.panningStrength !== undefined) throw new Error(`panningStrength is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
@@ -2503,6 +2503,48 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.decalTexture !== undefined) throw new Error(`decalTexture is only supported on Decal nodes: ${nodePath}`);
       if (node.decalSize !== undefined) throw new Error(`decalSize is only supported on Decal nodes: ${nodePath}`);
       if (node.normalFade !== undefined) throw new Error(`normalFade is only supported on Decal nodes: ${nodePath}`);
+    }
+
+    if (type === 'ReflectionProbe') {
+      const updateModes: Record<string, number> = { once: 0, always: 1 };
+      if (node.updateMode !== undefined) {
+        if (typeof node.updateMode !== 'string' || !(node.updateMode in updateModes)) {
+          throw new Error(`updateMode of ${nodePath} must be once or always`);
+        }
+        if (updateModes[node.updateMode] !== 0) lines.push(`update_mode = ${updateModes[node.updateMode]}`);
+      }
+      if (node.intensity !== undefined) {
+        const intensity = sceneFiniteNumber(node.intensity, `intensity of ${nodePath}`, 0, 100);
+        if (intensity !== 1) lines.push(`intensity = ${formatSceneNumber(intensity)}`);
+      }
+      if (node.maxDistance !== undefined) {
+        const maxDistance = sceneFiniteNumber(node.maxDistance, `maxDistance of ${nodePath}`, 0, 100000);
+        if (maxDistance !== 0) lines.push(`max_distance = ${formatSceneNumber(maxDistance)}`);
+      }
+      if (node.probeSize !== undefined) {
+        const [x, y, z] = sceneVector3(node.probeSize, `probeSize of ${nodePath}`);
+        if (x !== 10 || y !== 10 || z !== 10) lines.push(`size = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+      if (node.originOffset !== undefined) {
+        const [x, y, z] = sceneVector3(node.originOffset, `originOffset of ${nodePath}`);
+        if (x !== 0 || y !== 0 || z !== 0) lines.push(`origin_offset = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+      if (node.boxProjection !== undefined) {
+        if (typeof node.boxProjection !== 'boolean') throw new Error(`boxProjection of ${nodePath} must be a boolean`);
+        if (node.boxProjection) lines.push('box_projection = true');
+      }
+      if (node.interior !== undefined) {
+        if (typeof node.interior !== 'boolean') throw new Error(`interior of ${nodePath} must be a boolean`);
+        if (node.interior) lines.push('interior = true');
+      }
+    } else {
+      if (node.updateMode !== undefined) throw new Error(`updateMode is only supported on ReflectionProbe nodes: ${nodePath}`);
+      if (node.intensity !== undefined) throw new Error(`intensity is only supported on ReflectionProbe nodes: ${nodePath}`);
+      if (node.maxDistance !== undefined && type !== 'AudioStreamPlayer3D') throw new Error(`maxDistance is only supported on AudioStreamPlayer3D and ReflectionProbe nodes: ${nodePath}`);
+      if (node.probeSize !== undefined) throw new Error(`probeSize is only supported on ReflectionProbe nodes: ${nodePath}`);
+      if (node.originOffset !== undefined) throw new Error(`originOffset is only supported on ReflectionProbe nodes: ${nodePath}`);
+      if (node.boxProjection !== undefined) throw new Error(`boxProjection is only supported on ReflectionProbe nodes: ${nodePath}`);
+      if (node.interior !== undefined) throw new Error(`interior is only supported on ReflectionProbe nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {
