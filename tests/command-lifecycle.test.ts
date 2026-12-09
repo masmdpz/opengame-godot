@@ -8,7 +8,7 @@ import { execute } from '../hyperframes.ts';
 
 async function processState(pid: number) {
   try { process.kill(pid, 0); } catch (error) { assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH'); return 'X'; }
-  if (process.platform === 'linux') return readFile(`/proc/${pid}/stat`, 'utf8').then(text => text.match(/\) ([A-Z]) /)?.[1], error => { if (error.code === 'ENOENT') return 'X'; throw error; });
+  if (process.platform === 'linux') return readFile(`/proc/${pid}/stat`, 'utf8').then(text => text.match(/\) ([A-Z]) /)?.[1], error => { if (error.code === 'ENOENT' || error.code === 'ESRCH') return 'X'; throw error; });
   // macOS can also expose an exited grandchild until its new parent reaps it.
   const result = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' });
   if (result.error) throw result.error;
