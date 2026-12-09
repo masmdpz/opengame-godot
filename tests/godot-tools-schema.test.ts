@@ -107,6 +107,8 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.description.includes('CSGBox3D/CSGSphere3D/CSGCylinder3D constructive-solid-geometry shapes'), 'tool description mentions CSG shapes');
   assert.ok(tool.inputSchema.properties.nodes.items.properties.decalTexture);
   assert.ok(tool.description.includes('Decal projected textures'), 'tool description mentions Decal');
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.bus);
+  assert.ok(tool.description.includes('AudioStreamPlayer UI/menu sounds with imported WAV/Ogg streams'), 'tool description mentions AudioStreamPlayer');
   assert.deepEqual(environment.properties.tonemapMode.enum, ['linear', 'reinhard', 'filmic', 'aces', 'agx']);
   assert.deepEqual(environment.properties.glowBlendMode.enum, ['additive', 'screen', 'softlight', 'replace', 'mix']);
   assert.ok(tool.description.includes('WorldEnvironment settings (background color or procedural sky, ambient light, fog, glow, and tonemapping)'), 'tool description mentions the extended environment settings');

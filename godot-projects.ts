@@ -1047,7 +1047,7 @@ function buildGodotScene(args: Record<string, unknown>) {
 const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
+  'AudioStreamPlayer3D', 'AudioStreamPlayer', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
   'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal',
 ]);
@@ -1826,8 +1826,8 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.raycastHitBackFaces !== undefined) throw new Error(`raycastHitBackFaces is only supported on RayCast3D nodes: ${nodePath}`);
     }
 
-    if (type === 'AudioStreamPlayer3D') {
-      if (node.audioStream === undefined) throw new Error(`AudioStreamPlayer3D ${nodePath} requires an audioStream`);
+    if (type === 'AudioStreamPlayer3D' || type === 'AudioStreamPlayer') {
+      if (node.audioStream === undefined) throw new Error(`${type} ${nodePath} requires an audioStream`);
       lines.push(`stream = ExtResource("${extResource('AudioStream', sceneAudioPath(node.audioStream, `audioStream of ${nodePath}`))}")`);
       if (node.autoplay !== undefined) {
         if (typeof node.autoplay !== 'boolean') throw new Error(`autoplay of ${nodePath} must be a boolean`);
@@ -1835,16 +1835,28 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       }
       if (node.volumeDb !== undefined) lines.push(`volume_db = ${formatSceneNumber(sceneFiniteNumber(node.volumeDb, `volumeDb of ${nodePath}`, -80, 80))}`);
       if (node.pitchScale !== undefined) lines.push(`pitch_scale = ${formatSceneNumber(sceneFiniteNumber(node.pitchScale, `pitchScale of ${nodePath}`, 0.01, 16))}`);
-      if (node.maxDistance !== undefined) lines.push(`max_distance = ${formatSceneNumber(sceneFiniteNumber(node.maxDistance, `maxDistance of ${nodePath}`, 0, 100000))}`);
-      if (node.unitSize !== undefined) lines.push(`unit_size = ${formatSceneNumber(sceneFiniteNumber(node.unitSize, `unitSize of ${nodePath}`, 0.1, 100000))}`);
-      if (node.maxDb !== undefined) lines.push(`max_db = ${formatSceneNumber(sceneFiniteNumber(node.maxDb, `maxDb of ${nodePath}`, -24, 6))}`);
-      if (node.panningStrength !== undefined) lines.push(`panning_strength = ${formatSceneNumber(sceneFiniteNumber(node.panningStrength, `panningStrength of ${nodePath}`, 0, 16))}`);
-      if (node.attenuationModel !== undefined) {
-        const attenuationModels: Record<string, number> = { inverse: 0, inverseSquare: 1, logarithmic: 2, disabled: 3 };
-        if (typeof node.attenuationModel !== 'string' || !(node.attenuationModel in attenuationModels)) {
-          throw new Error(`attenuationModel of ${nodePath} must be inverse, inverseSquare, logarithmic, or disabled`);
+      if (node.bus !== undefined) {
+        if (typeof node.bus !== 'string' || (node.bus as string).length < 1) throw new Error(`bus of ${nodePath} must be a non-empty string`);
+        if (node.bus !== 'Master') lines.push(`bus = ${sceneString(node.bus, `bus of ${nodePath}`)}`);
+      }
+      if (type === 'AudioStreamPlayer3D') {
+        if (node.maxDistance !== undefined) lines.push(`max_distance = ${formatSceneNumber(sceneFiniteNumber(node.maxDistance, `maxDistance of ${nodePath}`, 0, 100000))}`);
+        if (node.unitSize !== undefined) lines.push(`unit_size = ${formatSceneNumber(sceneFiniteNumber(node.unitSize, `unitSize of ${nodePath}`, 0.1, 100000))}`);
+        if (node.maxDb !== undefined) lines.push(`max_db = ${formatSceneNumber(sceneFiniteNumber(node.maxDb, `maxDb of ${nodePath}`, -24, 6))}`);
+        if (node.panningStrength !== undefined) lines.push(`panning_strength = ${formatSceneNumber(sceneFiniteNumber(node.panningStrength, `panningStrength of ${nodePath}`, 0, 16))}`);
+        if (node.attenuationModel !== undefined) {
+          const attenuationModels: Record<string, number> = { inverse: 0, inverseSquare: 1, logarithmic: 2, disabled: 3 };
+          if (typeof node.attenuationModel !== 'string' || !(node.attenuationModel in attenuationModels)) {
+            throw new Error(`attenuationModel of ${nodePath} must be inverse, inverseSquare, logarithmic, or disabled`);
+          }
+          lines.push(`attenuation_model = ${attenuationModels[node.attenuationModel]}`);
         }
-        lines.push(`attenuation_model = ${attenuationModels[node.attenuationModel]}`);
+      } else {
+        if (node.maxDistance !== undefined) throw new Error(`maxDistance is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+        if (node.unitSize !== undefined) throw new Error(`unitSize is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+        if (node.maxDb !== undefined) throw new Error(`maxDb is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+        if (node.panningStrength !== undefined) throw new Error(`panningStrength is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+        if (node.attenuationModel !== undefined) throw new Error(`attenuationModel is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       }
       if (node.maxPolyphony !== undefined) {
         if (!Number.isInteger(node.maxPolyphony) || (node.maxPolyphony as number) < 1 || (node.maxPolyphony as number) > 1024) {
@@ -1853,16 +1865,17 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         lines.push(`max_polyphony = ${node.maxPolyphony}`);
       }
     } else {
-      if (node.audioStream !== undefined) throw new Error(`audioStream is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
-      if (node.autoplay !== undefined && type !== 'AnimationPlayer') throw new Error(`autoplay is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
-      if (node.volumeDb !== undefined) throw new Error(`volumeDb is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
-      if (node.pitchScale !== undefined) throw new Error(`pitchScale is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.audioStream !== undefined) throw new Error(`audioStream is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
+      if (node.autoplay !== undefined && type !== 'AnimationPlayer') throw new Error(`autoplay is only supported on AudioStreamPlayer3D, AudioStreamPlayer, and AnimationPlayer nodes: ${nodePath}`);
+      if (node.volumeDb !== undefined) throw new Error(`volumeDb is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
+      if (node.pitchScale !== undefined) throw new Error(`pitchScale is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
+      if (node.bus !== undefined) throw new Error(`bus is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
       if (node.maxDistance !== undefined) throw new Error(`maxDistance is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.unitSize !== undefined) throw new Error(`unitSize is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.maxDb !== undefined) throw new Error(`maxDb is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.panningStrength !== undefined) throw new Error(`panningStrength is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
       if (node.attenuationModel !== undefined) throw new Error(`attenuationModel is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
-      if (node.maxPolyphony !== undefined) throw new Error(`maxPolyphony is only supported on AudioStreamPlayer3D nodes: ${nodePath}`);
+      if (node.maxPolyphony !== undefined) throw new Error(`maxPolyphony is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
     }
 
     if (type === 'AnimationPlayer') {

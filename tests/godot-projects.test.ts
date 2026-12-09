@@ -1763,7 +1763,7 @@ test('Godot structured 3D scene builder emits AudioStreamPlayer3D emitters with 
       scenePath: 'levels/broken_audio.tscn', rootName: 'Level', rootType: 'Node3D',
       nodes: [{ name: 'Anchor', type: 'Node3D', volumeDb: -3 }],
     }, workspace),
-    /volumeDb is only supported on AudioStreamPlayer3D nodes: Anchor/,
+    /volumeDb is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: Anchor/,
   );
   await assert.rejects(
     dispatchGodotTool('motion_godot_build_scene_3d', {
@@ -1779,6 +1779,58 @@ test('Godot structured 3D scene builder emits AudioStreamPlayer3D emitters with 
 
   const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'audio-3d-game', ...await plan.gate('validate') }, workspace) as any;
   assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder emits AudioStreamPlayer UI sounds', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'audio-2d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'audio-2d-game', ...plan.createGate }, workspace);
+  const sourcePath = path.join(workspace, 'click.wav');
+  await writeFile(sourcePath, minimalWav());
+  await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'audio-2d-game', ...await plan.gate('import'), sourcePath, targetPath: 'audio/click.wav',
+  }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'audio-2d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'ClickSound', type: 'AudioStreamPlayer', audioStream: 'audio/click.wav', autoplay: true, volumeDb: -6, pitchScale: 1.25, bus: 'Effects', maxPolyphony: 4 },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 3);
+  assert.deepEqual(built.extResources, [{ id: '1_ext1', type: 'AudioStream', path: 'audio/click.wav' }]);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'audio-2d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="ClickSound" type="AudioStreamPlayer" parent="\."\]?\nstream = ExtResource\("1_ext1"\)\nautoplay = true\nvolume_db = -6\npitch_scale = 1\.25\nbus = "Effects"\nmax_polyphony = 4/);
+  assert.doesNotMatch(scene.content, /attenuation_model/);
+  assert.doesNotMatch(scene.content, /max_distance/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid AudioStreamPlayer definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-audio-2d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-audio-2d-game', ...plan.createGate }, workspace);
+  const sourcePath = path.join(workspace, 'click.wav');
+  await writeFile(sourcePath, minimalWav());
+  await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'bad-audio-2d-game', ...await plan.gate('import'), sourcePath, targetPath: 'audio/click.wav',
+  }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-audio-2d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-audio-2d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_audio2d.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'ClickSound', type: 'AudioStreamPlayer' },
+  ]), /AudioStreamPlayer ClickSound requires an audioStream/);
+  await assert.rejects(buildWithNodes([
+    { name: 'ClickSound', type: 'AudioStreamPlayer', audioStream: 'audio/click.wav', attenuationModel: 'inverse' },
+  ]), /attenuationModel is only supported on AudioStreamPlayer3D nodes: ClickSound/);
+  await assert.rejects(buildWithNodes([
+    { name: 'ClickSound', type: 'AudioStreamPlayer', audioStream: 'audio/click.wav', maxDistance: 40 },
+  ]), /maxDistance is only supported on AudioStreamPlayer3D nodes: ClickSound/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-audio-2d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_audio2d.tscn'), false);
 }));
 
 test('Godot structured 3D scene builder emits character movement settings and raycast sensors', () => temporaryWorkspace(async workspace => {
