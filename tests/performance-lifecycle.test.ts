@@ -151,10 +151,18 @@ test('AdaptivePoller adjusts cadence between active work, idle backoff, nudge, a
   });
 
   poller.start();
-  await new Promise(resolve => setTimeout(resolve, 60));
+  // Poll for the second tick instead of a fixed sleep: under full-suite load
+  // the event loop can stay busy long enough that a 60ms sleep only sees one
+  // tick (day12 group 04 failed here with step stuck at 1).
+  const stepWaitStart = Date.now();
+  while (step < 2 && Date.now() - stepWaitStart < 1_000) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
   assert.ok(step >= 2);
   const firstGap = stamps[1]! - stamps[0]!;
-  assert.ok(firstGap < 75, `expected fast active interval, got ${firstGap}ms`);
+  // Load can stretch the timer, so tolerate up to 150ms; still below the
+  // 160ms idle interval, so a poller stuck on the slowest cadence fails here.
+  assert.ok(firstGap < 150, `expected fast active interval, got ${firstGap}ms`);
 
   // Wait for step 3 to enter in-flight gate, then trigger nudge() before releasing it.
   const waitStart = Date.now();
@@ -162,6 +170,10 @@ test('AdaptivePoller adjusts cadence between active work, idle backoff, nudge, a
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   assert.ok(step >= 3);
+  // Backoff proof: step 3 arrives on the 80ms idle interval, so its gap from
+  // step 2 must exceed the 25ms active cadence (a lower bound is load-safe,
+  // since load only stretches gaps).
+  assert.ok(stamps[2]! - stamps[1]! >= 50, `expected idle backoff gap, got ${stamps[2]! - stamps[1]!}ms`);
   poller.nudge();
   releaseInFlight?.();
 
