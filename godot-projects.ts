@@ -1049,7 +1049,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'AudioStreamPlayer', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D', 'FogVolume',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const CSG_TYPES = new Set(['CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D']);
@@ -1059,7 +1059,7 @@ const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D', 'FogVolume',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -2592,6 +2592,42 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       lines.push(`multimesh = SubResource("${multimeshId}")`);
     } else {
       if (node.multimesh !== undefined) throw new Error(`multimesh is only supported on MultiMeshInstance3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'FogVolume') {
+      if (node.fogMaterial === undefined) throw new Error(`FogVolume ${nodePath} requires a fogMaterial`);
+      const fogMaterial = sceneObject(node.fogMaterial, `fogMaterial of ${nodePath}`);
+      assertSceneOnlyKeys(fogMaterial, ['density', 'albedo', 'emission', 'heightFalloff', 'edgeFade'], `fogMaterial of ${nodePath}`);
+      const materialLines: string[] = [];
+      if (fogMaterial.density !== undefined) {
+        const density = sceneFiniteNumber(fogMaterial.density, `density of ${nodePath}`, 0, 100);
+        if (density !== 1) materialLines.push(`density = ${formatSceneNumber(density)}`);
+      }
+      if (fogMaterial.albedo !== undefined) {
+        const albedo = sceneColor(fogMaterial.albedo, `albedo of ${nodePath}`);
+        if (albedo !== 'Color(1, 1, 1, 1)') materialLines.push(`albedo = ${albedo}`);
+      }
+      if (fogMaterial.emission !== undefined) {
+        const emission = sceneColor(fogMaterial.emission, `emission of ${nodePath}`);
+        if (emission !== 'Color(0, 0, 0, 1)') materialLines.push(`emission = ${emission}`);
+      }
+      if (fogMaterial.heightFalloff !== undefined) {
+        const heightFalloff = sceneFiniteNumber(fogMaterial.heightFalloff, `heightFalloff of ${nodePath}`, 0, 100);
+        if (heightFalloff !== 0) materialLines.push(`height_falloff = ${formatSceneNumber(heightFalloff)}`);
+      }
+      if (fogMaterial.edgeFade !== undefined) {
+        const edgeFade = sceneFiniteNumber(fogMaterial.edgeFade, `edgeFade of ${nodePath}`, 0, 1);
+        if (edgeFade !== 0.1) materialLines.push(`edge_fade = ${formatSceneNumber(edgeFade)}`);
+      }
+      const materialId = addSubResource('FogMaterial', materialLines);
+      if (node.fogSize !== undefined) {
+        const [x, y, z] = sceneVector3(node.fogSize, `fogSize of ${nodePath}`);
+        if (x !== 2 || y !== 2 || z !== 2) lines.push(`size = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+      lines.push(`material = SubResource("${materialId}")`);
+    } else {
+      if (node.fogSize !== undefined) throw new Error(`fogSize is only supported on FogVolume nodes: ${nodePath}`);
+      if (node.fogMaterial !== undefined) throw new Error(`fogMaterial is only supported on FogVolume nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

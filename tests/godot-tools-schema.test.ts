@@ -114,6 +114,9 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.multimesh);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.multimesh.required, ['mesh', 'instances']);
   assert.ok(tool.description.includes('MultiMeshInstance3D GPU-instanced primitive meshes'), 'tool description mentions MultiMeshInstance3D');
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.fogSize);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.fogMaterial);
+  assert.ok(tool.description.includes('FogVolume volumetric fog volumes'), 'tool description mentions FogVolume');
   assert.deepEqual(environment.properties.tonemapMode.enum, ['linear', 'reinhard', 'filmic', 'aces', 'agx']);
   assert.deepEqual(environment.properties.glowBlendMode.enum, ['additive', 'screen', 'softlight', 'replace', 'mix']);
   assert.ok(tool.description.includes('WorldEnvironment settings (background color or procedural sky, ambient light, fog, glow, and tonemapping)'), 'tool description mentions the extended environment settings');

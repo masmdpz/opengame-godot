@@ -1865,6 +1865,47 @@ test('Godot structured 3D scene builder rejects invalid MultiMeshInstance3D defi
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_multimesh.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits FogVolume volumetric fog', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'fogvolume-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'fogvolume-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'fogvolume-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'ValleyFog', type: 'FogVolume', position: [0, 2, 0], fogSize: [20, 4, 20], fogMaterial: { density: 0.02, albedo: [0.7, 0.8, 0.9], emission: [0.1, 0.1, 0.15], heightFalloff: 0.5 } },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 3);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'fogvolume-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="FogMaterial" id="FogMaterial_1"\]\ndensity = 0\.02\nalbedo = Color\(0\.7, 0\.8, 0\.9, 1\)\nemission = Color\(0\.1, 0\.1, 0\.15, 1\)\nheight_falloff = 0\.5/);
+  assert.match(scene.content, /\[node name="ValleyFog" type="FogVolume" parent="\."\]?\ntransform = Transform3D\(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0\)\nsize = Vector3\(20, 4, 20\)\nmaterial = SubResource\("FogMaterial_1"\)/);
+  assert.doesNotMatch(scene.content, /edge_fade/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid FogVolume definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-fogvolume-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-fogvolume-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-fogvolume-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-fogvolume-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_fogvolume.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'ValleyFog', type: 'FogVolume', fogSize: [20, 4, 20] },
+  ]), /FogVolume ValleyFog requires a fogMaterial/);
+  await assert.rejects(buildWithNodes([
+    { name: 'ValleyFog', type: 'FogVolume', fogMaterial: { density: -1 } },
+  ]), /density of ValleyFog must be a finite number between 0 and 100/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, fogSize: [20, 4, 20] },
+  ]), /fogSize is only supported on FogVolume nodes: Box/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-fogvolume-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_fogvolume.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits AudioStreamPlayer UI sounds', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'audio-2d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'audio-2d-game', ...plan.createGate }, workspace);
