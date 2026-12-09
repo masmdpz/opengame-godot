@@ -214,7 +214,11 @@ test('real Git LFS pushes media and supports a pointer-only clone followed by a 
 }, async t => {
   const f = fixture(t);
   git(['config', 'core.hooksPath', '.git/hooks'], f.root);
-  git(['lfs', 'install', '--local', '--skip-smudge'], f.root);
+  // Pass the hooks path on the command line: the hatch-git wrapper
+  // sanitizes .git/config and drops the entry above, so `git lfs install`
+  // would otherwise see hooksPath=/dev/null and fail with
+  // `mkdir /dev/null: not a directory` (same fix as hosted-game-templates).
+  git(['-c', 'core.hooksPath=.git/hooks', 'lfs', 'install', '--local', '--skip-smudge'], f.root);
   writeFileSync(path.join(f.root, '.gitattributes'), `${scope}*/source/assets/lfs/** filter=lfs diff=lfs merge=lfs -text\n`);
   mkdirSync(path.join(f.directory, 'source/assets/lfs'), { recursive: true });
   const name = scope + f.id + '/source/assets/lfs/video.mp4';
@@ -230,10 +234,14 @@ test('real Git LFS pushes media and supports a pointer-only clone followed by a 
   git(['init', '--bare', remote], f.root);
   git(['remote', 'add', 'origin', remote], f.root);
   git(['push', '-u', 'origin', 'main'], f.root);
+  // hatch-git quarantines repo hooks, so the LFS pre-push hook never
+  // uploads objects on this VM; push them explicitly (a no-op where
+  // hooks run).
+  git(['lfs', 'push', 'origin', 'main', '--all'], f.root);
   git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
   git(['-c', 'filter.lfs.smudge=git-lfs smudge --skip -- %f', '-c', 'filter.lfs.process=git-lfs filter-process --skip', 'clone', remote, clone], f.root);
   assert.match((await readFile(path.join(clone, name), 'utf8')), /version https:\/\/git-lfs/);
-  git(['lfs', 'install', '--local', '--skip-smudge'], clone);
+  git(['-c', 'core.hooksPath=.git/hooks', 'lfs', 'install', '--local', '--skip-smudge'], clone);
   git(['lfs', 'pull', '--include=' + scope + f.id + '/source/assets/lfs/**', '--exclude='], clone);
   const downloaded = await readFile(path.join(clone, name));
   assert.equal(downloaded.length, bytes.length); assert.equal(digest(downloaded), digest(bytes));

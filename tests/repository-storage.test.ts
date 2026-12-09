@@ -115,7 +115,11 @@ test('repository LFS defaults keep a normal clone small and a scoped pull restor
 }, t => {
   const f = fixture(t);
   git(f.root, ['config', 'core.hooksPath', '.git/hooks']);
-  git(f.root, ['lfs', 'install', '--local']);
+  // Pass the hooks path on the command line: the hatch-git wrapper
+  // sanitizes .git/config and drops the entry above, so `git lfs install`
+  // would otherwise see hooksPath=/dev/null and fail with
+  // `mkdir /dev/null: not a directory` (same fix as hosted-game-templates).
+  git(f.root, ['-c', 'core.hooksPath=.git/hooks', 'lfs', 'install', '--local']);
   f.write('.lfsconfig', readFileSync(new URL('../.lfsconfig', import.meta.url)));
   f.write('.gitattributes', 'docs/readme/**/*.mp4 filter=lfs diff=lfs merge=lfs -text\n');
   const bytes = Buffer.alloc(2 * 1024 * 1024, 42);
@@ -124,10 +128,14 @@ test('repository LFS defaults keep a normal clone small and a scoped pull restor
   const remote = f.root + '-remote.git', clone = f.root + '-clone';
   t.after(() => { rmSync(remote, { recursive: true, force: true }); rmSync(clone, { recursive: true, force: true }); });
   git(f.root, ['init', '--bare', remote]); git(f.root, ['remote', 'add', 'origin', remote]);
-  git(f.root, ['push', 'origin', 'main']); git(remote, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+  git(f.root, ['push', 'origin', 'main']);
+  // hatch-git quarantines repo hooks ("repo hooks never run here"), so the
+  // LFS pre-push hook never uploads objects on this VM; push them
+  // explicitly. Where hooks run this is a no-op (already uploaded).
+  git(f.root, ['lfs', 'push', 'origin', 'main', '--all']); git(remote, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
   git(f.root, ['-c', 'filter.lfs.process=git-lfs filter-process', '-c', 'filter.lfs.required=true', 'clone', remote, clone]);
   assert.match(readFileSync(path.join(clone, 'docs/readme/demo.mp4'), 'utf8'), /^version https:\/\/git-lfs/);
-  git(clone, ['lfs', 'install', '--local']);
+  git(clone, ['-c', 'core.hooksPath=.git/hooks', 'lfs', 'install', '--local']);
   git(clone, ['lfs', 'pull', '--include=docs/readme/**', '--exclude=']);
   const downloaded = readFileSync(path.join(clone, 'docs/readme/demo.mp4'));
   assert.equal(downloaded.length, bytes.length);
