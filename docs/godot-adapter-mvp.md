@@ -76,6 +76,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/inventory.gd` is a reusable inventory system for Batch 6 inventory/items: attach it to any `Node` and it holds a list of stacked items (`{"id", "name", "quantity"}` dictionaries) up to `capacity` total units, with `add_item` (stacks by id, returns the amount actually added), `remove_item`, `count_item`, `has_item`, `get_items`, and `clear`, emitting `inventory_changed` whenever the contents change so a HUD can refresh. It holds no UI itself; drive it from gameplay code (pickup areas, shop UI, quest rewards). The inventory was runtime-verified headless with the real Godot 4.7.2 binary: items stack by id, adding past capacity adds only the remaining room, removing the last unit drops the entry, and removing more than held fails without changing the inventory.
 
+### Quest tracker template
+
+`godot-templates/quest-tracker.gd` is a reusable quest/progression tracker for Batch 6 quests/dialogue: attach it to any `Node` and it tracks quests made of sequential objectives — start one with `start_quest(id, title, objectives)` where each objective is a `{"description", "required"}` dictionary, advance the current objective with `advance_objective(id, amount)` from gameplay code (pickups, kills, dialogue lines, reaching a place), and listen to `quest_started(id, title)`, `quest_progress(id, objective_index, current, required)`, and `quest_completed(id, title)`. Completed quests stay recorded; starting the same id again restarts it. The tracker was runtime-verified headless with the real Godot 4.7.2 binary: a two-objective quest emits start and progress signals, advances clamp at the required count, completes exactly once when the last objective is done, and further advances after completion are ignored.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
