@@ -94,7 +94,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_build_scene_3d',
     title: 'OpenMotion · Build Godot 3D Scene',
-    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional material overrides (StandardMaterial3D with albedo color and texture, roughness, metallic and metallic specular, channel-mapped roughness/metallic/ambient-occlusion textures, normal map, emission, UV scale/offset, and texture repeat, or ShaderMaterial with a .gdshader ExtResource and typed shader parameters), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, WorldEnvironment settings (background and ambient light, fog, glow, and tonemapping), Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), AnimationTree state machines over an AnimationPlayer library with condition-driven transitions, and AnimationTree blend trees with 1D blend spaces, NavigationRegion3D walkable areas with hand-authored navigation meshes and NavigationAgent3D pathfinding agents, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional material overrides (StandardMaterial3D with albedo color and texture, roughness, metallic and metallic specular, channel-mapped roughness/metallic/ambient-occlusion textures, normal map, emission, UV scale/offset, and texture repeat, or ShaderMaterial with a .gdshader ExtResource and typed shader parameters), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, WorldEnvironment settings (background color or procedural sky, ambient light, fog, glow, and tonemapping), Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), AnimationTree state machines over an AnimationPlayer library with condition-driven transitions, and AnimationTree blend trees with 1D blend spaces, NavigationRegion3D walkable areas with hand-authored navigation meshes and NavigationAgent3D pathfinding agents, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
@@ -215,6 +215,19 @@ export const godotTools = [
             backgroundColor: color,
             ambientColor: color,
             ambientEnergy: { type: 'number', minimum: 0, maximum: 16 },
+            ambientLightSource: { type: 'string', enum: ['background', 'disabled', 'color'], description: 'Environment ambient light source; defaults to color, or background when a sky is set.' },
+            sky: object({
+              skyTopColor: color,
+              skyHorizonColor: color,
+              skyCurve: { type: 'number', minimum: 0, maximum: 1, description: 'ProceduralSkyMaterial sky curve.' },
+              skyEnergyMultiplier: { type: 'number', minimum: 0, maximum: 16, description: 'ProceduralSkyMaterial sky energy multiplier.' },
+              groundBottomColor: color,
+              groundHorizonColor: color,
+              groundCurve: { type: 'number', minimum: 0, maximum: 1, description: 'ProceduralSkyMaterial ground curve.' },
+              groundEnergyMultiplier: { type: 'number', minimum: 0, maximum: 16, description: 'ProceduralSkyMaterial ground energy multiplier.' },
+              sunAngleMax: { type: 'number', minimum: 0, maximum: 180, description: 'ProceduralSkyMaterial sun angle in degrees.' },
+              sunCurve: { type: 'number', minimum: 0, maximum: 1, description: 'ProceduralSkyMaterial sun curve.' },
+            }, []),
             fogEnabled: { type: 'boolean', description: 'Environment fog state; fog settings below require it.' },
             fogLightColor: color,
             fogLightEnergy: { type: 'number', minimum: 0, maximum: 16, description: 'Environment fog light energy.' },

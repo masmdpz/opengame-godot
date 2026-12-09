@@ -507,6 +507,58 @@ test('Godot structured 3D scene builder emits fog, glow, and tonemap environment
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits a procedural sky background', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'sky-environment-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'sky-environment-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'sky-environment-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] } },
+      {
+        name: 'Environment', type: 'WorldEnvironment',
+        environment: {
+          sky: {
+            skyTopColor: [0.2, 0.4, 0.8], skyHorizonColor: [0.7, 0.8, 0.9], skyCurve: 0.15,
+            groundBottomColor: [0.1, 0.1, 0.1], groundHorizonColor: [0.5, 0.5, 0.5], groundCurve: 0.1,
+            sunAngleMax: 30, sunCurve: 0.05,
+          },
+          ambientEnergy: 0.6,
+        },
+      },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), ['BoxMesh', 'ProceduralSkyMaterial', 'Sky', 'Environment']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'sky-environment-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_2"\]\nsky_top_color = Color\(0\.2, 0\.4, 0\.8, 1\)\nsky_horizon_color = Color\(0\.7, 0\.8, 0\.9, 1\)\nsky_curve = 0\.15\nground_bottom_color = Color\(0\.1, 0\.1, 0\.1, 1\)\nground_horizon_color = Color\(0\.5, 0\.5, 0\.5, 1\)\nground_curve = 0\.1\nsun_angle_max = 30\nsun_curve = 0\.05/);
+  assert.match(scene.content, /\[sub_resource type="Sky" id="Sky_3"\]\nsky_material = SubResource\("ProceduralSkyMaterial_2"\)/);
+  assert.match(scene.content, /\[sub_resource type="Environment" id="Environment_4"\]\nbackground_mode = 2\nsky = SubResource\("Sky_3"\)\nambient_light_source = 0\nambient_light_energy = 0\.6/);
+  assert.doesNotMatch(scene.content, /background_color/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'sky-environment-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects conflicting sky and ambient settings', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-sky-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-sky-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-sky-3d-game' }, workspace) as any;
+  const buildWithEnvironment = async (environment: Record<string, unknown>) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-sky-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_sky.tscn', rootName: 'Level', rootType: 'Node3D',
+    nodes: [{ name: 'Environment', type: 'WorldEnvironment', environment }],
+  }, workspace);
+  await assert.rejects(buildWithEnvironment({ sky: {}, backgroundColor: [0, 0, 0] }), /environment backgroundColor of Environment conflicts with sky/);
+  await assert.rejects(buildWithEnvironment({ sky: {}, ambientColor: [1, 1, 1] }), /environment ambientColor of Environment requires ambientLightSource color/);
+  await assert.rejects(buildWithEnvironment({ sky: {}, ambientLightSource: 'sky' }), /environment ambientLightSource of Environment must be background, disabled, or color/);
+  await assert.rejects(buildWithEnvironment({ sky: { sunAngleMax: 200 } }), /environment sky sunAngleMax of Environment must be a finite number between 0 and 180/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-sky-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_sky.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder rejects fog and glow settings without their enable flags', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'bad-environment-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'bad-environment-3d-game', ...plan.createGate }, workspace);

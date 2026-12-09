@@ -2103,12 +2103,47 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     if (type === 'WorldEnvironment') {
       const environment = node.environment === undefined ? {} : sceneObject(node.environment, `environment of ${nodePath}`);
       assertSceneOnlyKeys(environment, [
-        'backgroundColor', 'ambientColor', 'ambientEnergy',
+        'backgroundColor', 'ambientColor', 'ambientEnergy', 'ambientLightSource', 'sky',
         'fogEnabled', 'fogLightColor', 'fogLightEnergy', 'fogSunScatter', 'fogDensity',
         'fogHeight', 'fogHeightDensity', 'fogAerialPerspective', 'fogSkyAffect',
         'glowEnabled', 'glowIntensity', 'glowStrength', 'glowBloom', 'glowBlendMode',
         'tonemapMode', 'tonemapExposure', 'tonemapWhite',
       ], `environment of ${nodePath}`);
+      if (environment.sky !== undefined && environment.backgroundColor !== undefined) {
+        throw new Error(`environment backgroundColor of ${nodePath} conflicts with sky`);
+      }
+      const ambientSources: Record<string, number> = { background: 0, disabled: 1, color: 2 };
+      const ambientSource = environment.ambientLightSource === undefined
+        ? (environment.sky === undefined ? 'color' : 'background')
+        : environment.ambientLightSource;
+      if (typeof ambientSource !== 'string' || !(ambientSource in ambientSources)) {
+        throw new Error(`environment ambientLightSource of ${nodePath} must be background, disabled, or color`);
+      }
+      if (environment.ambientColor !== undefined && ambientSource !== 'color') {
+        throw new Error(`environment ambientColor of ${nodePath} requires ambientLightSource color`);
+      }
+      let skyId: string | null = null;
+      if (environment.sky !== undefined) {
+        const sky = sceneObject(environment.sky, `environment sky of ${nodePath}`);
+        assertSceneOnlyKeys(sky, [
+          'skyTopColor', 'skyHorizonColor', 'skyCurve', 'skyEnergyMultiplier',
+          'groundBottomColor', 'groundHorizonColor', 'groundCurve', 'groundEnergyMultiplier',
+          'sunAngleMax', 'sunCurve',
+        ], `environment sky of ${nodePath}`);
+        const skyMaterialLines: string[] = [];
+        if (sky.skyTopColor !== undefined) skyMaterialLines.push(`sky_top_color = ${sceneColor(sky.skyTopColor, `environment sky skyTopColor of ${nodePath}`)}`);
+        if (sky.skyHorizonColor !== undefined) skyMaterialLines.push(`sky_horizon_color = ${sceneColor(sky.skyHorizonColor, `environment sky skyHorizonColor of ${nodePath}`)}`);
+        if (sky.skyCurve !== undefined) skyMaterialLines.push(`sky_curve = ${formatSceneNumber(sceneFiniteNumber(sky.skyCurve, `environment sky skyCurve of ${nodePath}`, 0, 1))}`);
+        if (sky.skyEnergyMultiplier !== undefined) skyMaterialLines.push(`sky_energy_multiplier = ${formatSceneNumber(sceneFiniteNumber(sky.skyEnergyMultiplier, `environment sky skyEnergyMultiplier of ${nodePath}`, 0, 16))}`);
+        if (sky.groundBottomColor !== undefined) skyMaterialLines.push(`ground_bottom_color = ${sceneColor(sky.groundBottomColor, `environment sky groundBottomColor of ${nodePath}`)}`);
+        if (sky.groundHorizonColor !== undefined) skyMaterialLines.push(`ground_horizon_color = ${sceneColor(sky.groundHorizonColor, `environment sky groundHorizonColor of ${nodePath}`)}`);
+        if (sky.groundCurve !== undefined) skyMaterialLines.push(`ground_curve = ${formatSceneNumber(sceneFiniteNumber(sky.groundCurve, `environment sky groundCurve of ${nodePath}`, 0, 1))}`);
+        if (sky.groundEnergyMultiplier !== undefined) skyMaterialLines.push(`ground_energy_multiplier = ${formatSceneNumber(sceneFiniteNumber(sky.groundEnergyMultiplier, `environment sky groundEnergyMultiplier of ${nodePath}`, 0, 16))}`);
+        if (sky.sunAngleMax !== undefined) skyMaterialLines.push(`sun_angle_max = ${formatSceneNumber(sceneFiniteNumber(sky.sunAngleMax, `environment sky sunAngleMax of ${nodePath}`, 0, 180))}`);
+        if (sky.sunCurve !== undefined) skyMaterialLines.push(`sun_curve = ${formatSceneNumber(sceneFiniteNumber(sky.sunCurve, `environment sky sunCurve of ${nodePath}`, 0, 1))}`);
+        const skyMaterialId = addSubResource('ProceduralSkyMaterial', skyMaterialLines);
+        skyId = addSubResource('Sky', [`sky_material = SubResource("${skyMaterialId}")`]);
+      }
       const fogKeys = ['fogLightColor', 'fogLightEnergy', 'fogSunScatter', 'fogDensity', 'fogHeight', 'fogHeightDensity', 'fogAerialPerspective', 'fogSkyAffect'];
       if (environment.fogEnabled !== true && fogKeys.some(key => environment[key] !== undefined)) {
         throw new Error(`environment fog settings of ${nodePath} require fogEnabled`);
@@ -2120,10 +2155,10 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       const tonemapModes: Record<string, number> = { linear: 0, reinhard: 1, filmic: 2, aces: 3, agx: 4 };
       const glowBlendModes: Record<string, number> = { additive: 0, screen: 1, softlight: 2, replace: 3, mix: 4 };
       const environmentLines = [
-        'background_mode = 1',
-        `background_color = ${environment.backgroundColor === undefined ? 'Color(0.05, 0.07, 0.1, 1)' : sceneColor(environment.backgroundColor, `environment backgroundColor of ${nodePath}`)}`,
-        'ambient_light_source = 2',
-        `ambient_light_color = ${environment.ambientColor === undefined ? 'Color(1, 1, 1, 1)' : sceneColor(environment.ambientColor, `environment ambientColor of ${nodePath}`)}`,
+        skyId === null ? 'background_mode = 1' : 'background_mode = 2',
+        ...(skyId === null ? [`background_color = ${environment.backgroundColor === undefined ? 'Color(0.05, 0.07, 0.1, 1)' : sceneColor(environment.backgroundColor, `environment backgroundColor of ${nodePath}`)}`] : [`sky = SubResource("${skyId}")`]),
+        `ambient_light_source = ${ambientSources[ambientSource]}`,
+        ...(ambientSource === 'color' ? [`ambient_light_color = ${environment.ambientColor === undefined ? 'Color(1, 1, 1, 1)' : sceneColor(environment.ambientColor, `environment ambientColor of ${nodePath}`)}`] : []),
         `ambient_light_energy = ${formatSceneNumber(environment.ambientEnergy === undefined ? 0.6 : sceneFiniteNumber(environment.ambientEnergy, `environment ambientEnergy of ${nodePath}`, 0, 16))}`,
       ];
       if (environment.tonemapMode !== undefined) {
