@@ -56,6 +56,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/camera-rig-3d.gd` is a reusable follow-camera rig for Batch 6: attach it to a `Node3D` with a `Camera3D` child, set `targetPath` to the node to follow (for example the player `CharacterBody3D`), and the rig follows with exponential smoothing, keeps a fixed world offset, and looks at the target. It snaps to the target on `_ready` so the first frame is already framed correctly, and `add_shake(strength)` adds impact shake that decays to zero on its own. The rig was runtime-verified headless with the real Godot 4.7.2 binary: it snaps to the target plus offset, follows the target as it moves, and shake offsets the camera and then settles back to zero.
 
+### Health component template
+
+`godot-templates/health-component.gd` is a reusable health/damage component for Batch 6 combat: attach it to any `Node` (for example a `CharacterBody3D` enemy or the player) and it tracks health, applies damage with a short invulnerability window so one hit does not apply twice, heals, and emits `health_changed(current, maximum)`, `damaged(amount, from)`, `healed(amount)`, and `died` signals for other systems to listen to. It never frees its owner — connect `died` to whatever the game should do (death animation, loot drop, respawn, game-over screen). The component was runtime-verified headless with the real Godot 4.7.2 binary: damage reduces health and emits the signals, a second hit inside the invulnerability window is ignored, healing clamps at the maximum, and lethal damage emits `died` exactly once.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
