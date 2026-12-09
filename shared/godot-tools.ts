@@ -12,7 +12,7 @@ const object = (properties: Record<string, unknown>, required: string[]) => ({
 export const godotTools = [
   {
     name: 'openmotion_godot_create_project',
-    title: 'OpenGame · Create Godot Project',
+    title: 'OpenMotion · Create Godot Project',
     description: 'Create an isolated Godot 4.7 project using the Compatibility renderer. Stores projects in the workspace godot-projects folder, or OPENGAME_GODOT_PROJECTS_DIR when configured. Creates project.godot, main.tscn and scripts/main.gd. Does not run Godot or build an APK.',
     inputSchema: object({
       ...executionGateProperties,
@@ -23,21 +23,21 @@ export const godotTools = [
   },
   {
     name: 'openmotion_godot_get_project',
-    title: 'OpenGame · Get Godot Project',
+    title: 'OpenMotion · Get Godot Project',
     description: 'Read project metadata and a bounded relative file inventory. Hidden and cache folders are omitted.',
     inputSchema: object({ id: projectId }, ['id']),
     annotations: reads,
   },
   {
     name: 'openmotion_godot_read_file',
-    title: 'OpenGame · Read Godot File',
+    title: 'OpenMotion · Read Godot File',
     description: 'Read one UTF-8 source or configuration file by project-relative path. Hidden folders, traversal and symlinks are rejected.',
     inputSchema: object({ id: projectId, path: { type: 'string', minLength: 1, maxLength: 240 } }, ['id', 'path']),
     annotations: reads,
   },
   {
     name: 'openmotion_godot_write_files',
-    title: 'OpenGame · Write Godot Files',
+    title: 'OpenMotion · Write Godot Files',
     description: 'Create or replace 1–100 UTF-8 source files in a project. Supports Godot scenes, scripts, resources, shaders, GDExtension descriptors, C/C++ sources and headers, Python helpers, and common build files. Binary assets and compiled .so files are not accepted.',
     inputSchema: object({
       id: projectId,
@@ -54,7 +54,7 @@ export const godotTools = [
   },
   {
     name: 'openmotion_godot_build_scene',
-    title: 'OpenGame · Build Godot 2D Scene',
+    title: 'OpenMotion · Build Godot 2D Scene',
     description: 'Generate a deterministic Godot 4.7 2D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 2D node subset: transforms, visibility, z-index, script attachments as ExtResources, collision shapes as SubResources, Polygon2D/Line2D geometry, and Sprite2D textures. Referenced scripts and textures must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
@@ -93,7 +93,7 @@ export const godotTools = [
   },
   {
     name: 'openmotion_godot_build_scene_3d',
-    title: 'OpenGame · Build Godot 3D Scene',
+    title: 'OpenMotion · Build Godot 3D Scene',
     description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
@@ -208,7 +208,7 @@ export const godotTools = [
   },
   {
     name: 'openmotion_godot_import_asset',
-    title: 'OpenGame · Import Godot Asset',
+    title: 'OpenMotion · Import Godot Asset',
     description: 'Import one asset (PNG, JPEG, WebP, WAV, Ogg, or GLB model) from an absolute local file path on the OpenGame host into a Godot project. Validates the file signature or GLB container header and JSON chunk against its extension, copies it through the execution gate and journaled transaction, and returns its SHA-256 hash. Godot generates import metadata when the project is opened in the editor; this tool does not run the editor.',
     inputSchema: object({
       id: projectId,
@@ -220,7 +220,7 @@ export const godotTools = [
   },
   {
     name: 'openmotion_godot_install_android_arm64_extension',
-    title: 'OpenGame · Install Android ARM64 GDExtension',
+    title: 'OpenMotion · Install Android ARM64 GDExtension',
     description: 'Install a user-supplied Android ARM64 Debug and Release .so pair from local filesystem paths on the OpenGame host. Checks ELF64 little-endian AArch64 headers, copies the libraries into bin/android and generates a Godot 4.7 .gdextension descriptor. Does not compile the C++ sources or test loading in Godot.',
     inputSchema: object({
       id: projectId,
@@ -235,7 +235,7 @@ export const godotTools = [
   },
   {
     name: 'openmotion_godot_prepare_android_export',
-    title: 'OpenGame · Prepare Godot Android Export',
+    title: 'OpenMotion · Prepare Godot Android Export',
     description: 'Prepare a Godot 4.7 Android export preset without building an APK. Writes or updates the Android preset in export_presets.cfg (ARM64, package name, version code/name), ensures a project icon (generating a placeholder icon.svg when none exists), and optionally sets handheld orientation in project.godot, all through the execution gate and journaled transaction. Returns a static readiness report. Export templates, the Android SDK/JDK, release signing, and the actual APK/AAB export still require Godot editor verification; this tool never claims APK success.',
     inputSchema: object({
       id: projectId,
@@ -250,7 +250,7 @@ export const godotTools = [
   },
   {
     name: 'openmotion_godot_export_archive',
-    title: 'OpenGame · Export Godot Project Archive',
+    title: 'OpenMotion · Export Godot Project Archive',
     description: 'Export a revision-bound ZIP archive of a Godot project for handoff or backup. The archive contains the project files under a top-level project folder, excludes hidden editor cache and transaction directories, and is written to the workspace godot-archives folder with a SHA-256 checksum. Requires the execution gate and the exact current project revision; the project itself is not modified.',
     inputSchema: object({
       id: projectId,
@@ -260,7 +260,7 @@ export const godotTools = [
   },
   {
     name: 'openmotion_godot_validate_project',
-    title: 'OpenGame · Validate Godot Project',
+    title: 'OpenMotion · Validate Godot Project',
     description: 'Run static checks for project.godot, its main scene, scene resource references and declared Android ARM64 GDExtension library paths. Set runtime=true to also run headless Godot import and main-scene boot validation in a temporary copy when a Godot binary is configured with OPENGAME_GODOT_BIN or available as godot/godot4 on PATH; runtime validation records separate revision-bound evidence and reports unavailable when no binary can be used.',
     inputSchema: object({
       id: projectId,
