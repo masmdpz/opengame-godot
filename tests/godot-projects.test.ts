@@ -642,6 +642,61 @@ test('Godot structured 3D scene builder rejects invalid HUD control definitions'
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_hud.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits CSG shapes with materials', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'csg-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'csg-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'csg-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Block', type: 'CSGBox3D', csgSize: [2, 1, 1], material: { albedoColor: [0.2, 0.5, 0.8, 1] } },
+      { name: 'Ball', type: 'CSGSphere3D', position: [3, 0.5, 0], csgRadius: 0.5, radialSegments: 24, rings: 12 },
+      { name: 'Pillar', type: 'CSGCylinder3D', position: [-3, 1, 0], csgRadius: 0.3, csgHeight: 2, sides: 16 },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 5);
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), ['StandardMaterial3D']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'csg-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_1"\]\nalbedo_color = Color\(0\.2, 0\.5, 0\.8, 1\)/);
+  assert.match(scene.content, /\[node name="Block" type="CSGBox3D" parent="\."\]?\nsize = Vector3\(2, 1, 1\)\nmaterial = SubResource\("StandardMaterial3D_1"\)/);
+  assert.match(scene.content, /\[node name="Ball" type="CSGSphere3D" parent="\."\]?\ntransform = Transform3D\(1, 0, 0, 0, 1, 0, 0, 0, 1, 3, 0\.5, 0\)\nradial_segments = 24\nrings = 12/);
+  assert.match(scene.content, /\[node name="Pillar" type="CSGCylinder3D" parent="\."\]?\ntransform = Transform3D\(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 1, 0\)\nradius = 0\.3\nsides = 16/);
+  assert.doesNotMatch(scene.content, /height = 2/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid CSG definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-csg-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-csg-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-csg-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-csg-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_csg.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Block', type: 'CSGBox3D', csgRadius: 1 },
+  ]), /csgRadius is only supported on CSGSphere3D and CSGCylinder3D nodes: Block/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Ball', type: 'CSGSphere3D', csgHeight: 2 },
+  ]), /csgHeight is only supported on CSGCylinder3D nodes: Ball/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Ball', type: 'CSGSphere3D', radialSegments: 2 },
+  ]), /radialSegments of Ball must be an integer between 3 and 1024/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Pillar', type: 'CSGCylinder3D', sides: 2 },
+  ]), /sides of Pillar must be an integer between 3 and 1024/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, csgSize: [1, 1, 1] },
+  ]), /csgSize is only supported on CSGBox3D nodes: Box/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, material: { albedoColor: [1, 0, 0, 1] }, csgSize: [1, 1, 1] },
+  ]), /csgSize is only supported on CSGBox3D nodes: Box/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-csg-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_csg.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits Sprite3D billboarded textures', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'sprite3d-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'sprite3d-3d-game', ...plan.createGate }, workspace);

@@ -1049,14 +1049,17 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
+const CSG_TYPES = new Set(['CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D']);
 const UI_TYPES = new Set(['CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D', 'Sprite3D',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -1652,7 +1655,69 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.material !== undefined) lines.push(`surface_material_override/0 = SubResource("${buildMaterial(node.material, nodePath)}")`);
     } else {
       if (node.mesh !== undefined) throw new Error(`mesh is only supported on MeshInstance3D nodes: ${nodePath}`);
-      if (node.material !== undefined) throw new Error(`material is only supported on MeshInstance3D nodes: ${nodePath}`);
+      if (node.material !== undefined && !CSG_TYPES.has(type)) throw new Error(`material is only supported on MeshInstance3D and CSG nodes: ${nodePath}`);
+    }
+
+    if (CSG_TYPES.has(type)) {
+      if (type === 'CSGBox3D') {
+        if (node.csgSize !== undefined) {
+          const [x, y, z] = scenePositiveVector3(node.csgSize, `csgSize of ${nodePath}`);
+          if (x !== 1 || y !== 1 || z !== 1) lines.push(`size = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+        }
+      } else if (node.csgSize !== undefined) {
+        throw new Error(`csgSize is only supported on CSGBox3D nodes: ${nodePath}`);
+      }
+      if (type === 'CSGSphere3D' || type === 'CSGCylinder3D') {
+        if (node.csgRadius !== undefined) {
+          const radius = sceneFiniteNumber(node.csgRadius, `csgRadius of ${nodePath}`, 0.01, 100000);
+          if (radius !== 0.5) lines.push(`radius = ${formatSceneNumber(radius)}`);
+        }
+      } else if (node.csgRadius !== undefined) {
+        throw new Error(`csgRadius is only supported on CSGSphere3D and CSGCylinder3D nodes: ${nodePath}`);
+      }
+      if (type === 'CSGCylinder3D') {
+        if (node.csgHeight !== undefined) {
+          const height = sceneFiniteNumber(node.csgHeight, `csgHeight of ${nodePath}`, 0.01, 100000);
+          if (height !== 2) lines.push(`height = ${formatSceneNumber(height)}`);
+        }
+      } else if (node.csgHeight !== undefined) {
+        throw new Error(`csgHeight is only supported on CSGCylinder3D nodes: ${nodePath}`);
+      }
+      if (type === 'CSGSphere3D') {
+        if (node.radialSegments !== undefined) {
+          if (!Number.isInteger(node.radialSegments) || (node.radialSegments as number) < 3 || (node.radialSegments as number) > 1024) {
+            throw new Error(`radialSegments of ${nodePath} must be an integer between 3 and 1024`);
+          }
+          if (node.radialSegments !== 12) lines.push(`radial_segments = ${node.radialSegments}`);
+        }
+        if (node.rings !== undefined) {
+          if (!Number.isInteger(node.rings) || (node.rings as number) < 1 || (node.rings as number) > 1024) {
+            throw new Error(`rings of ${nodePath} must be an integer between 1 and 1024`);
+          }
+          if (node.rings !== 6) lines.push(`rings = ${node.rings}`);
+        }
+      } else {
+        if (node.radialSegments !== undefined) throw new Error(`radialSegments is only supported on CSGSphere3D nodes: ${nodePath}`);
+        if (node.rings !== undefined) throw new Error(`rings is only supported on CSGSphere3D nodes: ${nodePath}`);
+      }
+      if (type === 'CSGCylinder3D') {
+        if (node.sides !== undefined) {
+          if (!Number.isInteger(node.sides) || (node.sides as number) < 3 || (node.sides as number) > 1024) {
+            throw new Error(`sides of ${nodePath} must be an integer between 3 and 1024`);
+          }
+          if (node.sides !== 12) lines.push(`sides = ${node.sides}`);
+        }
+      } else if (node.sides !== undefined) {
+        throw new Error(`sides is only supported on CSGCylinder3D nodes: ${nodePath}`);
+      }
+      if (node.material !== undefined) lines.push(`material = SubResource("${buildMaterial(node.material, nodePath)}")`);
+    } else {
+      if (node.csgSize !== undefined) throw new Error(`csgSize is only supported on CSGBox3D nodes: ${nodePath}`);
+      if (node.csgRadius !== undefined) throw new Error(`csgRadius is only supported on CSGSphere3D and CSGCylinder3D nodes: ${nodePath}`);
+      if (node.csgHeight !== undefined) throw new Error(`csgHeight is only supported on CSGCylinder3D nodes: ${nodePath}`);
+      if (node.radialSegments !== undefined) throw new Error(`radialSegments is only supported on CSGSphere3D nodes: ${nodePath}`);
+      if (node.rings !== undefined) throw new Error(`rings is only supported on CSGSphere3D nodes: ${nodePath}`);
+      if (node.sides !== undefined) throw new Error(`sides is only supported on CSGCylinder3D nodes: ${nodePath}`);
     }
 
     if (type === 'CollisionShape3D') {
