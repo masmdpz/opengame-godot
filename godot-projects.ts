@@ -1049,7 +1049,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'AudioStreamPlayer', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D', 'FogVolume',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D', 'FogVolume', 'Path3D', 'PathFollow3D',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const CSG_TYPES = new Set(['CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D']);
@@ -1059,7 +1059,7 @@ const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D', 'FogVolume',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D', 'FogVolume', 'Path3D', 'PathFollow3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -2628,6 +2628,69 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     } else {
       if (node.fogSize !== undefined) throw new Error(`fogSize is only supported on FogVolume nodes: ${nodePath}`);
       if (node.fogMaterial !== undefined) throw new Error(`fogMaterial is only supported on FogVolume nodes: ${nodePath}`);
+    }
+
+    if (type === 'Path3D') {
+      if (node.curvePoints === undefined) throw new Error(`Path3D ${nodePath} requires curvePoints`);
+      if (!Array.isArray(node.curvePoints) || node.curvePoints.length < 2 || node.curvePoints.length > 64) {
+        throw new Error(`curvePoints of ${nodePath} must be an array of 2 to 64 curve points`);
+      }
+      // Curve3D serializes each point as three Vector3s (in handle, out handle,
+      // position) plus one tilt float per point, inside a _data dictionary.
+      const pointFloats: number[] = [];
+      const tiltFloats: number[] = [];
+      for (let pointIndex = 0; pointIndex < node.curvePoints.length; pointIndex += 1) {
+        const rawPoint = node.curvePoints[pointIndex];
+        if (typeof rawPoint !== 'object' || rawPoint === null || Array.isArray(rawPoint)) {
+          throw new Error(`curve point ${pointIndex} of ${nodePath} must be an object`);
+        }
+        const point = rawPoint as Record<string, unknown>;
+        assertSceneOnlyKeys(point, ['position', 'in', 'out', 'tilt'], `curve point ${pointIndex} of ${nodePath}`);
+        const position = sceneVector3(point.position, `position of curve point ${pointIndex} of ${nodePath}`);
+        const inHandle = point.in === undefined ? [0, 0, 0] : sceneVector3(point.in, `in handle of curve point ${pointIndex} of ${nodePath}`);
+        const outHandle = point.out === undefined ? [0, 0, 0] : sceneVector3(point.out, `out handle of curve point ${pointIndex} of ${nodePath}`);
+        const tilt = point.tilt === undefined ? 0 : sceneFiniteNumber(point.tilt, `tilt of curve point ${pointIndex} of ${nodePath}`, -360, 360);
+        pointFloats.push(...inHandle, ...outHandle, ...position);
+        tiltFloats.push(tilt);
+      }
+      const curveLines = [
+        `_data = {\n"points": PackedVector3Array(${pointFloats.map(formatSceneNumber).join(', ')}),\n"tilts": PackedFloat32Array(${tiltFloats.map(formatSceneNumber).join(', ')})\n}`,
+        `point_count = ${node.curvePoints.length}`,
+      ];
+      if (node.bakeInterval !== undefined) {
+        const bakeInterval = sceneFiniteNumber(node.bakeInterval, `bakeInterval of ${nodePath}`, 0, 10);
+        if (bakeInterval !== 0.2) curveLines.push(`bake_interval = ${formatSceneNumber(bakeInterval)}`);
+      }
+      const curveId = addSubResource('Curve3D', curveLines);
+      lines.push(`curve = SubResource("${curveId}")`);
+    } else {
+      if (node.curvePoints !== undefined) throw new Error(`curvePoints is only supported on Path3D nodes: ${nodePath}`);
+      if (node.bakeInterval !== undefined) throw new Error(`bakeInterval is only supported on Path3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'PathFollow3D') {
+      if (parentType === undefined || parentType !== 'Path3D') {
+        throw new Error(`PathFollow3D ${nodePath} must be a child of a Path3D node`);
+      }
+      if (node.progress !== undefined) {
+        const progress = sceneFiniteNumber(node.progress, `progress of ${nodePath}`, 0, 100000);
+        if (progress !== 0) lines.push(`progress = ${formatSceneNumber(progress)}`);
+      }
+      if (node.loop !== undefined) {
+        if (typeof node.loop !== 'boolean') throw new Error(`loop of ${nodePath} must be a boolean`);
+        if (!node.loop) lines.push('loop = false');
+      }
+      const rotationModes: Record<string, number> = { none: 0, y: 1, xy: 2, xyz: 3, oriented: 4 };
+      if (node.rotationMode !== undefined) {
+        if (typeof node.rotationMode !== 'string' || !(node.rotationMode in rotationModes)) {
+          throw new Error(`rotationMode of ${nodePath} must be none, y, xy, xyz, or oriented`);
+        }
+        if (rotationModes[node.rotationMode] !== 3) lines.push(`rotation_mode = ${rotationModes[node.rotationMode]}`);
+      }
+    } else {
+      if (node.progress !== undefined) throw new Error(`progress is only supported on PathFollow3D nodes: ${nodePath}`);
+      if (node.loop !== undefined) throw new Error(`loop is only supported on PathFollow3D nodes: ${nodePath}`);
+      if (node.rotationMode !== undefined) throw new Error(`rotationMode is only supported on PathFollow3D nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

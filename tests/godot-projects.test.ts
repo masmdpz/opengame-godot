@@ -1906,6 +1906,54 @@ test('Godot structured 3D scene builder rejects invalid FogVolume definitions', 
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_fogvolume.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits Path3D camera paths with PathFollow3D followers', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'path3d-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'path3d-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'path3d-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'CameraPath', type: 'Path3D', curvePoints: [{ position: [0, 2, 0], in: [0, 0, -1], out: [0, 0, 1] }, { position: [4, 2, 4], in: [-1, 0, 0], out: [1, 0, 0] }, { position: [8, 3, 0], in: [0, 0, 1], out: [0, 0, -1] }] },
+      { name: 'CameraRig', type: 'PathFollow3D', parent: 'CameraPath', progress: 1.5, rotationMode: 'oriented' },
+      { name: 'Camera', type: 'Camera3D', parent: 'CameraPath/CameraRig', current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'path3d-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="Curve3D" id="Curve3D_1"\]\n_data = \{\n"points": PackedVector3Array\(0, 0, -1, 0, 0, 1, 0, 2, 0, -1, 0, 0, 1, 0, 0, 4, 2, 4, 0, 0, 1, 0, 0, -1, 8, 3, 0\),\n"tilts": PackedFloat32Array\(0, 0, 0\)\n\}\npoint_count = 3/);
+  assert.match(scene.content, /\[node name="CameraPath" type="Path3D" parent="\."\]?\ncurve = SubResource\("Curve3D_1"\)/);
+  assert.match(scene.content, /\[node name="CameraRig" type="PathFollow3D" parent="CameraPath"\]\nprogress = 1\.5\nrotation_mode = 4/);
+  assert.doesNotMatch(scene.content, /bake_interval/);
+  assert.doesNotMatch(scene.content, /loop = false/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid Path3D definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-path3d-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-path3d-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-path3d-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-path3d-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_path3d.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'CameraPath', type: 'Path3D' },
+  ]), /Path3D CameraPath requires curvePoints/);
+  await assert.rejects(buildWithNodes([
+    { name: 'CameraPath', type: 'Path3D', curvePoints: [{ position: [0, 2, 0] }] },
+  ]), /curvePoints of CameraPath must be an array of 2 to 64 curve points/);
+  await assert.rejects(buildWithNodes([
+    { name: 'CameraRig', type: 'PathFollow3D', progress: 1.5 },
+  ]), /PathFollow3D CameraRig must be a child of a Path3D node/);
+  await assert.rejects(buildWithNodes([
+    { name: 'CameraPath', type: 'Path3D', curvePoints: [{ position: [0, 2, 0] }, { position: [4, 2, 4] }] },
+    { name: 'CameraRig', type: 'PathFollow3D', parent: 'CameraPath', rotationMode: 'spin' },
+  ]), /rotationMode of CameraPath\/CameraRig must be none, y, xy, xyz, or oriented/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-path3d-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_path3d.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits AudioStreamPlayer UI sounds', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'audio-2d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'audio-2d-game', ...plan.createGate }, workspace);
