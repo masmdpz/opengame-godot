@@ -1036,7 +1036,7 @@ function buildGodotScene(args: Record<string, unknown>) {
 const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer',
+  'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree',
 ]);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
@@ -1077,6 +1077,15 @@ function sceneAnimationTargetPath(playerPath: string, targetPath: string): strin
   const parts = [...Array.from({ length: from.length - common }, () => '..'), ...to.slice(common)];
   if (parts.length === 0) return '.';
   return parts.join('/');
+}
+
+function sceneRelativeNodePath(fromPath: string, toPath: string): string {
+  const from = fromPath === '' ? [] : fromPath.split('/');
+  const to = toPath === '' ? [] : toPath.split('/');
+  let common = 0;
+  while (common < from.length && common < to.length && from[common] === to[common]) common++;
+  const parts = [...Array.from({ length: from.length - common }, () => '..'), ...to.slice(common)];
+  return parts.length === 0 ? '.' : parts.join('/');
 }
 
 function scenePositiveVector3(value: unknown, label: string): [number, number, number] {
@@ -1300,6 +1309,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
   }
 
   const nodeTypeByPath = new Map<string, string>();
+  const animationPlayerAnimations = new Map<string, Set<string>>();
   const nodeSections: string[] = [];
   for (const raw of args.nodes) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each scene node must be an object');
@@ -1693,8 +1703,122 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         }
         lines.push(`autoplay = &"${node.autoplay}"`);
       }
+      animationPlayerAnimations.set(nodePath, animationNames);
     } else {
       if (node.animations !== undefined) throw new Error(`animations is only supported on AnimationPlayer nodes: ${nodePath}`);
+    }
+
+    if (type === 'AnimationTree') {
+      if (typeof node.animPlayer !== 'string' || node.animPlayer.length === 0 || node.animPlayer.length > 240) {
+        throw new Error(`AnimationTree ${nodePath} requires an animPlayer path`);
+      }
+      const playerPath = node.animPlayer;
+      const playerAnimations = animationPlayerAnimations.get(playerPath);
+      if (playerAnimations === undefined) {
+        throw new Error(`animPlayer ${playerPath} of ${nodePath} must be an AnimationPlayer declared before the AnimationTree`);
+      }
+      const stateMachine = sceneObject(node.stateMachine, `stateMachine of ${nodePath}`);
+      assertSceneOnlyKeys(stateMachine, ['states', 'transitions', 'conditions'], `stateMachine of ${nodePath}`);
+      if (!Array.isArray(stateMachine.states) || stateMachine.states.length < 1 || stateMachine.states.length > 32) {
+        throw new Error(`AnimationTree ${nodePath} requires 1 to 32 states`);
+      }
+      const stateNames = new Set<string>();
+      const stateMachineLines: string[] = [];
+      stateMachine.states.forEach((rawState, stateIndex) => {
+        const state = sceneObject(rawState, `state ${stateIndex} of ${nodePath}`);
+        assertSceneOnlyKeys(state, ['name', 'animation', 'position'], `state ${stateIndex} of ${nodePath}`);
+        const stateName = sceneNodeName(state.name, `name of state ${stateIndex} in ${nodePath}`);
+        if (stateName === 'Start') throw new Error(`State name Start is reserved in AnimationTree ${nodePath}`);
+        if (stateNames.has(stateName)) throw new Error(`Duplicate state name ${stateName} in AnimationTree ${nodePath}`);
+        stateNames.add(stateName);
+        const animationName = sceneNodeName(state.animation, `animation of state ${stateName} in ${nodePath}`);
+        if (!playerAnimations.has(animationName)) {
+          throw new Error(`Animation ${animationName} of state ${stateName} in ${nodePath} is not in the AnimationPlayer ${playerPath} library`);
+        }
+        const position = state.position === undefined
+          ? [stateIndex * 180, 0]
+          : sceneVector2(state.position, `position of state ${stateName} in ${nodePath}`);
+        stateMachineLines.push(`states/${stateName}/node = SubResource("${addSubResource('AnimationNodeAnimation', [`animation = &"${animationName}"`])}")`);
+        stateMachineLines.push(`states/${stateName}/position = Vector2(${formatSceneNumber(position[0])}, ${formatSceneNumber(position[1])})`);
+      });
+      if (!Array.isArray(stateMachine.transitions) || stateMachine.transitions.length < 1 || stateMachine.transitions.length > 64) {
+        throw new Error(`AnimationTree ${nodePath} requires 1 to 64 transitions`);
+      }
+      const conditions = new Map<string, boolean>();
+      if (stateMachine.conditions !== undefined) {
+        const rawConditions = sceneObject(stateMachine.conditions, `conditions of ${nodePath}`);
+        for (const [name, value] of Object.entries(rawConditions)) {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`Condition ${name} of ${nodePath} must be a valid parameter name`);
+          if (typeof value !== 'boolean') throw new Error(`Condition ${name} of ${nodePath} must be a boolean`);
+          conditions.set(name, value);
+        }
+      }
+      const advanceModes: Record<string, number> = { disabled: 0, manual: 1, auto: 2 };
+      const switchModes: Record<string, number> = { immediate: 0, sync: 1, atEnd: 2 };
+      const transitionParts: string[] = [];
+      const seenTransitions = new Set<string>();
+      let startCount = 0;
+      stateMachine.transitions.forEach((rawTransition, transitionIndex) => {
+        const transition = sceneObject(rawTransition, `transition ${transitionIndex} of ${nodePath}`);
+        assertSceneOnlyKeys(transition, ['from', 'to', 'xfadeTime', 'advanceMode', 'advanceCondition', 'switchMode', 'priority'], `transition ${transitionIndex} of ${nodePath}`);
+        const from = sceneNodeName(transition.from, `from of transition ${transitionIndex} in ${nodePath}`);
+        const to = sceneNodeName(transition.to, `to of transition ${transitionIndex} in ${nodePath}`);
+        if (from !== 'Start' && !stateNames.has(from)) throw new Error(`Transition ${transitionIndex} of ${nodePath} starts from unknown state ${from}`);
+        if (!stateNames.has(to)) throw new Error(`Transition ${transitionIndex} of ${nodePath} ends at unknown state ${to}`);
+        if (from === 'Start') startCount++;
+        if (from === to) throw new Error(`Transition ${transitionIndex} of ${nodePath} cannot start and end at ${from}`);
+        const transitionKey = `${from}->${to}`;
+        if (seenTransitions.has(transitionKey)) throw new Error(`Duplicate transition ${from} -> ${to} in AnimationTree ${nodePath}`);
+        seenTransitions.add(transitionKey);
+        const transitionLines: string[] = [];
+        if (transition.xfadeTime !== undefined) {
+          transitionLines.push(`xfade_time = ${formatSceneNumber(sceneFiniteNumber(transition.xfadeTime, `xfadeTime of transition ${transitionIndex} in ${nodePath}`, 0, 60))}`);
+        }
+        // A Start transition must fire for playback to begin, so it defaults
+        // to auto when the author does not set an advance mode.
+        const advanceMode = transition.advanceMode === undefined && from === 'Start' ? 'auto' : transition.advanceMode;
+        if (advanceMode !== undefined) {
+          if (typeof advanceMode !== 'string' || !(advanceMode in advanceModes)) {
+            throw new Error(`advanceMode of transition ${transitionIndex} in ${nodePath} must be disabled, manual, or auto`);
+          }
+          if (advanceModes[advanceMode] !== 0) transitionLines.push(`advance_mode = ${advanceModes[advanceMode]}`);
+        }
+        if (transition.advanceCondition !== undefined) {
+          if (typeof transition.advanceCondition !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(transition.advanceCondition)) {
+            throw new Error(`advanceCondition of transition ${transitionIndex} in ${nodePath} must be a valid parameter name`);
+          }
+          transitionLines.push(`advance_condition = &"${transition.advanceCondition}"`);
+          if (!conditions.has(transition.advanceCondition)) conditions.set(transition.advanceCondition, false);
+        }
+        if (transition.switchMode !== undefined) {
+          if (typeof transition.switchMode !== 'string' || !(transition.switchMode in switchModes)) {
+            throw new Error(`switchMode of transition ${transitionIndex} in ${nodePath} must be immediate, sync, or atEnd`);
+          }
+          if (switchModes[transition.switchMode] !== 0) transitionLines.push(`switch_mode = ${switchModes[transition.switchMode]}`);
+        }
+        if (transition.priority !== undefined) {
+          if (!Number.isInteger(transition.priority) || (transition.priority as number) < 0) {
+            throw new Error(`priority of transition ${transitionIndex} in ${nodePath} must be a non-negative integer`);
+          }
+          if (transition.priority !== 1) transitionLines.push(`priority = ${transition.priority}`);
+        }
+        transitionParts.push(`"${from}"`, `"${to}"`, `SubResource("${addSubResource('AnimationNodeStateMachineTransition', transitionLines)}")`);
+      });
+      if (startCount !== 1) throw new Error(`AnimationTree ${nodePath} requires exactly one transition from Start`);
+      stateMachineLines.push(`transitions = [${transitionParts.join(', ')}]`);
+      lines.push(`tree_root = SubResource("${addSubResource('AnimationNodeStateMachine', stateMachineLines)}")`);
+      lines.push(`anim_player = NodePath("${sceneRelativeNodePath(nodePath, playerPath)}")`);
+      for (const [name, value] of [...conditions.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+        lines.push(`parameters/conditions/${name} = ${value}`);
+      }
+      if (node.active !== undefined) {
+        if (typeof node.active !== 'boolean') throw new Error(`active of ${nodePath} must be a boolean`);
+        if (!node.active) lines.push('active = false');
+      }
+    } else {
+      if (node.animPlayer !== undefined) throw new Error(`animPlayer is only supported on AnimationTree nodes: ${nodePath}`);
+      if (node.active !== undefined) throw new Error(`active is only supported on AnimationTree nodes: ${nodePath}`);
+      if (node.stateMachine !== undefined) throw new Error(`stateMachine is only supported on AnimationTree nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

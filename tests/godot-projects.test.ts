@@ -585,6 +585,136 @@ test('Godot structured 3D scene builder rejects invalid AnimationPlayer definiti
   );
 }));
 
+test('Godot structured 3D scene builder emits AnimationTree state machines over an AnimationPlayer library', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'animation-tree-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'animation-tree-3d-game', ...plan.createGate }, workspace);
+  const nodes = [
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, material: { albedoColor: [0.8, 0.3, 0.2], roughness: 0.5 } },
+    {
+      name: 'AnimPlayer', type: 'AnimationPlayer',
+      animations: [
+        { name: 'idle', length: 1, loopMode: 'linear', tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 1, 0] }] }] },
+        { name: 'walk', length: 1, loopMode: 'linear', tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 1, 0] }, { time: 1, value: [2, 1, 0] }] }] },
+      ],
+    },
+    {
+      name: 'AnimTree', type: 'AnimationTree', animPlayer: 'AnimPlayer',
+      stateMachine: {
+        states: [
+          { name: 'idle', animation: 'idle' },
+          { name: 'walk', animation: 'walk', position: [180, 0] },
+        ],
+        transitions: [
+          { from: 'Start', to: 'idle' },
+          { from: 'idle', to: 'walk', xfadeTime: 0.2, advanceMode: 'auto', advanceCondition: 'walk', switchMode: 'sync', priority: 2 },
+        ],
+        conditions: { walk: false },
+      },
+    },
+  ];
+  const buildGate = await plan.gate('build');
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-tree-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace) as any;
+  assert.equal(built.scenePath, 'main.tscn');
+  assert.equal(built.nodeCount, 4);
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), [
+    'BoxMesh', 'StandardMaterial3D', 'Animation', 'Animation', 'AnimationLibrary',
+    'AnimationNodeAnimation', 'AnimationNodeAnimation',
+    'AnimationNodeStateMachineTransition', 'AnimationNodeStateMachineTransition',
+    'AnimationNodeStateMachine',
+  ]);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'animation-tree-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="AnimationNodeAnimation" id="AnimationNodeAnimation_6"\]\nanimation = &"idle"/);
+  assert.match(scene.content, /\[sub_resource type="AnimationNodeStateMachineTransition" id="AnimationNodeStateMachineTransition_8"\]\nadvance_mode = 2/);
+  assert.match(scene.content, /\[sub_resource type="AnimationNodeStateMachineTransition" id="AnimationNodeStateMachineTransition_9"\]\nxfade_time = 0\.2\nadvance_mode = 2\nadvance_condition = &"walk"\nswitch_mode = 1\npriority = 2/);
+  assert.match(scene.content, /\[sub_resource type="AnimationNodeStateMachine" id="AnimationNodeStateMachine_10"\]\nstates\/idle\/node = SubResource\("AnimationNodeAnimation_6"\)\nstates\/idle\/position = Vector2\(0, 0\)\nstates\/walk\/node = SubResource\("AnimationNodeAnimation_7"\)\nstates\/walk\/position = Vector2\(180, 0\)\ntransitions = \["Start", "idle", SubResource\("AnimationNodeStateMachineTransition_8"\), "idle", "walk", SubResource\("AnimationNodeStateMachineTransition_9"\)\]/);
+  assert.match(scene.content, /\[node name="AnimTree" type="AnimationTree" parent="\."\]\ntree_root = SubResource\("AnimationNodeStateMachine_10"\)\nanim_player = NodePath\("\.\.\/AnimPlayer"\)\nparameters\/conditions\/walk = false/);
+
+  const replayed = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-tree-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace) as any;
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.revision, built.revision);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'animation-tree-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects invalid AnimationTree definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'animation-tree-invalid-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'animation-tree-invalid-game', ...plan.createGate }, workspace);
+  const build = async (nodes: unknown[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-tree-invalid-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace);
+  const box = { name: 'Box', type: 'MeshInstance3D', mesh: { kind: 'box', size: [1, 1, 1] } };
+  const player = {
+    name: 'AnimPlayer', type: 'AnimationPlayer',
+    animations: [
+      { name: 'idle', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }] }] },
+      { name: 'walk', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [1, 0, 0] }] }] },
+    ],
+  };
+  const tree = (stateMachine: unknown, extra: Record<string, unknown> = {}) => ({
+    name: 'AnimTree', type: 'AnimationTree', animPlayer: 'AnimPlayer', stateMachine, ...extra,
+  });
+  const validMachine = {
+    states: [{ name: 'idle', animation: 'idle' }, { name: 'walk', animation: 'walk' }],
+    transitions: [
+      { from: 'Start', to: 'idle' },
+      { from: 'idle', to: 'walk', advanceMode: 'auto', advanceCondition: 'walk' },
+    ],
+  };
+  await assert.rejects(
+    build([box, player, tree(validMachine, { animPlayer: 'Box' })]),
+    /must be an AnimationPlayer declared before the AnimationTree/,
+  );
+  await assert.rejects(
+    build([box, tree(validMachine), player]),
+    /must be an AnimationPlayer declared before the AnimationTree/,
+  );
+  await assert.rejects(
+    build([box, player, tree({ ...validMachine, states: [{ name: 'idle', animation: 'idle' }, { name: 'walk', animation: 'missing' }] })]),
+    /is not in the AnimationPlayer AnimPlayer library/,
+  );
+  await assert.rejects(
+    build([box, player, tree({ ...validMachine, transitions: [{ from: 'idle', to: 'walk' }] })]),
+    /requires exactly one transition from Start/,
+  );
+  await assert.rejects(
+    build([box, player, tree({ ...validMachine, transitions: [{ from: 'Start', to: 'idle' }, { from: 'Start', to: 'walk' }, { from: 'idle', to: 'walk' }] })]),
+    /requires exactly one transition from Start/,
+  );
+  await assert.rejects(
+    build([box, player, tree({ ...validMachine, transitions: [{ from: 'Start', to: 'idle' }, { from: 'missing', to: 'walk' }] })]),
+    /starts from unknown state missing/,
+  );
+  await assert.rejects(
+    build([box, player, tree({ ...validMachine, transitions: [{ from: 'Start', to: 'idle' }, { from: 'idle', to: 'missing' }] })]),
+    /ends at unknown state missing/,
+  );
+  await assert.rejects(
+    build([box, player, tree({ ...validMachine, transitions: [{ from: 'Start', to: 'idle' }, { from: 'idle', to: 'idle' }] })]),
+    /cannot start and end at idle/,
+  );
+  await assert.rejects(
+    build([box, player, tree({ ...validMachine, transitions: [{ from: 'Start', to: 'idle' }, { from: 'idle', to: 'walk' }, { from: 'idle', to: 'walk' }] })]),
+    /Duplicate transition idle -> walk/,
+  );
+  await assert.rejects(
+    build([box, player, tree({ ...validMachine, states: [{ name: 'Start', animation: 'idle' }] })]),
+    /State name Start is reserved/,
+  );
+  await assert.rejects(
+    build([{ ...box, animPlayer: 'AnimPlayer', stateMachine: validMachine }]),
+    /animPlayer is only supported on AnimationTree nodes/,
+  );
+}));
+
 test('Godot structured 3D scene builder emits textured materials with normal, emission, and UV settings', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'material-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'material-3d-game', ...plan.createGate }, workspace);

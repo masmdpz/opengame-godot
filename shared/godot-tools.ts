@@ -94,7 +94,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_build_scene_3d',
     title: 'OpenMotion · Build Godot 3D Scene',
-    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), AnimationTree state machines over an AnimationPlayer library with condition-driven transitions, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
@@ -106,7 +106,7 @@ export const godotTools = [
         type: 'array', minItems: 0, maxItems: 200,
         items: object({
           name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$' },
-          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer'] },
+          type: { type: 'string', enum: ['Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D', 'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree'] },
           parent: { type: 'string', minLength: 1, maxLength: 240, description: 'Root-relative parent path: "." for the root, or a previously declared node path such as "Player" or "Player/Visual". Defaults to ".".' },
           position: vector3,
           rotation: { ...vector3, description: 'Euler rotation in radians as [x, y, z].' },
@@ -228,6 +228,34 @@ export const godotTools = [
               },
             }, ['name', 'length', 'tracks']),
           },
+          animPlayer: { type: 'string', minLength: 1, maxLength: 240, description: 'AnimationTree player path; root-relative path of the AnimationPlayer node, for example "AnimPlayer". The player must be declared before the AnimationTree.' },
+          active: { type: 'boolean', description: 'AnimationTree active state; defaults to true.' },
+          stateMachine: object({
+            states: {
+              type: 'array', minItems: 1, maxItems: 32,
+              items: object({
+                name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$', description: 'State name; "Start" is reserved for the entry transition.' },
+                animation: { type: 'string', minLength: 1, maxLength: 64, description: 'Animation name from the referenced AnimationPlayer library.' },
+                position: { ...vector2, description: 'Editor graph position as [x, y]; defaults to an automatic layout.' },
+              }, ['name', 'animation']),
+            },
+            transitions: {
+              type: 'array', minItems: 1, maxItems: 64,
+              items: object({
+                from: { type: 'string', minLength: 1, maxLength: 64, description: 'Source state name, or "Start" for the entry transition.' },
+                to: { type: 'string', minLength: 1, maxLength: 64, description: 'Destination state name.' },
+                xfadeTime: { type: 'number', minimum: 0, maximum: 60, description: 'Crossfade time in seconds; defaults to 0.' },
+                advanceMode: { type: 'string', enum: ['disabled', 'manual', 'auto'], description: 'Transition advance mode; defaults to disabled, except the Start transition which defaults to auto so playback begins.' },
+                advanceCondition: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z_][A-Za-z0-9_]*$', description: 'Tree parameter name that triggers an automatic transition.' },
+                switchMode: { type: 'string', enum: ['immediate', 'sync', 'atEnd'], description: 'Transition switch mode; defaults to immediate.' },
+                priority: { type: 'integer', minimum: 0, description: 'Transition priority; defaults to 1.' },
+              }, ['from', 'to']),
+            },
+            conditions: {
+              type: 'object', properties: {}, additionalProperties: { type: 'boolean' },
+              description: 'Default values for transition condition parameters; conditions not listed default to false.',
+            },
+          }, ['states', 'transitions']),
         }, ['name', 'type']),
       },
     }, ['id', 'scenePath', 'rootName', 'rootType', 'nodes', ...executionGateRequired]),
