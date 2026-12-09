@@ -120,6 +120,9 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.curvePoints);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.rotationMode.enum, ['none', 'y', 'xy', 'xyz', 'oriented']);
   assert.ok(tool.description.includes('Path3D camera paths and PathFollow3D path followers'), 'tool description mentions Path3D');
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.cameraAttributes);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.cameraAttributes.properties.exposureAperture);
+  assert.ok(tool.description.includes('Camera3D physical camera attributes'), 'tool description mentions camera attributes');
   assert.deepEqual(environment.properties.tonemapMode.enum, ['linear', 'reinhard', 'filmic', 'aces', 'agx']);
   assert.deepEqual(environment.properties.glowBlendMode.enum, ['additive', 'screen', 'softlight', 'replace', 'mix']);
   assert.ok(tool.description.includes('WorldEnvironment settings (background color or procedural sky, ambient light, fog, glow, and tonemapping)'), 'tool description mentions the extended environment settings');

@@ -1954,6 +1954,45 @@ test('Godot structured 3D scene builder rejects invalid Path3D definitions', () 
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_path3d.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits Camera3D physical camera attributes', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'cameraattrs-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'cameraattrs-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'cameraattrs-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true, fov: 60, cameraAttributes: { exposureAperture: 2.8, exposureShutterSpeed: 125, exposureSensitivity: 400, frustumFocusDistance: 5, frustumFocalLength: 50, autoExposureEnabled: true } },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 2);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'cameraattrs-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="CameraAttributesPhysical" id="CameraAttributesPhysical_1"\]\nexposure_sensitivity = 400\nauto_exposure_enabled = true\nfrustum_focus_distance = 5\nfrustum_focal_length = 50\nexposure_aperture = 2\.8\nexposure_shutter_speed = 125/);
+  assert.match(scene.content, /\[node name="Camera" type="Camera3D" parent="\."\]?[\s\S]*current = true\nfov = 60\nattributes = SubResource\("CameraAttributesPhysical_1"\)/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid camera attributes', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-cameraattrs-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-cameraattrs-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-cameraattrs-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-cameraattrs-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_cameraattrs.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], cameraAttributes: { exposureAperture: 100 } },
+  ]), /exposureAperture of Camera must be a finite number between 0 and 64/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], cameraAttributes: { autoExposureEnabled: 'yes' } },
+  ]), /autoExposureEnabled of Camera must be a boolean/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, cameraAttributes: { exposureAperture: 2.8 } },
+  ]), /cameraAttributes is only supported on Camera3D nodes: Box/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-cameraattrs-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_cameraattrs.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits AudioStreamPlayer UI sounds', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'audio-2d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'audio-2d-game', ...plan.createGate }, workspace);

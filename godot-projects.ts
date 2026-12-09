@@ -1758,11 +1758,70 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (far <= near) throw new Error(`far of ${nodePath} must be greater than near`);
       if (node.near !== undefined) lines.push(`near = ${formatSceneNumber(near)}`);
       if (node.far !== undefined) lines.push(`far = ${formatSceneNumber(far)}`);
+      if (node.cameraAttributes !== undefined) {
+        const attrs = sceneObject(node.cameraAttributes, `cameraAttributes of ${nodePath}`);
+        assertSceneOnlyKeys(attrs, ['exposureSensitivity', 'exposureMultiplier', 'autoExposureEnabled', 'autoExposureScale', 'autoExposureSpeed', 'frustumFocusDistance', 'frustumFocalLength', 'frustumNear', 'frustumFar', 'exposureAperture', 'exposureShutterSpeed', 'autoExposureMinEv', 'autoExposureMaxEv'], `cameraAttributes of ${nodePath}`);
+        const attrLines: string[] = [];
+        if (attrs.exposureSensitivity !== undefined) {
+          const value = sceneFiniteNumber(attrs.exposureSensitivity, `exposureSensitivity of ${nodePath}`, 0, 100000);
+          if (value !== 100) attrLines.push(`exposure_sensitivity = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.exposureMultiplier !== undefined) {
+          const value = sceneFiniteNumber(attrs.exposureMultiplier, `exposureMultiplier of ${nodePath}`, 0, 16);
+          if (value !== 1) attrLines.push(`exposure_multiplier = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.autoExposureEnabled !== undefined) {
+          if (typeof attrs.autoExposureEnabled !== 'boolean') throw new Error(`autoExposureEnabled of ${nodePath} must be a boolean`);
+          if (attrs.autoExposureEnabled) attrLines.push('auto_exposure_enabled = true');
+        }
+        if (attrs.autoExposureScale !== undefined) {
+          const value = sceneFiniteNumber(attrs.autoExposureScale, `autoExposureScale of ${nodePath}`, 0, 1);
+          if (value !== 0.4) attrLines.push(`auto_exposure_scale = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.autoExposureSpeed !== undefined) {
+          const value = sceneFiniteNumber(attrs.autoExposureSpeed, `autoExposureSpeed of ${nodePath}`, 0, 1);
+          if (value !== 0.5) attrLines.push(`auto_exposure_speed = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.frustumFocusDistance !== undefined) {
+          const value = sceneFiniteNumber(attrs.frustumFocusDistance, `frustumFocusDistance of ${nodePath}`, 0, 10000);
+          if (value !== 10) attrLines.push(`frustum_focus_distance = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.frustumFocalLength !== undefined) {
+          const value = sceneFiniteNumber(attrs.frustumFocalLength, `frustumFocalLength of ${nodePath}`, 0, 400);
+          if (value !== 35) attrLines.push(`frustum_focal_length = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.frustumNear !== undefined) {
+          const value = sceneFiniteNumber(attrs.frustumNear, `frustumNear of ${nodePath}`, 0, 10000);
+          if (value !== 0.05) attrLines.push(`frustum_near = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.frustumFar !== undefined) {
+          const value = sceneFiniteNumber(attrs.frustumFar, `frustumFar of ${nodePath}`, 0, 100000);
+          if (value !== 4000) attrLines.push(`frustum_far = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.exposureAperture !== undefined) {
+          const value = sceneFiniteNumber(attrs.exposureAperture, `exposureAperture of ${nodePath}`, 0, 64);
+          if (value !== 16) attrLines.push(`exposure_aperture = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.exposureShutterSpeed !== undefined) {
+          const value = sceneFiniteNumber(attrs.exposureShutterSpeed, `exposureShutterSpeed of ${nodePath}`, 0, 10000);
+          if (value !== 100) attrLines.push(`exposure_shutter_speed = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.autoExposureMinEv !== undefined) {
+          const value = sceneFiniteNumber(attrs.autoExposureMinEv, `autoExposureMinEv of ${nodePath}`, -20, 20);
+          if (value !== -8) attrLines.push(`auto_exposure_min_exposure_value = ${formatSceneNumber(value)}`);
+        }
+        if (attrs.autoExposureMaxEv !== undefined) {
+          const value = sceneFiniteNumber(attrs.autoExposureMaxEv, `autoExposureMaxEv of ${nodePath}`, -20, 20);
+          if (value !== 10) attrLines.push(`auto_exposure_max_exposure_value = ${formatSceneNumber(value)}`);
+        }
+        lines.push(`attributes = SubResource("${addSubResource('CameraAttributesPhysical', attrLines)}")`);
+      }
     } else {
       if (node.current !== undefined) throw new Error(`current is only supported on Camera3D nodes: ${nodePath}`);
       if (node.fov !== undefined) throw new Error(`fov is only supported on Camera3D nodes: ${nodePath}`);
       if (node.near !== undefined) throw new Error(`near is only supported on Camera3D nodes: ${nodePath}`);
       if (node.far !== undefined) throw new Error(`far is only supported on Camera3D nodes: ${nodePath}`);
+      if (node.cameraAttributes !== undefined) throw new Error(`cameraAttributes is only supported on Camera3D nodes: ${nodePath}`);
     }
 
     if (LIGHT_3D_TYPES.has(type)) {
