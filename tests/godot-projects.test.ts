@@ -493,6 +493,7 @@ test('Godot structured 3D scene builder emits fog, glow, and tonemap environment
           fogDensity: 0.01, fogHeight: 10, fogHeightDensity: 0.02, fogAerialPerspective: 0.5, fogSkyAffect: 0.7,
           glowEnabled: true, glowIntensity: 0.8, glowStrength: 1.2, glowBloom: 0.1, glowBlendMode: 'screen',
           tonemapMode: 'aces', tonemapExposure: 1.1, tonemapWhite: 0.9,
+          adjustmentEnabled: true, adjustmentBrightness: 1.1, adjustmentContrast: 1.2, adjustmentSaturation: 0.9,
         },
       },
       { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
@@ -501,7 +502,7 @@ test('Godot structured 3D scene builder emits fog, glow, and tonemap environment
   assert.deepEqual(built.subResources.map((resource: any) => resource.type), ['BoxMesh', 'Environment']);
 
   const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'environment-3d-game', path: 'main.tscn' }, workspace) as any;
-  assert.match(scene.content, /\[sub_resource type="Environment" id="Environment_2"\]\nbackground_mode = 1\nbackground_color = Color\(0\.05, 0\.07, 0\.1, 1\)\nambient_light_source = 2\nambient_light_color = Color\(0\.8, 0\.9, 1, 1\)\nambient_light_energy = 0\.7\ntonemap_mode = 3\ntonemap_exposure = 1\.1\ntonemap_white = 0\.9\nglow_enabled = true\nglow_intensity = 0\.8\nglow_strength = 1\.2\nglow_bloom = 0\.1\nglow_blend_mode = 1\nfog_enabled = true\nfog_light_color = Color\(0\.7, 0\.8, 0\.9, 1\)\nfog_light_energy = 0\.8\nfog_sun_scatter = 0\.3\nfog_density = 0\.01\nfog_aerial_perspective = 0\.5\nfog_sky_affect = 0\.7\nfog_height = 10\nfog_height_density = 0\.02/);
+  assert.match(scene.content, /\[sub_resource type="Environment" id="Environment_2"\]\nbackground_mode = 1\nbackground_color = Color\(0\.05, 0\.07, 0\.1, 1\)\nambient_light_source = 2\nambient_light_color = Color\(0\.8, 0\.9, 1, 1\)\nambient_light_energy = 0\.7\ntonemap_mode = 3\ntonemap_exposure = 1\.1\ntonemap_white = 0\.9\nglow_enabled = true\nglow_intensity = 0\.8\nglow_strength = 1\.2\nglow_bloom = 0\.1\nglow_blend_mode = 1\nfog_enabled = true\nfog_light_color = Color\(0\.7, 0\.8, 0\.9, 1\)\nfog_light_energy = 0\.8\nfog_sun_scatter = 0\.3\nfog_density = 0\.01\nfog_aerial_perspective = 0\.5\nfog_sky_affect = 0\.7\nfog_height = 10\nfog_height_density = 0\.02\nadjustment_enabled = true\nadjustment_brightness = 1\.1\nadjustment_contrast = 1\.2\nadjustment_saturation = 0\.9/);
 
   const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'environment-3d-game', ...await plan.gate('validate') }, workspace) as any;
   assert.equal(validation.ok, true, validation.errors.join('; '));
@@ -970,6 +971,7 @@ test('Godot structured 3D scene builder rejects fog and glow settings without th
   }, workspace);
   await assert.rejects(buildWithEnvironment({ fogDensity: 0.02 }), /environment fog settings of Environment require fogEnabled/);
   await assert.rejects(buildWithEnvironment({ glowIntensity: 1 }), /environment glow settings of Environment require glowEnabled/);
+  await assert.rejects(buildWithEnvironment({ adjustmentBrightness: 1.1 }), /environment adjustment settings of Environment require adjustmentEnabled/);
   await assert.rejects(buildWithEnvironment({ fogEnabled: true, tonemapMode: 'vivid' }), /environment tonemapMode of Environment must be linear, reinhard, filmic, aces, or agx/);
   await assert.rejects(buildWithEnvironment({ glowEnabled: true, glowBlendMode: 'neon' }), /environment glowBlendMode of Environment must be additive, screen, softlight, replace, or mix/);
   await assert.rejects(buildWithEnvironment({ fogEnabled: true, fogDensity: 2 }), /environment fogDensity of Environment must be a finite number between 0 and 1/);
