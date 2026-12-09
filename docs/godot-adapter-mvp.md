@@ -100,6 +100,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/enemy-ai-3d.gd` is a reusable enemy AI state machine for Batch 6 NPC behavior: attach it to a `CharacterBody3D` and it cycles through PATROL (walks `Marker3D` waypoints in a sibling `Waypoints` container), CHASE (moves toward the player within `detect_range`), and ATTACK (faces the player and emits `attacked` every `attack_cooldown` seconds within `attack_range`), returning to PATROL when the player leaves `lose_range`. `state_changed(old_state, new_state)` lets a HUD, an `AnimationTree`, or a sound cue follow the AI. Combat damage is separate: connect `attacked` to the player's HealthComponent or to the AudioManager. The AI was runtime-verified headless with the real Godot 4.7.2 binary: with the player far away it patrols, moving the player inside `detect_range` switches it to chase, inside `attack_range` it attacks on cooldown, and moving the player away returns it to patrol.
 
+### Event trigger template
+
+`godot-templates/event-trigger-3d.gd` is a reusable gameplay event trigger for Batch 6 level design: attach it to an `Area3D` with a `CollisionShape3D` child defining the zone, and it emits `triggered(body)` when a physics body enters and `exited(body)` when one leaves. With `one_shot` (default true) it fires once and then stops monitoring until `reset()` is called — the right shape for cutscenes, quest updates, checkpoints, and one-time pickups; with `one_shot` false it fires on every entry. Connect `triggered` to gameplay code (start a DialogueRunner, advance a quest objective, spawn enemies, play a sound). The trigger was runtime-verified headless with the real Godot 4.7.2 binary: a body entering the zone fires once, leaving and re-entering does not fire again while one-shot, and after `reset()` it fires again.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
