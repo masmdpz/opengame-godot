@@ -2,7 +2,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, chmod } from 'node:fs/promis
 import path from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { nativeComponents, runFile, sha256, writeAtomic, writeJSON } from './runtime-assets.mjs';
+import { nativeComponents, resolveNpmCli, runFile, sha256, writeAtomic, writeJSON } from './runtime-assets.mjs';
 import assert from 'node:assert/strict';
 import { PUPPETEER_REVISIONS } from 'puppeteer-core';
 import { releaseProfile } from '../shared/mcp-registry.ts';
@@ -157,7 +157,8 @@ export async function packageNpm(output = path.join(root, 'dist/npm-local'), ver
     if (bundleRuntime) {
       assert(Object.values(runtime.targets).some(target => target.platform === process.platform && target.arch === process.arch),
         'Build prebuilt npm dependencies on a supported target machine');
-      const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+      const npm = await resolveNpmCli();
+      assert(npm, 'npm was not found next to ' + process.execPath + ' or on PATH');
       await runFile(process.execPath, [npm, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: application });
       await removeDependencySourceMaps(path.join(application, 'node_modules'));
       bundledDependencies = { platform: process.platform, arch: process.arch,
@@ -181,7 +182,8 @@ export async function packageNpm(output = path.join(root, 'dist/npm-local'), ver
     await mkdir(path.join(installer, 'payload'));
     await cp(archive, path.join(installer, 'payload', path.basename(archive)));
     await writeJSON(path.join(installer, 'payload/release-npm.json'), manifest);
-    const npm = process.env.npm_execpath || path.join(path.dirname(process.execPath), process.platform === 'win32' ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+    const npm = await resolveNpmCli();
+    assert(npm, 'npm was not found next to ' + process.execPath + ' or on PATH');
     const packed = JSON.parse(await runFile(process.execPath, [npm, 'pack', '--json', '--ignore-scripts', '--pack-destination', output], { cwd: installer }))[0];
     const installerFile = path.join(output, packed.filename);
     manifest.installer = { version, url: './' + packed.filename, sha256: await sha256(installerFile) };

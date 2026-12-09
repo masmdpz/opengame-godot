@@ -30,6 +30,7 @@ import { attributedEntryId, currentProductId, PRODUCT_ID } from '../shared/produ
 import { providerAdapters } from '../gateway/providers.ts';
 import { transport } from './http.ts';
 import { callTool } from '../mcp.ts';
+import { resolveNpmCli } from '../scripts/runtime-assets.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', 'base64');
 const binary = fileURLToPath(new URL('./fixtures/account-cli.mjs', import.meta.url));
@@ -564,6 +565,22 @@ test('the connector installer finds npm beside Homebrew and other Node layouts, 
     const bin = path.join(store.directory, 'path-bin'); await mkdir(bin); await symlink(cli, path.join(bin, 'npm'));
     assert.equal(await findNpmCli(path.join(store.directory, 'standalone/bin/node'), 'darwin', { PATH: '/missing:' + bin }), await realpath(cli));
     assert.equal(await findNpmCli(path.join(store.directory, 'standalone/bin/node'), 'darwin', { PATH: '/missing' }), undefined);
+  });
+});
+
+test('the packaging script resolves npm from npm_execpath, beside Node, then on PATH', { skip: process.platform === 'win32' }, async t => {
+  await fixture(async store => {
+    const execCli = path.join(store.directory, 'node/lib/node_modules/npm/bin/npm-cli.js');
+    await mkdir(path.dirname(execCli), { recursive: true }); await writeFile(execCli, '');
+    // An npm_execpath entry wins when it points at npm-cli.js; another package manager's entry is ignored.
+    const launched = path.join(store.directory, 'launched/bin/npm-cli.js');
+    await mkdir(path.dirname(launched), { recursive: true }); await writeFile(launched, '');
+    assert.equal(await resolveNpmCli(path.join(store.directory, 'node/bin/node'), 'darwin', { npm_execpath: launched, PATH: '' }), launched);
+    assert.equal(await resolveNpmCli(path.join(store.directory, 'node/bin/node'), 'darwin', { npm_execpath: path.join(store.directory, 'pnpm/bin/pnpm.cjs'), PATH: '' }), execCli);
+    // Without npm beside Node, the `npm` link on PATH is followed to its entry.
+    const bin = path.join(store.directory, 'path-bin'); await mkdir(bin); await symlink(execCli, path.join(bin, 'npm'));
+    assert.equal(await resolveNpmCli(path.join(store.directory, 'standalone/bin/node'), 'darwin', { PATH: '/missing:' + bin }), await realpath(execCli));
+    assert.equal(await resolveNpmCli(path.join(store.directory, 'standalone/bin/node'), 'darwin', { PATH: '/missing' }), undefined);
   });
 });
 

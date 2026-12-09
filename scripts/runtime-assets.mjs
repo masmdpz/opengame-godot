@@ -201,7 +201,42 @@ export async function extractArchive(filename, directory) {
   const entries = await runFile(tar, ['-tf', filename]);
   for (const entry of entries.split(/\r?\n/).filter(Boolean)) relativePath(directory, entry);
   await mkdir(directory, { recursive: true });
-  await runFile(tar, ['-xf', filename, '-C', directory]);
+  // As root, GNU tar restores the archive's uid/gid by default; in this VM's
+  // user namespace unmapped gids (e.g. 65534 from a setgid TMPDIR) fail with
+  // "Cannot change ownership". Extract as the invoking user instead. The flag
+  // must precede -f: tar reads the argument after -f as the archive name.
+  const extractArgs = process.platform === 'win32' ? ['-xf', filename, '-C', directory] : ['--no-same-owner', '-xf', filename, '-C', directory];
+  await runFile(tar, extractArgs);
+}
+
+async function exists(filename) { return access(filename).then(() => true, () => false); }
+
+/**
+ * Locate the npm CLI, most specific first. Mirrors the ordering tested in
+ * gateway/account-connector.ts (findNpmCli): the npm that launched this
+ * process, then npm bundled beside Node (including the Homebrew libexec
+ * layout), then npm on PATH. The old prefix guess alone fails on split
+ * installs where node and npm live in different prefixes.
+ */
+export async function resolveNpmCli(execPath = process.execPath, platform = process.platform, env = process.env) {
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  const dirname = platform === 'win32' ? path.win32.dirname : path.posix.dirname;
+  const bin = dirname(execPath);
+  const cli = ['node_modules', 'npm', 'bin', 'npm-cli.js'];
+  const candidates = [
+    ...(env.npm_execpath && /(^|[\\/])npm-cli\.js$/.test(env.npm_execpath) ? [env.npm_execpath] : []),
+    ...(platform === 'win32'
+      ? [join(bin, ...cli)]
+      : [join(bin, '..', 'lib', ...cli), join(bin, '..', 'libexec', 'lib', ...cli)]),
+  ];
+  for (const candidate of candidates) if (await exists(candidate)) return candidate;
+  if (platform !== 'win32') {
+    for (const directory of (env.PATH ?? '').split(':').filter(Boolean)) {
+      const candidate = await realpath(path.join(directory, 'npm')).catch(() => '');
+      if (candidate.endsWith('npm-cli.js') && await exists(candidate)) return candidate;
+    }
+  }
+  return undefined;
 }
 
 export async function writeJSON(filename, value) {
