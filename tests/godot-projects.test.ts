@@ -642,6 +642,70 @@ test('Godot structured 3D scene builder rejects invalid HUD control definitions'
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_hud.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits GPUParticles3D emitters with a process material', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'particles-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'particles-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'particles-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Sparks', type: 'GPUParticles3D', position: [0, 1, 0], particles: {
+        amount: 64, lifetime: 1.5, explosiveness: 0.2, randomness: 0.1, oneShot: false, emitting: true,
+        visibilityAabb: [-2, -2, -2, 4, 4, 4],
+        processMaterial: { emissionShape: 'sphere', emissionSphereRadius: 0.5, direction: [0, 1, 0], spread: 30, gravity: [0, -9.8, 0], initialVelocityMin: 2, initialVelocityMax: 4, scaleMin: 0.05, scaleMax: 0.15, color: [1, 0.6, 0.2, 1] },
+        drawPassMesh: { kind: 'quad', size: [0.1, 0.1] },
+      } },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 3);
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), ['ParticleProcessMaterial', 'QuadMesh']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'particles-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_1"\]\nemission_shape = 1\nemission_sphere_radius = 0\.5\ndirection = Vector3\(0, 1, 0\)\nspread = 30\ninitial_velocity_min = 2\ninitial_velocity_max = 4\nscale_min = 0\.05\nscale_max = 0\.15\ncolor = Color\(1, 0\.6, 0\.2, 1\)/);
+  assert.match(scene.content, /\[sub_resource type="QuadMesh" id="QuadMesh_2"\]\nsize = Vector2\(0\.1, 0\.1\)/);
+  assert.match(scene.content, /\[node name="Sparks" type="GPUParticles3D" parent="\."\]?\ntransform = Transform3D\(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0\)\namount = 64\nlifetime = 1\.5\nexplosiveness = 0\.2\nrandomness = 0\.1\nvisibility_aabb = AABB\(-2, -2, -2, 4, 4, 4\)\nprocess_material = SubResource\("ParticleProcessMaterial_1"\)\ndraw_pass_1 = SubResource\("QuadMesh_2"\)/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid particle definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-particles-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-particles-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-particles-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-particles-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_particles.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  const baseMaterial = { emissionShape: 'sphere', emissionSphereRadius: 0.5 };
+  await assert.rejects(buildWithNodes([
+    { name: 'Sparks', type: 'GPUParticles3D', particles: { amount: 64 } },
+  ]), /particles of Sparks requires a processMaterial/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sparks', type: 'GPUParticles3D', particles: { processMaterial: baseMaterial } },
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, particles: { processMaterial: baseMaterial } },
+  ]), /particles is only supported on GPUParticles3D nodes: Box/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sparks', type: 'GPUParticles3D', particles: { amount: 0, processMaterial: baseMaterial } },
+  ]), /amount of Sparks must be an integer between 1 and 100000/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sparks', type: 'GPUParticles3D', particles: { processMaterial: { emissionShape: 'sphere' } } },
+  ]), /emissionSphereRadius of Sparks is required for the sphere emission shape/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sparks', type: 'GPUParticles3D', particles: { processMaterial: { emissionShape: 'box' } } },
+  ]), /emissionBoxExtents of Sparks is required for the box emission shape/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sparks', type: 'GPUParticles3D', particles: { processMaterial: { emissionShape: 'cone' } } },
+  ]), /emissionShape of Sparks must be point, sphere, or box/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sparks', type: 'GPUParticles3D', particles: { processMaterial: { ...baseMaterial, initialVelocityMin: 4, initialVelocityMax: 2 } } },
+  ]), /initialVelocityMax of Sparks must be at least initialVelocityMin/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sparks', type: 'GPUParticles3D', particles: { processMaterial: { ...baseMaterial, scaleMin: 0.2, scaleMax: 0.1 } } },
+  ]), /scaleMax of Sparks must be at least scaleMin/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-particles-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_particles.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits orthogonal cameras with size', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'camera-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'camera-3d-game', ...plan.createGate }, workspace);

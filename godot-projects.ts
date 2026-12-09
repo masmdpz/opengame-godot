@@ -1048,7 +1048,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
-  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect',
+  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const UI_TYPES = new Set(['CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
@@ -1056,7 +1056,7 @@ const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D'
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D',
+  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -2213,6 +2213,106 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.maxSpeed !== undefined) throw new Error(`maxSpeed is only supported on NavigationAgent3D nodes: ${nodePath}`);
       if (node.avoidanceEnabled !== undefined) throw new Error(`avoidanceEnabled is only supported on NavigationAgent3D nodes: ${nodePath}`);
       if (node.targetPosition !== undefined) throw new Error(`targetPosition is only supported on NavigationAgent3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'GPUParticles3D') {
+      const particles = node.particles === undefined ? {} : sceneObject(node.particles, `particles of ${nodePath}`);
+      assertSceneOnlyKeys(particles, ['amount', 'lifetime', 'explosiveness', 'randomness', 'oneShot', 'emitting', 'visibilityAabb', 'processMaterial', 'drawPassMesh'], `particles of ${nodePath}`);
+      if (particles.processMaterial === undefined) {
+        throw new Error(`particles of ${nodePath} requires a processMaterial`);
+      }
+      if (particles.amount !== undefined) {
+        if (!Number.isInteger(particles.amount) || (particles.amount as number) < 1 || (particles.amount as number) > 100000) {
+          throw new Error(`amount of ${nodePath} must be an integer between 1 and 100000`);
+        }
+        if (particles.amount !== 8) lines.push(`amount = ${particles.amount}`);
+      }
+      if (particles.lifetime !== undefined) {
+        const lifetime = sceneFiniteNumber(particles.lifetime, `lifetime of ${nodePath}`, 0.01, 3600);
+        if (lifetime !== 1) lines.push(`lifetime = ${formatSceneNumber(lifetime)}`);
+      }
+      if (particles.explosiveness !== undefined) lines.push(`explosiveness = ${formatSceneNumber(sceneFiniteNumber(particles.explosiveness, `explosiveness of ${nodePath}`, 0, 1))}`);
+      if (particles.randomness !== undefined) lines.push(`randomness = ${formatSceneNumber(sceneFiniteNumber(particles.randomness, `randomness of ${nodePath}`, 0, 1))}`);
+      if (particles.oneShot !== undefined) {
+        if (typeof particles.oneShot !== 'boolean') throw new Error(`oneShot of ${nodePath} must be a boolean`);
+        if (particles.oneShot) lines.push('one_shot = true');
+      }
+      if (particles.emitting !== undefined) {
+        if (typeof particles.emitting !== 'boolean') throw new Error(`emitting of ${nodePath} must be a boolean`);
+        if (!particles.emitting) lines.push('emitting = false');
+      }
+      if (particles.visibilityAabb !== undefined) {
+        if (!Array.isArray(particles.visibilityAabb) || particles.visibilityAabb.length !== 6
+          || particles.visibilityAabb.some(item => typeof item !== 'number' || !Number.isFinite(item))) {
+          throw new Error(`visibilityAabb of ${nodePath} must be [minX, minY, minZ, sizeX, sizeY, sizeZ]`);
+        }
+        const [minX, minY, minZ, sizeX, sizeY, sizeZ] = particles.visibilityAabb as number[];
+        lines.push(`visibility_aabb = AABB(${formatSceneNumber(minX)}, ${formatSceneNumber(minY)}, ${formatSceneNumber(minZ)}, ${formatSceneNumber(sizeX)}, ${formatSceneNumber(sizeY)}, ${formatSceneNumber(sizeZ)})`);
+      }
+      const material = sceneObject(particles.processMaterial, `processMaterial of ${nodePath}`);
+      assertSceneOnlyKeys(material, ['emissionShape', 'emissionSphereRadius', 'emissionBoxExtents', 'direction', 'spread', 'gravity', 'initialVelocityMin', 'initialVelocityMax', 'scaleMin', 'scaleMax', 'color'], `processMaterial of ${nodePath}`);
+      const materialLines: string[] = [];
+      const emissionShapes: Record<string, number> = { point: 0, sphere: 1, box: 3 };
+      if (material.emissionShape !== undefined) {
+        if (typeof material.emissionShape !== 'string' || !(material.emissionShape in emissionShapes)) {
+          throw new Error(`emissionShape of ${nodePath} must be point, sphere, or box`);
+        }
+        if (emissionShapes[material.emissionShape] !== 0) materialLines.push(`emission_shape = ${emissionShapes[material.emissionShape]}`);
+      }
+      if (material.emissionShape === 'sphere') {
+        if (material.emissionSphereRadius === undefined) throw new Error(`emissionSphereRadius of ${nodePath} is required for the sphere emission shape`);
+        materialLines.push(`emission_sphere_radius = ${formatSceneNumber(sceneFiniteNumber(material.emissionSphereRadius, `emissionSphereRadius of ${nodePath}`, 0.01, 100000))}`);
+      } else if (material.emissionSphereRadius !== undefined) {
+        throw new Error(`emissionSphereRadius of ${nodePath} is only supported for the sphere emission shape`);
+      }
+      if (material.emissionShape === 'box') {
+        if (material.emissionBoxExtents === undefined) throw new Error(`emissionBoxExtents of ${nodePath} is required for the box emission shape`);
+        const [x, y, z] = sceneVector3(material.emissionBoxExtents, `emissionBoxExtents of ${nodePath}`);
+        materialLines.push(`emission_box_extents = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      } else if (material.emissionBoxExtents !== undefined) {
+        throw new Error(`emissionBoxExtents of ${nodePath} is only supported for the box emission shape`);
+      }
+      if (material.direction !== undefined) {
+        const [x, y, z] = sceneVector3(material.direction, `direction of ${nodePath}`);
+        if (x !== 1 || y !== 0 || z !== 0) materialLines.push(`direction = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+      if (material.spread !== undefined) {
+        const spread = sceneFiniteNumber(material.spread, `spread of ${nodePath}`, 0, 180);
+        if (spread !== 45) materialLines.push(`spread = ${formatSceneNumber(spread)}`);
+      }
+      if (material.gravity !== undefined) {
+        const [x, y, z] = sceneVector3(material.gravity, `gravity of ${nodePath}`);
+        if (x !== 0 || y !== -9.8 || z !== 0) materialLines.push(`gravity = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+      if (material.initialVelocityMin !== undefined) {
+        if (material.initialVelocityMax !== undefined && (material.initialVelocityMax as number) < (material.initialVelocityMin as number)) {
+          throw new Error(`initialVelocityMax of ${nodePath} must be at least initialVelocityMin`);
+        }
+        materialLines.push(`initial_velocity_min = ${formatSceneNumber(sceneFiniteNumber(material.initialVelocityMin, `initialVelocityMin of ${nodePath}`, 0, 100000))}`);
+      }
+      if (material.initialVelocityMax !== undefined) materialLines.push(`initial_velocity_max = ${formatSceneNumber(sceneFiniteNumber(material.initialVelocityMax, `initialVelocityMax of ${nodePath}`, 0, 100000))}`);
+      if (material.scaleMin !== undefined) {
+        if (material.scaleMax !== undefined && (material.scaleMax as number) < (material.scaleMin as number)) {
+          throw new Error(`scaleMax of ${nodePath} must be at least scaleMin`);
+        }
+        materialLines.push(`scale_min = ${formatSceneNumber(sceneFiniteNumber(material.scaleMin, `scaleMin of ${nodePath}`, 0.001, 100000))}`);
+      }
+      if (material.scaleMax !== undefined) materialLines.push(`scale_max = ${formatSceneNumber(sceneFiniteNumber(material.scaleMax, `scaleMax of ${nodePath}`, 0.001, 100000))}`);
+      if (material.color !== undefined) materialLines.push(`color = ${sceneColor(material.color, `color of ${nodePath}`)}`);
+      lines.push(`process_material = SubResource("${addSubResource('ParticleProcessMaterial', materialLines)}")`);
+      if (particles.drawPassMesh !== undefined) {
+        const drawPass = sceneObject(particles.drawPassMesh, `drawPassMesh of ${nodePath}`);
+        assertSceneOnlyKeys(drawPass, ['kind', 'size'], `drawPassMesh of ${nodePath}`);
+        if (drawPass.kind !== 'quad') throw new Error(`drawPassMesh kind of ${nodePath} must be quad`);
+        const quadLines: string[] = [];
+        if (drawPass.size !== undefined) {
+          const [w, h] = sceneVector2(drawPass.size, `size of drawPassMesh in ${nodePath}`);
+          if (w !== 1 || h !== 1) quadLines.push(`size = Vector2(${formatSceneNumber(w)}, ${formatSceneNumber(h)})`);
+        }
+        lines.push(`draw_pass_1 = SubResource("${addSubResource('QuadMesh', quadLines)}")`);
+      }
+    } else {
+      if (node.particles !== undefined) throw new Error(`particles is only supported on GPUParticles3D nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {
