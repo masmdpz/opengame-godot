@@ -140,6 +140,9 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(environment.properties.ssilEnabled);
   assert.ok(environment.properties.sdfgiEnabled);
   assert.ok(environment.properties.sdfgiCascades);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.physicsMaterial);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.physicsMaterial.properties.friction);
+  assert.ok(tool.description.includes('PhysicsMaterial surface overrides for physics bodies'), 'tool description mentions PhysicsMaterial');
   assert.deepEqual(environment.properties.ambientLightSource.enum, ['background', 'disabled', 'color']);
   assert.ok(environment.properties.sky.properties.skyTopColor);
   assert.ok(environment.properties.sky.properties.sunAngleMax);

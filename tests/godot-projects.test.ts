@@ -558,6 +558,47 @@ test('Godot structured 3D scene builder emits SSAO, SSIL, and SDFGI environment 
   assert.match(scene.content, /ssao_enabled = true\nssao_radius = 1\.5\nssao_intensity = 1\.2\nssil_enabled = true\nssil_radius = 2\nssil_intensity = 1\.5\nsdfgi_enabled = true\nsdfgi_use_occlusion = true\nsdfgi_bounce_feedback = 0\.7\nsdfgi_cascades = 6\nsdfgi_energy = 1\.5/);
 }));
 
+test('Godot structured 3D scene builder emits PhysicsMaterial surface overrides', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'physmat-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'physmat-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'physmat-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Ball', type: 'RigidBody3D', position: [0, 2, 0], mass: 2, physicsMaterial: { friction: 0.8, bounce: 0.6, rough: true } },
+      { name: 'Shape', type: 'CollisionShape3D', parent: 'Ball', shape: { kind: 'sphere', radius: 0.5 } },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'physmat-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_1"\]\nfriction = 0\.8\nrough = true\nbounce = 0\.6/);
+  assert.match(scene.content, /\[node name="Ball" type="RigidBody3D" parent="\."\]?[\s\S]*physics_material_override = SubResource\("PhysicsMaterial_1"\)/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid physics materials', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-physmat-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-physmat-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-physmat-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-physmat-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_physmat.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Ball', type: 'RigidBody3D', physicsMaterial: { friction: -1 } },
+  ]), /friction of Ball must be a finite number between 0 and 16/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Ball', type: 'RigidBody3D', physicsMaterial: { rough: 'yes' } },
+  ]), /rough of Ball must be a boolean/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, physicsMaterial: { friction: 0.5 } },
+  ]), /physicsMaterial is only supported on physics body nodes: Box/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-physmat-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_physmat.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits a procedural sky background', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'sky-environment-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'sky-environment-3d-game', ...plan.createGate }, workspace);

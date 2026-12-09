@@ -1558,6 +1558,33 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.collisionMask !== undefined) throw new Error(`collisionMask is only supported on collision object nodes: ${nodePath}`);
     }
 
+    if (COLLISION_OBJECT_3D_TYPES.has(type)) {
+      if (node.physicsMaterial !== undefined) {
+        const material = sceneObject(node.physicsMaterial, `physicsMaterial of ${nodePath}`);
+        assertSceneOnlyKeys(material, ['friction', 'bounce', 'rough', 'absorbent'], `physicsMaterial of ${nodePath}`);
+        const materialLines: string[] = [];
+        if (material.friction !== undefined) {
+          const friction = sceneFiniteNumber(material.friction, `friction of ${nodePath}`, 0, 16);
+          if (friction !== 1) materialLines.push(`friction = ${formatSceneNumber(friction)}`);
+        }
+        if (material.rough !== undefined) {
+          if (typeof material.rough !== 'boolean') throw new Error(`rough of ${nodePath} must be a boolean`);
+          if (material.rough) materialLines.push('rough = true');
+        }
+        if (material.bounce !== undefined) {
+          const bounce = sceneFiniteNumber(material.bounce, `bounce of ${nodePath}`, 0, 16);
+          if (bounce !== 0) materialLines.push(`bounce = ${formatSceneNumber(bounce)}`);
+        }
+        if (material.absorbent !== undefined) {
+          if (typeof material.absorbent !== 'boolean') throw new Error(`absorbent of ${nodePath} must be a boolean`);
+          if (material.absorbent) materialLines.push('absorbent = true');
+        }
+        lines.push(`physics_material_override = SubResource("${addSubResource('PhysicsMaterial', materialLines)}")`);
+      }
+    } else if (node.physicsMaterial !== undefined) {
+      throw new Error(`physicsMaterial is only supported on physics body nodes: ${nodePath}`);
+    }
+
     if (type === 'CharacterBody3D') {
       if (node.motionMode !== undefined) {
         const motionModes: Record<string, number> = { grounded: 0, floating: 1 };
