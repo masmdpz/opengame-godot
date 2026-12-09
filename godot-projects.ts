@@ -1036,13 +1036,13 @@ function buildGodotScene(args: Record<string, unknown>) {
 const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree',
+  'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
 ]);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
-  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D',
+  'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -1819,6 +1819,100 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.animPlayer !== undefined) throw new Error(`animPlayer is only supported on AnimationTree nodes: ${nodePath}`);
       if (node.active !== undefined) throw new Error(`active is only supported on AnimationTree nodes: ${nodePath}`);
       if (node.stateMachine !== undefined) throw new Error(`stateMachine is only supported on AnimationTree nodes: ${nodePath}`);
+    }
+
+    if (type === 'NavigationRegion3D') {
+      const navigationMesh = sceneObject(node.navigationMesh, `navigationMesh of ${nodePath}`);
+      assertSceneOnlyKeys(navigationMesh, ['vertices', 'polygons'], `navigationMesh of ${nodePath}`);
+      if (!Array.isArray(navigationMesh.vertices) || navigationMesh.vertices.length < 3 || navigationMesh.vertices.length > 4096) {
+        throw new Error(`navigationMesh of ${nodePath} requires 3 to 4096 vertices`);
+      }
+      const vertices = (navigationMesh.vertices as unknown[]).map((rawVertex, index) =>
+        sceneVector3(rawVertex, `vertex ${index} of navigationMesh in ${nodePath}`));
+      if (!Array.isArray(navigationMesh.polygons) || navigationMesh.polygons.length < 1 || navigationMesh.polygons.length > 4096) {
+        throw new Error(`navigationMesh of ${nodePath} requires 1 to 4096 polygons`);
+      }
+      const polygonStrings: string[] = [];
+      (navigationMesh.polygons as unknown[]).forEach((rawPolygon, polygonIndex) => {
+        if (!Array.isArray(rawPolygon) || rawPolygon.length < 3 || rawPolygon.length > 64) {
+          throw new Error(`Polygon ${polygonIndex} of navigationMesh in ${nodePath} requires 3 to 64 vertex indices`);
+        }
+        for (const index of rawPolygon) {
+          if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= vertices.length) {
+            throw new Error(`Polygon ${polygonIndex} of navigationMesh in ${nodePath} references missing vertex ${String(index)}`);
+          }
+        }
+        const [a, b, c] = [vertices[rawPolygon[0] as number], vertices[rawPolygon[1] as number], vertices[rawPolygon[2] as number]];
+        const normalY = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+        if (normalY <= 0) throw new Error(`Polygon ${polygonIndex} of navigationMesh in ${nodePath} must wind so its normal faces up`);
+        polygonStrings.push(`PackedInt32Array(${(rawPolygon as number[]).join(', ')})`);
+      });
+      const meshLines = [
+        `vertices = PackedVector3Array(${vertices.flatMap(vertex => vertex.map(formatSceneNumber)).join(', ')})`,
+        `polygons = [${polygonStrings.join(', ')}]`,
+      ];
+      lines.push(`navigation_mesh = SubResource("${addSubResource('NavigationMesh', meshLines)}")`);
+      if (node.enabled !== undefined) {
+        if (typeof node.enabled !== 'boolean') throw new Error(`enabled of ${nodePath} must be a boolean`);
+        if (!node.enabled) lines.push('enabled = false');
+      }
+      if (node.useEdgeConnections !== undefined) {
+        if (typeof node.useEdgeConnections !== 'boolean') throw new Error(`useEdgeConnections of ${nodePath} must be a boolean`);
+        if (!node.useEdgeConnections) lines.push('use_edge_connections = false');
+      }
+      if (node.navigationLayers !== undefined) {
+        if (!Number.isInteger(node.navigationLayers) || (node.navigationLayers as number) < 0 || (node.navigationLayers as number) > 4294967295) {
+          throw new Error(`navigationLayers of ${nodePath} must be an integer between 0 and 4294967295`);
+        }
+        lines.push(`navigation_layers = ${node.navigationLayers}`);
+      }
+      if (node.enterCost !== undefined) lines.push(`enter_cost = ${formatSceneNumber(sceneFiniteNumber(node.enterCost, `enterCost of ${nodePath}`, 0, 100000))}`);
+      if (node.travelCost !== undefined) lines.push(`travel_cost = ${formatSceneNumber(sceneFiniteNumber(node.travelCost, `travelCost of ${nodePath}`, 0, 100000))}`);
+    } else {
+      if (node.navigationMesh !== undefined) throw new Error(`navigationMesh is only supported on NavigationRegion3D nodes: ${nodePath}`);
+      if (node.enabled !== undefined) throw new Error(`enabled is only supported on NavigationRegion3D nodes: ${nodePath}`);
+      if (node.useEdgeConnections !== undefined) throw new Error(`useEdgeConnections is only supported on NavigationRegion3D nodes: ${nodePath}`);
+      if (node.enterCost !== undefined) throw new Error(`enterCost is only supported on NavigationRegion3D nodes: ${nodePath}`);
+      if (node.travelCost !== undefined) throw new Error(`travelCost is only supported on NavigationRegion3D nodes: ${nodePath}`);
+    }
+    if (node.navigationLayers !== undefined && type !== 'NavigationRegion3D' && type !== 'NavigationAgent3D') {
+      throw new Error(`navigationLayers is only supported on NavigationRegion3D and NavigationAgent3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'NavigationAgent3D') {
+      const parentTypeForAgent = parent === '.' ? args.rootType as string : nodeTypeByPath.get(parent);
+      if (parentTypeForAgent === undefined || !NODE_3D_TYPES.has(parentTypeForAgent)) {
+        throw new Error(`NavigationAgent3D ${nodePath} must be a child of a Node3D node`);
+      }
+      if (node.radius !== undefined) lines.push(`radius = ${formatSceneNumber(sceneFiniteNumber(node.radius, `radius of ${nodePath}`, 0.01, 1000))}`);
+      if (node.height !== undefined) lines.push(`height = ${formatSceneNumber(sceneFiniteNumber(node.height, `height of ${nodePath}`, 0.01, 1000))}`);
+      if (node.pathDesiredDistance !== undefined) lines.push(`path_desired_distance = ${formatSceneNumber(sceneFiniteNumber(node.pathDesiredDistance, `pathDesiredDistance of ${nodePath}`, 0, 1000))}`);
+      if (node.targetDesiredDistance !== undefined) lines.push(`target_desired_distance = ${formatSceneNumber(sceneFiniteNumber(node.targetDesiredDistance, `targetDesiredDistance of ${nodePath}`, 0, 1000))}`);
+      if (node.pathMaxDistance !== undefined) lines.push(`path_max_distance = ${formatSceneNumber(sceneFiniteNumber(node.pathMaxDistance, `pathMaxDistance of ${nodePath}`, 0, 100000))}`);
+      if (node.maxSpeed !== undefined) lines.push(`max_speed = ${formatSceneNumber(sceneFiniteNumber(node.maxSpeed, `maxSpeed of ${nodePath}`, 0, 1000))}`);
+      if (node.navigationLayers !== undefined) {
+        if (!Number.isInteger(node.navigationLayers) || (node.navigationLayers as number) < 0 || (node.navigationLayers as number) > 4294967295) {
+          throw new Error(`navigationLayers of ${nodePath} must be an integer between 0 and 4294967295`);
+        }
+        lines.push(`navigation_layers = ${node.navigationLayers}`);
+      }
+      if (node.avoidanceEnabled !== undefined) {
+        if (typeof node.avoidanceEnabled !== 'boolean') throw new Error(`avoidanceEnabled of ${nodePath} must be a boolean`);
+        if (node.avoidanceEnabled) lines.push('avoidance_enabled = true');
+      }
+      if (node.targetPosition !== undefined) {
+        const [x, y, z] = sceneVector3(node.targetPosition, `targetPosition of ${nodePath}`);
+        lines.push(`target_position = Vector3(${formatSceneNumber(x)}, ${formatSceneNumber(y)}, ${formatSceneNumber(z)})`);
+      }
+    } else {
+      if (node.radius !== undefined) throw new Error(`radius is only supported on NavigationAgent3D nodes: ${nodePath}`);
+      if (node.height !== undefined) throw new Error(`height is only supported on NavigationAgent3D nodes: ${nodePath}`);
+      if (node.pathDesiredDistance !== undefined) throw new Error(`pathDesiredDistance is only supported on NavigationAgent3D nodes: ${nodePath}`);
+      if (node.targetDesiredDistance !== undefined) throw new Error(`targetDesiredDistance is only supported on NavigationAgent3D nodes: ${nodePath}`);
+      if (node.pathMaxDistance !== undefined) throw new Error(`pathMaxDistance is only supported on NavigationAgent3D nodes: ${nodePath}`);
+      if (node.maxSpeed !== undefined) throw new Error(`maxSpeed is only supported on NavigationAgent3D nodes: ${nodePath}`);
+      if (node.avoidanceEnabled !== undefined) throw new Error(`avoidanceEnabled is only supported on NavigationAgent3D nodes: ${nodePath}`);
+      if (node.targetPosition !== undefined) throw new Error(`targetPosition is only supported on NavigationAgent3D nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

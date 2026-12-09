@@ -715,6 +715,105 @@ test('Godot structured 3D scene builder rejects invalid AnimationTree definition
   );
 }));
 
+test('Godot structured 3D scene builder emits navigation regions and agents', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'navigation-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'navigation-3d-game', ...plan.createGate }, workspace);
+  const nodes = [
+    { name: 'Ground', type: 'MeshInstance3D', position: [0, -0.5, 0], mesh: { kind: 'box', size: [10, 1, 10] }, material: { albedoColor: [0.2, 0.25, 0.3] } },
+    {
+      name: 'NavRegion', type: 'NavigationRegion3D',
+      navigationMesh: {
+        vertices: [[0, 0, 0], [10, 0, 0], [10, 0, 10], [0, 0, 10]],
+        polygons: [[0, 2, 1], [0, 3, 2]],
+      },
+      useEdgeConnections: false, navigationLayers: 3, enterCost: 1, travelCost: 2,
+    },
+    { name: 'NPC', type: 'CharacterBody3D', position: [1, 0, 1] },
+    {
+      name: 'Agent', type: 'NavigationAgent3D', parent: 'NPC',
+      radius: 0.5, height: 1.8, pathDesiredDistance: 0.5, targetDesiredDistance: 0.5,
+      pathMaxDistance: 100, maxSpeed: 4, navigationLayers: 1, avoidanceEnabled: true, targetPosition: [9, 0, 9],
+    },
+  ];
+  const buildGate = await plan.gate('build');
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'navigation-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace) as any;
+  assert.equal(built.scenePath, 'main.tscn');
+  assert.equal(built.nodeCount, 5);
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), [
+    'BoxMesh', 'StandardMaterial3D', 'NavigationMesh',
+  ]);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'navigation-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="NavigationMesh" id="NavigationMesh_3"\]\nvertices = PackedVector3Array\(0, 0, 0, 10, 0, 0, 10, 0, 10, 0, 0, 10\)\npolygons = \[PackedInt32Array\(0, 2, 1\), PackedInt32Array\(0, 3, 2\)\]/);
+  assert.match(scene.content, /\[node name="NavRegion" type="NavigationRegion3D" parent="\."\]\nnavigation_mesh = SubResource\("NavigationMesh_3"\)\nuse_edge_connections = false\nnavigation_layers = 3\nenter_cost = 1\ntravel_cost = 2/);
+  assert.match(scene.content, /\[node name="Agent" type="NavigationAgent3D" parent="NPC"\]\nradius = 0\.5\nheight = 1\.8\npath_desired_distance = 0\.5\ntarget_desired_distance = 0\.5\npath_max_distance = 100\nmax_speed = 4\nnavigation_layers = 1\navoidance_enabled = true\ntarget_position = Vector3\(9, 0, 9\)/);
+
+  const replayed = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'navigation-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace) as any;
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.revision, built.revision);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'navigation-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects invalid navigation definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'navigation-invalid-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'navigation-invalid-game', ...plan.createGate }, workspace);
+  const build = async (nodes: unknown[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'navigation-invalid-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace);
+  const quadMesh = {
+    vertices: [[0, 0, 0], [10, 0, 0], [10, 0, 10], [0, 0, 10]],
+    polygons: [[0, 2, 1], [0, 3, 2]],
+  };
+  const region = { name: 'NavRegion', type: 'NavigationRegion3D', navigationMesh: quadMesh };
+  const npc = { name: 'NPC', type: 'CharacterBody3D', position: [1, 0, 1] };
+  const agent = { name: 'Agent', type: 'NavigationAgent3D', parent: 'NPC', targetPosition: [9, 0, 9] };
+  const player = {
+    name: 'AnimPlayer', type: 'AnimationPlayer',
+    animations: [{ name: 'idle', length: 1, tracks: [{ type: 'position', nodePath: 'NPC', keys: [{ time: 0, value: [0, 0, 0] }] }] }],
+  };
+  await assert.rejects(
+    build([{ name: 'NavRegion', type: 'NavigationRegion3D' }]),
+    /navigationMesh of NavRegion must be an object/,
+  );
+  await assert.rejects(
+    build([{ ...region, navigationMesh: { ...quadMesh, polygons: [[0, 1, 2], [0, 3, 2]] } }]),
+    /must wind so its normal faces up/,
+  );
+  await assert.rejects(
+    build([{ ...region, navigationMesh: { ...quadMesh, polygons: [[0, 2, 9]] } }]),
+    /references missing vertex 9/,
+  );
+  await assert.rejects(
+    build([npc, player, { ...agent, parent: 'AnimPlayer' }]),
+    /must be a child of a Node3D node/,
+  );
+  await assert.rejects(
+    build([{ name: 'Box', type: 'MeshInstance3D', mesh: { kind: 'box', size: [1, 1, 1] }, radius: 0.5 }]),
+    /radius is only supported on NavigationAgent3D nodes/,
+  );
+  await assert.rejects(
+    build([{ name: 'Box', type: 'MeshInstance3D', mesh: { kind: 'box', size: [1, 1, 1] }, navigationMesh: quadMesh }]),
+    /navigationMesh is only supported on NavigationRegion3D nodes/,
+  );
+  await assert.rejects(
+    build([{ name: 'Box', type: 'MeshInstance3D', mesh: { kind: 'box', size: [1, 1, 1] }, enabled: false }]),
+    /enabled is only supported on NavigationRegion3D nodes/,
+  );
+  await assert.rejects(
+    build([{ name: 'Box', type: 'MeshInstance3D', mesh: { kind: 'box', size: [1, 1, 1] }, navigationLayers: 2 }]),
+    /navigationLayers is only supported on NavigationRegion3D and NavigationAgent3D nodes/,
+  );
+}));
+
 test('Godot structured 3D scene builder emits textured materials with normal, emission, and UV settings', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'material-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'material-3d-game', ...plan.createGate }, workspace);

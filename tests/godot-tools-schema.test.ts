@@ -57,6 +57,11 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('RayCast3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('AnimationPlayer'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('AnimationTree'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('NavigationRegion3D'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('NavigationAgent3D'));
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.navigationMesh);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.targetPosition);
+  assert.match(tool.description, /NavigationRegion3D walkable areas with hand-authored navigation meshes/);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.animPlayer);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.stateMachine.properties.transitions.items.properties.advanceMode.enum, ['disabled', 'manual', 'auto']);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.stateMachine.properties.transitions.items.properties.switchMode.enum, ['immediate', 'sync', 'atEnd']);
