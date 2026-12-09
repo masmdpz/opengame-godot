@@ -2467,7 +2467,23 @@ export function attachGameRooms(server: Server, workspace: string) {
       const source = (await service.read(id,'logic.js')).content;
       if (socket.destroyed) return;
       let room = rooms.get(key);
-      if (!room) { if (rooms.size >= 100) throw new GameError('Too many active rooms'); const runtime = new GameRuntime(source,key); room = { runtime, clients:new Set(), started:false, ended:false, tick:0, queue:[], failedTicks:0, maxPlayers:runtime.meta.maxPlayers, identities:new Map() }; rooms.set(key,room); }
+      if (!room) {
+        if (rooms.size >= 100) throw new GameError('Too many active rooms');
+        // Evaluating logic.js runs under the 50ms script budget, so a cold
+        // or loaded VM can time out a valid room creation once: retry the
+        // construction a bounded number of times instead of failing the
+        // handshake. Only timeouts are retried; invalid logic still fails
+        // immediately, and a genuinely slow module still fails after three
+        // attempts. This mirrors the tick-loop resilience for slow ticks.
+        let runtime: GameRuntime | undefined = undefined;
+        let lastError: unknown = undefined;
+        for (let attempt = 0; attempt < 3 && !runtime; attempt++) {
+          try { runtime = new GameRuntime(source, key); }
+          catch (e) { lastError = e; if (!/timed out after \d+ms/.test((e as Error).message ?? '')) throw e; }
+        }
+        if (!runtime) throw lastError;
+        room = { runtime, clients:new Set(), started:false, ended:false, tick:0, queue:[], failedTicks:0, maxPlayers:runtime.meta.maxPlayers, identities:new Map() }; rooms.set(key,room);
+      }
       if (room.clients.size >= room.maxPlayers + 8) throw new GameError('Too many pending room connections');
       socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + createHash('sha1').update(wsKey+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');
       const active = room;
@@ -2541,7 +2557,7 @@ export function attachGameRooms(server: Server, workspace: string) {
       }), {id:randomUUID(),name:'Player',joined:false,token:''});
       active.clients.add(client); sockets.add(socket);
       if(head.length) socket.emit('data',head);
-    } catch { if(!socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); }
+    } catch (e) { console.error('[opengame] Room upgrade rejected for ' + (req.url ?? '') + ':', e instanceof Error ? e.message : e); if(!socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); }
   };
   server.on('upgrade',(req,socket,head)=>{ void upgrade(req,socket,head).catch(() => socket.destroy()); });
   const close = () => { closed=true; for(const room of rooms.values()) { clearInterval(room.timer); clearTimeout(room.cleanup); } for(const socket of sockets) socket.destroy(); rooms.clear(); };
