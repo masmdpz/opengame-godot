@@ -1617,7 +1617,7 @@ export class DesignProjects {
     const puppeteer = (await import('puppeteer-core')).default;
     if (mode === 'comment-preview') {
       return puppeteer.launch({ executablePath, headless: true, pipe: true, protocolTimeout: 5000,
-        args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
+        args: ['--no-sandbox', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
     }
     return puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-gpu-sandbox'] });
   }

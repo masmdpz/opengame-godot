@@ -76,7 +76,11 @@ test('shallow source checkout fetches only the selected LFS game and reuses it o
   const templates = path.join(checkout, 'templates/games');
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'commit.gpgSign=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   git(root, 'init', source);
-  git(source, 'lfs', 'install', '--local');
+  // Pass an explicit hooks path: some git wrappers disable hooks globally
+  // (core.hookspath=/dev/null), which makes `lfs install --local` fail with
+  // "mkdir /dev/null: not a directory". .git/hooks is already the default,
+  // so this is a no-op for plain git.
+  git(source, '-c', 'core.hooksPath=.git/hooks', 'lfs', 'install', '--local');
   const games = path.join(source, 'templates/games');
   await mkdir(games, { recursive: true });
   await writeFile(path.join(source, '.lfsconfig'), '[lfs]\n fetchexclude = *\n');
@@ -92,7 +96,7 @@ test('shallow source checkout fetches only the selected LFS game and reuses it o
   git(source, 'add', '.');
   git(source, 'commit', '-qm', 'Game templates');
   git(root, '-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.required=false', 'clone', '--depth', '1', pathToFileURL(path.join(source, '.git')).href, checkout);
-  git(checkout, 'lfs', 'install', '--local', '--skip-smudge');
+  git(checkout, '-c', 'core.hooksPath=.git/hooks', 'lfs', 'install', '--local', '--skip-smudge');
   const asset = (id: string) => readFile(path.join(templates, id, 'asset.bin'), 'utf8');
   const pointer = /^version https:\/\/git-lfs/;
   await rename(source, source + '-offline');

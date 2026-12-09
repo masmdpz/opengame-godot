@@ -60,6 +60,7 @@ export async function renderBrandPreview(
     headless: true,
     timeout: 15_000,
     protocolTimeout: 15_000,
+    args: ['--no-sandbox'],
     signal,
   });
   const abort = () => {

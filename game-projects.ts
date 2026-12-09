@@ -1732,7 +1732,7 @@ server.listen(port, '127.0.0.1', () => {
       await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
       const address=server.address();if(!address||typeof address==='string')throw new GameError('Local game server failed to listen');
       const origin=`http://127.0.0.1:${address.port}`;
-      browser=await puppeteer.launch({executablePath,headless:true,pipe:true,userDataDir:profile,timeout:20000,defaultViewport:{width:1280,height:720,deviceScaleFactor:1},args:['--mute-audio','--use-gl=swiftshader','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check']});
+      browser=await puppeteer.launch({executablePath,headless:true,pipe:true,userDataDir:profile,timeout:20000,defaultViewport:{width:1280,height:720,deviceScaleFactor:1},args:['--no-sandbox','--mute-audio','--use-gl=swiftshader','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check']});
       const pages:Page[]=[];
       const reports=await Promise.all(Array.from({length:clients},async(_,i)=>{
         const context=await browser!.createBrowserContext(),page=await context.newPage();pages[i]=page;

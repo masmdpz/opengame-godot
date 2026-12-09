@@ -13,7 +13,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.svg':'image/svg+xml','
 const server=http.createServer(async(req,res)=>{try{const p=path.resolve(root,'.'+decodeURIComponent(new URL(req.url,'http://localhost').pathname));if(!p.startsWith(root+'/'))throw Error('path');res.setHeader('Content-Type',mime[path.extname(p)]||'application/octet-stream');res.end(await readFile(p));}catch{res.statusCode=404;res.end('Not found')}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const profile=await mkdtemp(path.join(tmpdir(),'motion-remix-render-'));
-const browser=await puppeteer.launch({executablePath:process.env.MOTION_BROWSER_PATH,headless:true,userDataDir:profile,defaultViewport:{width:1920,height:1080,deviceScaleFactor:0.5},args:['--no-first-run','--enable-unsafe-swiftshader','--enable-features=CanvasDrawElement']});
+const browser=await puppeteer.launch({executablePath:process.env.MOTION_BROWSER_PATH,headless:true,userDataDir:profile,defaultViewport:{width:1920,height:1080,deviceScaleFactor:0.5},args:['--no-sandbox','--no-first-run','--enable-unsafe-swiftshader','--enable-features=CanvasDrawElement']});
 const plan=[['ui-3d-reveal',3,5.5],['wireframe-portal-title',0,6],['canopy-part-title',0.25,5.5],['code-3d-extrude',0,5],['code-particle-assemble',0,5],['liquid-glass-widgets',0,6]];
 const selected=process.argv[4]?.startsWith("--") ? undefined : process.argv[4];const frames=!process.argv.includes("--stills");const report=[];
 if(selected)assert(plan.some(x=>x[0]===selected), "Unknown profile");

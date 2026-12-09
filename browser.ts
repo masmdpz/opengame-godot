@@ -616,7 +616,9 @@ export class WorkspaceBrowser {
   private launch() {
     return this.engine ??= (async () => {
       const puppeteer = await browserAutomation(this.runtimeRoot);
-      const browser = await puppeteer.launch({ executablePath: await browserExecutable(), headless: true, pipe: true, defaultViewport: { width: 1100, height: 700 } });
+      const browser = await puppeteer.launch({ executablePath: await browserExecutable(), headless: true, pipe: true, defaultViewport: { width: 1100, height: 700 },
+        // Headless automation also runs as root in containers, where Chrome refuses to launch without --no-sandbox.
+        args: ['--no-sandbox'] });
       browser.once('disconnected', () => {
         this.engine = undefined;
         for (const pending of this.tabs.values()) void pending.then(tab => tab.close()).catch(() => {});

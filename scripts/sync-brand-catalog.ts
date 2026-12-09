@@ -16,7 +16,7 @@ const { websites, coverPages = {}, coverImages = {} } = JSON.parse(await readFil
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' }).trim();
 if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('A pinned Git snapshot is required');
 const puppeteer = await browserAutomation(root);
-const browser = await puppeteer.launch({ executablePath: await browserExecutable(), headless: true });
+const browser = await puppeteer.launch({ executablePath: await browserExecutable(), headless: true, args: ['--no-sandbox'] });
 const entries: BrandCatalogEntry[] = [];
 try {
   const page = await browser.newPage();

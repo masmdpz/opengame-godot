@@ -42,6 +42,7 @@ export async function extractBrand(
     headless: true,
     timeout: 20_000,
     args: [
+      "--no-sandbox",
       "--disable-background-networking",
       "--disable-quic",
       "--host-resolver-rules=MAP * ~NOTFOUND",

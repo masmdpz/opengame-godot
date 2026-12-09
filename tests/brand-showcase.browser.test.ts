@@ -36,7 +36,7 @@ test('the served sandboxed catalogue showcases run GSAP and honor player command
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
-  const browser = await puppeteer.launch({ executablePath, headless: true });
+  const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port);
@@ -56,7 +56,7 @@ test('the served sandboxed catalogue showcases run GSAP and honor player command
 test('brand showcase keeps content centered and palette labels clear across fonts and corner shapes', async t => {
   const executablePath = await browserExecutable().catch(() => undefined);
   if (!executablePath) return t.skip('Chrome is required for showcase layout checks');
-  const browser = await puppeteer.launch({ executablePath, headless: true });
+  const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
   t.after(() => browser.close());
   const directory = await mkdtemp(path.join(tmpdir(), 'brand-showcase-layout-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

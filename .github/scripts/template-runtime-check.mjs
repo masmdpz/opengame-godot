@@ -34,7 +34,7 @@ export async function checkTemplateRuntime({ call, appRoot, browserPath, output,
     assert.equal(opened.projectCreated, false);
     const require = createRequire(path.join(appRoot, 'package.json'));
     const puppeteer = require('puppeteer-core');
-    browser = await puppeteer.launch({ executablePath: browserPath, headless: true, args: ['--no-first-run'] });
+    browser = await puppeteer.launch({ executablePath: browserPath, headless: true, args: ['--no-sandbox', '--no-first-run'] });
     page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (['error', 'warn'].includes(message.type())) browserEvents.push(message.text()); });

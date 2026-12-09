@@ -7,7 +7,7 @@ import { browserExecutable } from '../browser.ts';
 test('recreation helpers preserve source pixels, sprite detail and seekable state', async t => {
   const executablePath = await browserExecutable().catch(() => undefined);
   if (!executablePath) return t.skip('Chrome is required for recreation rendering checks');
-  const browser = await puppeteer.launch({ executablePath, headless: true });
+  const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.setContent('<!doctype html><html><body></body></html>');

@@ -30,7 +30,7 @@ section { padding:24px; margin:24px; } .hero { position:relative; min-height:300
 test('ported extraction preserves hierarchy, alpha, themed tokens, gradient CTAs, materials and brand logos', async t => {
   const executablePath = await browserExecutable().catch(() => undefined);
   if (!executablePath) return t.skip('Chrome is required for computed-style extraction');
-  const browser = await puppeteer.launch({ executablePath, headless:true });
+  const browser = await puppeteer.launch({ executablePath, headless:true, args: ['--no-sandbox'] });
   t.after(() => browser.close());
   const directory = await mkdtemp(path.join(tmpdir(), 'brand-extraction-fixture-'));
   t.after(() => rm(directory, { recursive:true, force:true }));
