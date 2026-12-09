@@ -791,6 +791,11 @@ function formatSceneNumber(value: number): string {
   return String(Number(value.toFixed(6)));
 }
 
+function sceneString(value: unknown, label: string): string {
+  if (typeof value !== 'string') throw new Error(`${label} must be a string`);
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t')}"`;
+}
+
 function sceneVector2(value: unknown, label: string): [number, number] {
   if (!Array.isArray(value) || value.length !== 2
     || value.some(item => typeof item !== 'number' || !Number.isFinite(item) || Math.abs(item) > MAX_SCENE_COORDINATE)) {
@@ -1043,7 +1048,10 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
+  'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar',
 ]);
+const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar']);
+const UI_TYPES = new Set(['CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar']);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
@@ -1408,18 +1416,29 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     if (parentType === 'WorldEnvironment' || parentType === 'CollisionShape3D') {
       throw new Error(`Scene node ${nodePath} cannot be a child of ${parentType}`);
     }
+    if (type === 'CanvasLayer' && !NODE_3D_TYPES.has(parentType)) {
+      throw new Error(`CanvasLayer ${nodePath} must be a child of a 3D node`);
+    }
+    if (CONTROL_TYPES.has(type) && !UI_TYPES.has(parentType)) {
+      throw new Error(`Control ${nodePath} of type ${type} must be a child of a CanvasLayer or another Control`);
+    }
     nodeTypeByPath.set(nodePath, type);
 
     const isNode3d = NODE_3D_TYPES.has(type);
+    const isUi = UI_TYPES.has(type);
     const lines: string[] = [];
     let modelId: string | null = null;
-    if (node.position !== undefined || node.rotation !== undefined || node.scale !== undefined) {
+    if (CONTROL_TYPES.has(type)) {
+      if (node.rotation !== undefined || node.scale !== undefined) {
+        throw new Error(`Node ${nodePath} of type ${type} does not support a 3D transform`);
+      }
+    } else if (node.position !== undefined || node.rotation !== undefined || node.scale !== undefined) {
       if (!isNode3d) throw new Error(`Node ${nodePath} of type ${type} does not support a 3D transform`);
       const transform = sceneTransform3d(node, nodePath);
       if (transform) lines.push(transform);
     }
     if (node.visible !== undefined) {
-      if (!isNode3d || typeof node.visible !== 'boolean') throw new Error(`visible of ${nodePath} must be a boolean on a 3D node`);
+      if ((!isNode3d && !isUi) || typeof node.visible !== 'boolean') throw new Error(`visible of ${nodePath} must be a boolean on a 3D or UI node`);
       if (!node.visible) lines.push('visible = false');
     }
     if (node.script !== undefined) {
@@ -1431,6 +1450,65 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       modelId = extResource('PackedScene', sceneModelPath(node.model, `model of ${nodePath}`));
     } else if (node.model !== undefined) {
       throw new Error(`model is only supported on ImportedModel3D nodes: ${nodePath}`);
+    }
+
+    if (CONTROL_TYPES.has(type)) {
+      const controlPresets: Record<string, [number, number, number, number]> = {
+        topLeft: [0, 0, 0, 0], topRight: [1, 0, 1, 0], bottomLeft: [0, 1, 0, 1], bottomRight: [1, 1, 1, 1],
+        centerLeft: [0, 0.5, 0, 0.5], centerTop: [0.5, 0, 0.5, 0], centerRight: [1, 0.5, 1, 0.5],
+        centerBottom: [0.5, 1, 0.5, 1], center: [0.5, 0.5, 0.5, 0.5],
+        leftWide: [0, 0, 0, 1], topWide: [0, 0, 1, 0], rightWide: [1, 0, 1, 1], bottomWide: [0, 1, 1, 1],
+        vcenterWide: [0, 0.5, 1, 0.5], hcenterWide: [0.5, 0, 0.5, 1], fullRect: [0, 0, 1, 1],
+      };
+      const presetNames = Object.keys(controlPresets);
+      const preset = node.anchorsPreset === undefined ? 'topLeft' : node.anchorsPreset;
+      if (typeof preset !== 'string' || !(preset in controlPresets)) {
+        throw new Error(`anchorsPreset of ${nodePath} must be one of: ${presetNames.join(', ')}`);
+      }
+      if (node.position !== undefined) {
+        const [x, y] = sceneVector2(node.position, `position of ${nodePath}`);
+        if (node.size !== undefined) {
+          const [w, h] = sceneVector2(node.size, `size of ${nodePath}`);
+          if (w < 0 || h < 0) throw new Error(`size of ${nodePath} must not be negative`);
+        }
+      } else if (node.size !== undefined) {
+        sceneVector2(node.size, `size of ${nodePath}`);
+      }
+      if (node.text !== undefined && type !== 'Label' && type !== 'Button') {
+        throw new Error(`text is only supported on Label and Button nodes: ${nodePath}`);
+      }
+      if ((node.minValue !== undefined || node.maxValue !== undefined || node.value !== undefined || node.showPercentage !== undefined) && type !== 'ProgressBar') {
+        throw new Error(`ProgressBar values are only supported on ProgressBar nodes: ${nodePath}`);
+      }
+      if (CONTROL_TYPES.has(parentType)) lines.push('layout_mode = 0');
+      const [anchorLeft, anchorTop, anchorRight, anchorBottom] = controlPresets[preset];
+      if (preset !== 'topLeft') lines.push(`anchors_preset = ${presetNames.indexOf(preset)}`);
+      if (anchorLeft !== 0) lines.push(`anchor_left = ${formatSceneNumber(anchorLeft)}`);
+      if (anchorTop !== 0) lines.push(`anchor_top = ${formatSceneNumber(anchorTop)}`);
+      if (anchorRight !== 0) lines.push(`anchor_right = ${formatSceneNumber(anchorRight)}`);
+      if (anchorBottom !== 0) lines.push(`anchor_bottom = ${formatSceneNumber(anchorBottom)}`);
+      const [offsetX, offsetY] = node.position === undefined ? [0, 0] : sceneVector2(node.position, `position of ${nodePath}`);
+      const [width, height] = node.size === undefined ? [0, 0] : sceneVector2(node.size, `size of ${nodePath}`);
+      const [offsetRight, offsetBottom] = [offsetX + width, offsetY + height];
+      if (offsetX !== 0) lines.push(`offset_left = ${formatSceneNumber(offsetX)}`);
+      if (offsetY !== 0) lines.push(`offset_top = ${formatSceneNumber(offsetY)}`);
+      if (offsetRight !== 0) lines.push(`offset_right = ${formatSceneNumber(offsetRight)}`);
+      if (offsetBottom !== 0) lines.push(`offset_bottom = ${formatSceneNumber(offsetBottom)}`);
+      if (node.text !== undefined) lines.push(`text = ${sceneString(node.text, `text of ${nodePath}`)}`);
+      if (type === 'ProgressBar') {
+        const min = node.minValue === undefined ? 0 : sceneFiniteNumber(node.minValue, `minValue of ${nodePath}`, -1000000, 1000000);
+        const max = node.maxValue === undefined ? 100 : sceneFiniteNumber(node.maxValue, `maxValue of ${nodePath}`, -1000000, 1000000);
+        const current = node.value === undefined ? 0 : sceneFiniteNumber(node.value, `value of ${nodePath}`, -1000000, 1000000);
+        if (max <= min) throw new Error(`maxValue of ${nodePath} must be greater than minValue`);
+        if (current < min || current > max) throw new Error(`value of ${nodePath} must be between minValue and maxValue`);
+        if (min !== 0) lines.push(`min_value = ${formatSceneNumber(min)}`);
+        if (max !== 100) lines.push(`max_value = ${formatSceneNumber(max)}`);
+        if (current !== 0) lines.push(`value = ${formatSceneNumber(current)}`);
+        if (node.showPercentage !== undefined) {
+          if (typeof node.showPercentage !== 'boolean') throw new Error(`showPercentage of ${nodePath} must be a boolean`);
+          if (!node.showPercentage) lines.push('show_percentage = false');
+        }
+      }
     }
 
     if (COLLISION_OBJECT_3D_TYPES.has(type)) {
@@ -1741,6 +1819,9 @@ function buildGodotScene3d(args: Record<string, unknown>) {
           if (targetPath === nodePath) throw new Error(`Animation track of ${nodePath} cannot target the AnimationPlayer itself`);
           if (targetPath !== '' && !nodeTypeByPath.has(targetPath)) {
             throw new Error(`Animation track target ${targetPath} of ${nodePath} must be declared before the AnimationPlayer`);
+          }
+          if (targetPath !== '' && !NODE_3D_TYPES.has(nodeTypeByPath.get(targetPath) as string)) {
+            throw new Error(`Animation track target ${targetPath} of ${nodePath} must be a 3D node`);
           }
           const trackKey = `${track.type}:${targetPath}`;
           if (seenTracks.has(trackKey)) throw new Error(`Duplicate ${track.type} track for ${targetPath} in animation ${animationName} in ${nodePath}`);

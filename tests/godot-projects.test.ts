@@ -541,6 +541,77 @@ test('Godot structured 3D scene builder emits a procedural sky background', () =
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits CanvasLayer HUD controls', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'hud-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'hud-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'hud-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] } },
+      { name: 'HUD', type: 'CanvasLayer' },
+      { name: 'StatusPanel', type: 'Panel', parent: 'HUD', position: [16, 16], size: [220, 90] },
+      { name: 'TitleLabel', type: 'Label', parent: 'HUD/StatusPanel', position: [8, 8], size: [100, 24], text: 'Health' },
+      { name: 'HealthBar', type: 'ProgressBar', parent: 'HUD/StatusPanel', position: [8, 40], size: [204, 20], minValue: 0, maxValue: 100, value: 75, showPercentage: false },
+      { name: 'PauseButton', type: 'Button', parent: 'HUD', anchorsPreset: 'topRight', position: [-116, 16], size: [100, 36], text: 'Pause' },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 8);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'hud-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="HUD" type="CanvasLayer" parent="\."\]/);
+  assert.match(scene.content, /\[node name="StatusPanel" type="Panel" parent="HUD"\]\noffset_left = 16\noffset_top = 16\noffset_right = 236\noffset_bottom = 106/);
+  assert.match(scene.content, /\[node name="TitleLabel" type="Label" parent="HUD\/StatusPanel"\]\nlayout_mode = 0\noffset_left = 8\noffset_top = 8\noffset_right = 108\noffset_bottom = 32\ntext = "Health"/);
+  assert.match(scene.content, /\[node name="HealthBar" type="ProgressBar" parent="HUD\/StatusPanel"\]\nlayout_mode = 0\noffset_left = 8\noffset_top = 40\noffset_right = 212\noffset_bottom = 60\nvalue = 75\nshow_percentage = false/);
+  assert.match(scene.content, /\[node name="PauseButton" type="Button" parent="HUD"\]\nanchors_preset = 1\nanchor_left = 1\nanchor_right = 1\noffset_left = -116\noffset_top = 16\noffset_right = -16\noffset_bottom = 52\ntext = "Pause"/);
+  assert.doesNotMatch(scene.content, /anchors_preset = 0/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'hud-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects invalid HUD control definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-hud-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-hud-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-hud-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-hud-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_hud.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Label', type: 'Label' },
+  ]), /Control Label of type Label must be a child of a CanvasLayer or another Control/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Panel', type: 'Panel', parent: 'HUD', rotation: [0, 0, 0] },
+  ]), /Node HUD\/Panel of type Panel does not support a 3D transform/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Panel', type: 'Panel', parent: 'HUD', text: 'Hi' },
+  ]), /text is only supported on Label and Button nodes: HUD\/Panel/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Bar', type: 'ProgressBar', parent: 'HUD', minValue: 100, maxValue: 0, value: 50 },
+  ]), /maxValue of HUD\/Bar must be greater than minValue/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Bar', type: 'ProgressBar', parent: 'HUD', minValue: 0, maxValue: 100, value: 150 },
+  ]), /value of HUD\/Bar must be between minValue and maxValue/);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Button', type: 'Button', parent: 'HUD', anchorsPreset: 'middle' },
+  ]), /anchorsPreset of HUD\/Button must be one of: /);
+  await assert.rejects(buildWithNodes([
+    { name: 'HUD', type: 'CanvasLayer' },
+    { name: 'Panel', type: 'Panel', parent: 'HUD' },
+    { name: 'InnerLayer', type: 'CanvasLayer', parent: 'HUD/Panel' },
+  ]), /CanvasLayer HUD\/Panel\/InnerLayer must be a child of a 3D node/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-hud-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_hud.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits orthogonal cameras with size', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'camera-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'camera-3d-game', ...plan.createGate }, workspace);

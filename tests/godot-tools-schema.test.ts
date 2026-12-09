@@ -85,6 +85,10 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   const environment = tool.inputSchema.properties.nodes.items.properties.environment;
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.projection.enum, ['perspective', 'orthogonal']);
   assert.ok(tool.description.includes('cameras with perspective and orthogonal projection'), 'tool description mentions camera projections');
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.anchorsPreset.enum, ['topLeft', 'topRight', 'bottomLeft', 'bottomRight', 'centerLeft', 'centerTop', 'centerRight', 'centerBottom', 'center', 'leftWide', 'topWide', 'rightWide', 'bottomWide', 'vcenterWide', 'hcenterWide', 'fullRect']);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.text);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.size);
+  assert.ok(tool.description.includes('CanvasLayer HUD layers with Panel, Label, Button, and ProgressBar controls'), 'tool description mentions the HUD controls');
   assert.deepEqual(environment.properties.tonemapMode.enum, ['linear', 'reinhard', 'filmic', 'aces', 'agx']);
   assert.deepEqual(environment.properties.glowBlendMode.enum, ['additive', 'screen', 'softlight', 'replace', 'mix']);
   assert.ok(tool.description.includes('WorldEnvironment settings (background color or procedural sky, ambient light, fog, glow, and tonemapping)'), 'tool description mentions the extended environment settings');
