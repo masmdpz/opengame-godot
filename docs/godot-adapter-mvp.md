@@ -60,6 +60,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/health-component.gd` is a reusable health/damage component for Batch 6 combat: attach it to any `Node` (for example a `CharacterBody3D` enemy or the player) and it tracks health, applies damage with a short invulnerability window so one hit does not apply twice, heals, and emits `health_changed(current, maximum)`, `damaged(amount, from)`, `healed(amount)`, and `died` signals for other systems to listen to. It never frees its owner — connect `died` to whatever the game should do (death animation, loot drop, respawn, game-over screen). The component was runtime-verified headless with the real Godot 4.7.2 binary: damage reduces health and emits the signals, a second hit inside the invulnerability window is ignored, healing clamps at the maximum, and lethal damage emits `died` exactly once.
 
+### Save system template
+
+`godot-templates/save-system.gd` is a reusable save/load system for Batch 6 game-state persistence: attach it to any `Node` (or register it as an autoload) and it persists one game-state dictionary as JSON in the user data directory (`user://savegame.json` by default) through `save_game(state)`, `load_game()`, `has_save()`, and `delete_save()`. Values must be JSON-safe (numbers, strings, booleans, arrays, dictionaries); store positions as arrays, not `Vector3`, and rebuild them on load. The system was runtime-verified headless with the real Godot 4.7.2 binary: a saved state round-trips through the file, `has_save()` reports correctly before and after deletion, and loading with no save file returns an empty dictionary.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
