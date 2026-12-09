@@ -94,7 +94,7 @@ export const godotTools = [
   {
     name: 'openmotion_godot_build_scene_3d',
     title: 'OpenMotion · Build Godot 3D Scene',
-    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), AnimationTree state machines over an AnimationPlayer library with condition-driven transitions, NavigationRegion3D walkable areas with hand-authored navigation meshes and NavigationAgent3D pathfinding agents, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
+    description: 'Generate a deterministic Godot 4.7 3D scene (.tscn) from a structured node tree instead of raw scene text. Supports a bounded 3D foundation subset: Node3D hierarchy with Transform3D placement, primitive MeshInstance3D meshes with optional StandardMaterial3D overrides (albedo color and texture, roughness, metallic and metallic specular, normal map, emission, UV scale/offset, and texture repeat), ImportedModel3D instances of imported GLB models as PackedScene ExtResources, StaticBody3D/RigidBody3D/CharacterBody3D/Area3D with CollisionShape3D box/sphere/capsule SubResources and CharacterBody3D movement settings, Camera3D, DirectionalLight3D/OmniLight3D/SpotLight3D lights, AudioStreamPlayer3D emitters with imported WAV/Ogg streams and distance-attenuation settings, RayCast3D interaction sensors, basic WorldEnvironment settings, Marker3D, AnimationPlayer nodes with named Animation libraries (position/rotation/scale tracks with per-key transitions, loop modes, and autoplay), AnimationTree state machines over an AnimationPlayer library with condition-driven transitions, and AnimationTree blend trees with 1D blend spaces, NavigationRegion3D walkable areas with hand-authored navigation meshes and NavigationAgent3D pathfinding agents, and script attachments as ExtResources. Referenced scripts, models, material textures, and audio streams must already exist in the project. The generated scene is written through the execution gate and journaled transaction. This does not run the Godot editor or validate runtime behavior.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
@@ -256,6 +256,37 @@ export const godotTools = [
               description: 'Default values for transition condition parameters; conditions not listed default to false.',
             },
           }, ['states', 'transitions']),
+          blendTree: object({
+            nodes: {
+              type: 'array', minItems: 1, maxItems: 32,
+              items: object({
+                name: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_][A-Za-z0-9_ -]{0,63}$', description: 'Blend tree node name; "output" is reserved for the tree output.' },
+                animation: { type: 'string', minLength: 1, maxLength: 64, description: 'Animation name from the referenced AnimationPlayer library; makes this node an animation node.' },
+                blendSpace: object({
+                  min: { type: 'number', minimum: -1000, maximum: 1000, description: 'Blend space minimum position; defaults to -1.' },
+                  max: { type: 'number', minimum: -1000, maximum: 1000, description: 'Blend space maximum position; defaults to 1.' },
+                  blendPosition: { type: 'number', minimum: -1000, maximum: 1000, description: 'Default blend position parameter; defaults to 0.' },
+                  points: {
+                    type: 'array', minItems: 2, maxItems: 32,
+                    items: object({
+                      node: { type: 'string', minLength: 1, maxLength: 64, description: 'Name of an animation node in this blend tree.' },
+                      position: { type: 'number', minimum: -1000, maximum: 1000, description: 'Blend point position; points must have strictly increasing positions.' },
+                      name: { type: 'string', minLength: 1, maxLength: 64, description: 'Blend point name; defaults to its index.' },
+                    }, ['node', 'position']),
+                  },
+                }, ['points']),
+                position: { ...vector2, description: 'Editor graph position as [x, y]; defaults to an automatic layout.' },
+              }, ['name']),
+            },
+            connections: {
+              type: 'array', minItems: 1, maxItems: 64,
+              items: object({
+                input: { type: 'string', minLength: 1, maxLength: 64, description: 'Input node name, or "output" for the tree output.' },
+                inputIndex: { type: 'integer', minimum: 0, maximum: 64, description: 'Input index on the input node; 0 for the tree output.' },
+                output: { type: 'string', minLength: 1, maxLength: 64, description: 'Output node name that feeds the input.' },
+              }, ['input', 'inputIndex', 'output']),
+            },
+          }, ['nodes', 'connections']),
           navigationMesh: object({
             vertices: { type: 'array', items: vector3, minItems: 3, maxItems: 4096, description: 'Navigation mesh vertices as [x, y, z] triplets.' },
             polygons: {

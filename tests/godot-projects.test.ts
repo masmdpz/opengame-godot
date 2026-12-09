@@ -814,6 +814,176 @@ test('Godot structured 3D scene builder rejects invalid navigation definitions',
   );
 }));
 
+test('Godot structured 3D scene builder emits AnimationTree blend trees with 1D blend spaces', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'animation-blend-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'animation-blend-3d-game', ...plan.createGate }, workspace);
+  const nodes = [
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, material: { albedoColor: [0.8, 0.3, 0.2], roughness: 0.5 } },
+    {
+      name: 'AnimPlayer', type: 'AnimationPlayer',
+      animations: [
+        { name: 'idle', length: 1, loopMode: 'linear', tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 1, 0] }] }] },
+        { name: 'walk', length: 1, loopMode: 'linear', tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 1, 0] }, { time: 1, value: [2, 1, 0] }] }] },
+        { name: 'run', length: 1, loopMode: 'linear', tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 1, 0] }, { time: 1, value: [4, 1, 0] }] }] },
+      ],
+    },
+    {
+      name: 'AnimTree', type: 'AnimationTree', animPlayer: 'AnimPlayer',
+      blendTree: {
+        nodes: [
+          { name: 'idle', animation: 'idle' },
+          { name: 'walk', animation: 'walk' },
+          { name: 'run', animation: 'run' },
+          {
+            name: 'speed', blendSpace: {
+              min: 0, max: 1, blendPosition: 0.5,
+              points: [
+                { node: 'idle', position: 0 },
+                { node: 'walk', position: 0.5 },
+                { node: 'run', position: 1 },
+              ],
+            },
+          },
+        ],
+        connections: [{ input: 'output', inputIndex: 0, output: 'speed' }],
+      },
+    },
+  ];
+  const buildGate = await plan.gate('build');
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-blend-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace) as any;
+  assert.equal(built.scenePath, 'main.tscn');
+  assert.equal(built.nodeCount, 4);
+  assert.deepEqual(built.subResources.map((resource: any) => resource.type), [
+    'BoxMesh', 'StandardMaterial3D', 'Animation', 'Animation', 'Animation', 'AnimationLibrary',
+    'AnimationNodeAnimation', 'AnimationNodeAnimation', 'AnimationNodeAnimation',
+    'AnimationNodeBlendSpace1D', 'AnimationNodeBlendTree',
+  ]);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'animation-blend-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="AnimationNodeBlendSpace1D" id="AnimationNodeBlendSpace1D_10"\]\nmin_space = 0\nblend_point_0\/node = SubResource\("AnimationNodeAnimation_7"\)\nblend_point_0\/pos = 0\nblend_point_0\/name = &"0"\nblend_point_1\/node = SubResource\("AnimationNodeAnimation_8"\)\nblend_point_1\/pos = 0\.5\nblend_point_1\/name = &"1"\nblend_point_2\/node = SubResource\("AnimationNodeAnimation_9"\)\nblend_point_2\/pos = 1\nblend_point_2\/name = &"2"/);
+  assert.match(scene.content, /\[sub_resource type="AnimationNodeBlendTree" id="AnimationNodeBlendTree_11"\]\nnodes\/idle\/node = SubResource\("AnimationNodeAnimation_7"\)\nnodes\/idle\/position = Vector2\(0, 0\)\nnodes\/walk\/node = SubResource\("AnimationNodeAnimation_8"\)\nnodes\/walk\/position = Vector2\(180, 0\)\nnodes\/run\/node = SubResource\("AnimationNodeAnimation_9"\)\nnodes\/run\/position = Vector2\(360, 0\)\nnodes\/speed\/node = SubResource\("AnimationNodeBlendSpace1D_10"\)\nnodes\/speed\/position = Vector2\(540, 0\)\nnode_connections = \[&"output", 0, &"speed"\]/);
+  assert.match(scene.content, /\[node name="AnimTree" type="AnimationTree" parent="\."\]\ntree_root = SubResource\("AnimationNodeBlendTree_11"\)\nanim_player = NodePath\("\.\.\/AnimPlayer"\)\nparameters\/speed\/blend_position = 0\.5/);
+
+  const replayed = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-blend-3d-game', ...buildGate,
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace) as any;
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.revision, built.revision);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'animation-blend-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot structured 3D scene builder rejects invalid AnimationTree blend trees', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'animation-blend-invalid-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'animation-blend-invalid-game', ...plan.createGate }, workspace);
+  const build = async (nodes: unknown[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'animation-blend-invalid-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D', nodes,
+  }, workspace);
+  const box = { name: 'Box', type: 'MeshInstance3D', mesh: { kind: 'box', size: [1, 1, 1] } };
+  const player = {
+    name: 'AnimPlayer', type: 'AnimationPlayer',
+    animations: [
+      { name: 'idle', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }] }] },
+      { name: 'walk', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [1, 0, 0] }] }] },
+      { name: 'run', length: 1, tracks: [{ type: 'position', nodePath: 'Box', keys: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [2, 0, 0] }] }] },
+    ],
+  };
+  const blendTree = (nodes: unknown, connections: unknown = [{ input: 'output', inputIndex: 0, output: 'speed' }]) => ({
+    nodes, connections,
+  });
+  const validNodes = [
+    { name: 'idle', animation: 'idle' },
+    { name: 'walk', animation: 'walk' },
+    { name: 'run', animation: 'run' },
+    {
+      name: 'speed', blendSpace: {
+        min: 0, max: 1,
+        points: [{ node: 'idle', position: 0 }, { node: 'walk', position: 0.5 }, { node: 'run', position: 1 }],
+      },
+    },
+  ];
+  const tree = (blendTreeValue: unknown, extra: Record<string, unknown> = {}) => ({
+    name: 'AnimTree', type: 'AnimationTree', animPlayer: 'AnimPlayer', blendTree: blendTreeValue, ...extra,
+  });
+  const stateMachine = {
+    states: [{ name: 'idle', animation: 'idle' }],
+    transitions: [{ from: 'Start', to: 'idle' }],
+  };
+  await assert.rejects(
+    build([box, player, tree(blendTree(validNodes), { stateMachine })]),
+    /requires exactly one of stateMachine or blendTree/,
+  );
+  await assert.rejects(
+    build([box, player, { name: 'AnimTree', type: 'AnimationTree', animPlayer: 'AnimPlayer' }]),
+    /requires exactly one of stateMachine or blendTree/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree([
+      { name: 'idle', animation: 'idle' },
+      { name: 'walk', animation: 'walk' },
+      { name: 'speed', blendSpace: { points: [{ node: 'speed', position: 0 }, { node: 'walk', position: 1 }] } },
+    ]))]),
+    /must name an animation node in the blend tree/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree([
+      { name: 'idle', animation: 'idle' },
+      { name: 'walk', animation: 'walk' },
+      { name: 'speed', blendSpace: { points: [{ node: 'missing', position: 0 }, { node: 'walk', position: 1 }] } },
+    ]))]),
+    /must name an animation node in the blend tree/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree([
+      { name: 'idle', animation: 'idle' },
+      { name: 'walk', animation: 'walk' },
+      { name: 'speed', blendSpace: { points: [{ node: 'walk', position: 0.5 }, { node: 'idle', position: 0.5 }] } },
+    ]))]),
+    /must have strictly increasing positions/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree([
+      { name: 'idle', animation: 'idle' },
+      { name: 'walk', animation: 'walk' },
+      { name: 'speed', blendSpace: { min: 0, max: 1, points: [{ node: 'idle', position: -1 }, { node: 'walk', position: 1 }] } },
+    ]))]),
+    /must be within the blend space range/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree(validNodes, [{ input: 'speed', inputIndex: 0, output: 'idle' }]))]),
+    /must target the output/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree(validNodes, [{ input: 'output', inputIndex: 1, output: 'speed' }]))]),
+    /must use inputIndex 0/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree([
+      { name: 'idle', animation: 'idle' },
+      { name: 'idle', animation: 'walk' },
+    ]))]),
+    /Duplicate blend tree node name idle/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree([{ name: 'speed', blendSpace: { points: [{ node: 'idle', position: 0 }, { node: 'walk', position: 1 }] } }]))]),
+    /must name an animation node in the blend tree/,
+  );
+  await assert.rejects(
+    build([box, player, tree(blendTree([{ name: 'plain' }]))]),
+    /requires exactly one of animation or blendSpace/,
+  );
+  await assert.rejects(
+    build([{ ...box, blendTree: blendTree(validNodes) }]),
+    /blendTree is only supported on AnimationTree nodes/,
+  );
+}));
+
 test('Godot structured 3D scene builder emits textured materials with normal, emission, and UV settings', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'material-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'material-3d-game', ...plan.createGate }, workspace);

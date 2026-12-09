@@ -1717,6 +1717,14 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (playerAnimations === undefined) {
         throw new Error(`animPlayer ${playerPath} of ${nodePath} must be an AnimationPlayer declared before the AnimationTree`);
       }
+      const hasStateMachine = node.stateMachine !== undefined;
+      const hasBlendTree = node.blendTree !== undefined;
+      if (hasStateMachine === hasBlendTree) {
+        throw new Error(`AnimationTree ${nodePath} requires exactly one of stateMachine or blendTree`);
+      }
+      const blendPositionLines: string[] = [];
+      const conditionLines: string[] = [];
+      if (hasStateMachine) {
       const stateMachine = sceneObject(node.stateMachine, `stateMachine of ${nodePath}`);
       assertSceneOnlyKeys(stateMachine, ['states', 'transitions', 'conditions'], `stateMachine of ${nodePath}`);
       if (!Array.isArray(stateMachine.states) || stateMachine.states.length < 1 || stateMachine.states.length > 32) {
@@ -1807,10 +1815,114 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (startCount !== 1) throw new Error(`AnimationTree ${nodePath} requires exactly one transition from Start`);
       stateMachineLines.push(`transitions = [${transitionParts.join(', ')}]`);
       lines.push(`tree_root = SubResource("${addSubResource('AnimationNodeStateMachine', stateMachineLines)}")`);
-      lines.push(`anim_player = NodePath("${sceneRelativeNodePath(nodePath, playerPath)}")`);
       for (const [name, value] of [...conditions.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-        lines.push(`parameters/conditions/${name} = ${value}`);
+        conditionLines.push(`parameters/conditions/${name} = ${value}`);
       }
+      } else {
+      const blendTree = sceneObject(node.blendTree, `blendTree of ${nodePath}`);
+      assertSceneOnlyKeys(blendTree, ['nodes', 'connections'], `blendTree of ${nodePath}`);
+      if (!Array.isArray(blendTree.nodes) || blendTree.nodes.length < 1 || blendTree.nodes.length > 32) {
+        throw new Error(`AnimationTree ${nodePath} requires 1 to 32 blend tree nodes`);
+      }
+      const blendNodeIds = new Map<string, string>();
+      const blendNodeKinds = new Map<string, string>();
+      const blendNodePositions = new Map<string, [number, number]>();
+      const spaceNodes: Array<{ name: string; space: Record<string, unknown> }> = [];
+      blendTree.nodes.forEach((rawNode, nodeIndex) => {
+        const blendNode = sceneObject(rawNode, `blend tree node ${nodeIndex} of ${nodePath}`);
+        assertSceneOnlyKeys(blendNode, ['name', 'animation', 'blendSpace', 'position'], `blend tree node ${nodeIndex} of ${nodePath}`);
+        const blendNodeName = sceneNodeName(blendNode.name, `name of blend tree node ${nodeIndex} in ${nodePath}`);
+        if (blendNodeName === 'output') throw new Error(`Blend tree node name output is reserved in AnimationTree ${nodePath}`);
+        if (blendNodeIds.has(blendNodeName) || spaceNodes.some(space => space.name === blendNodeName)) {
+          throw new Error(`Duplicate blend tree node name ${blendNodeName} in AnimationTree ${nodePath}`);
+        }
+        const hasAnimation = blendNode.animation !== undefined;
+        const hasSpace = blendNode.blendSpace !== undefined;
+        if (hasAnimation === hasSpace) {
+          throw new Error(`Blend tree node ${blendNodeName} in ${nodePath} requires exactly one of animation or blendSpace`);
+        }
+        const position = blendNode.position === undefined
+          ? [nodeIndex * 180, 0]
+          : sceneVector2(blendNode.position, `position of blend tree node ${blendNodeName} in ${nodePath}`);
+        blendNodePositions.set(blendNodeName, position);
+        if (hasAnimation) {
+          const animationName = sceneNodeName(blendNode.animation, `animation of blend tree node ${blendNodeName} in ${nodePath}`);
+          if (!playerAnimations.has(animationName)) {
+            throw new Error(`Animation ${animationName} of blend tree node ${blendNodeName} in ${nodePath} is not in the AnimationPlayer ${playerPath} library`);
+          }
+          blendNodeIds.set(blendNodeName, addSubResource('AnimationNodeAnimation', [`animation = &"${animationName}"`]));
+          blendNodeKinds.set(blendNodeName, 'animation');
+        } else {
+          spaceNodes.push({ name: blendNodeName, space: sceneObject(blendNode.blendSpace, `blendSpace of blend tree node ${blendNodeName} in ${nodePath}`) });
+          blendNodeKinds.set(blendNodeName, 'blendSpace1D');
+        }
+      });
+      const blendTreeLines: string[] = [];
+      for (const { name: spaceName, space } of spaceNodes) {
+        assertSceneOnlyKeys(space, ['min', 'max', 'blendPosition', 'points'], `blendSpace of blend tree node ${spaceName} in ${nodePath}`);
+        const min = space.min === undefined ? -1 : sceneFiniteNumber(space.min, `min of blendSpace in ${spaceName} in ${nodePath}`, -1000, 1000);
+        const max = space.max === undefined ? 1 : sceneFiniteNumber(space.max, `max of blendSpace in ${spaceName} in ${nodePath}`, -1000, 1000);
+        if (min >= max) throw new Error(`min of blendSpace in ${spaceName} in ${nodePath} must be less than max`);
+        const blendPosition = space.blendPosition === undefined ? 0 : sceneFiniteNumber(space.blendPosition, `blendPosition of blendSpace in ${spaceName} in ${nodePath}`, min, max);
+        if (!Array.isArray(space.points) || space.points.length < 2 || space.points.length > 32) {
+          throw new Error(`BlendSpace ${spaceName} in ${nodePath} requires 2 to 32 points`);
+        }
+        const spaceLines: string[] = [];
+        if (min !== -1) spaceLines.push(`min_space = ${formatSceneNumber(min)}`);
+        if (max !== 1) spaceLines.push(`max_space = ${formatSceneNumber(max)}`);
+        let previousPosition = -Infinity;
+        space.points.forEach((rawPoint, pointIndex) => {
+          const point = sceneObject(rawPoint, `blend point ${pointIndex} of ${spaceName} in ${nodePath}`);
+          assertSceneOnlyKeys(point, ['node', 'position', 'name'], `blend point ${pointIndex} of ${spaceName} in ${nodePath}`);
+          const pointNode = sceneNodeName(point.node, `node of blend point ${pointIndex} in ${spaceName} in ${nodePath}`);
+          if (!blendNodeIds.has(pointNode) || blendNodeKinds.get(pointNode) !== 'animation') {
+            throw new Error(`Blend point ${pointIndex} of ${spaceName} in ${nodePath} must name an animation node in the blend tree`);
+          }
+          const pointPosition = sceneFiniteNumber(point.position, `position of blend point ${pointIndex} in ${spaceName} in ${nodePath}`, -1000, 1000);
+          if (pointPosition <= previousPosition) throw new Error(`Blend points of ${spaceName} in ${nodePath} must have strictly increasing positions`);
+          previousPosition = pointPosition;
+          if (pointPosition < min || pointPosition > max) throw new Error(`Blend point ${pointIndex} of ${spaceName} in ${nodePath} must be within the blend space range`);
+          const pointName = point.name === undefined ? String(pointIndex) : sceneNodeName(point.name, `name of blend point ${pointIndex} in ${spaceName} in ${nodePath}`);
+          spaceLines.push(`blend_point_${pointIndex}/node = SubResource("${blendNodeIds.get(pointNode)}")`);
+          spaceLines.push(`blend_point_${pointIndex}/pos = ${formatSceneNumber(pointPosition)}`);
+          spaceLines.push(`blend_point_${pointIndex}/name = &"${pointName}"`);
+        });
+        blendNodeIds.set(spaceName, addSubResource('AnimationNodeBlendSpace1D', spaceLines));
+        blendPositionLines.push(`parameters/${spaceName}/blend_position = ${formatSceneNumber(blendPosition)}`);
+      }
+      for (const blendNode of blendTree.nodes as Record<string, unknown>[]) {
+        const blendNodeName = blendNode.name as string;
+        const position = blendNodePositions.get(blendNodeName) as [number, number];
+        blendTreeLines.push(`nodes/${blendNodeName}/node = SubResource("${blendNodeIds.get(blendNodeName)}")`);
+        blendTreeLines.push(`nodes/${blendNodeName}/position = Vector2(${formatSceneNumber(position[0])}, ${formatSceneNumber(position[1])})`);
+      }
+      if (!Array.isArray(blendTree.connections) || blendTree.connections.length < 1 || blendTree.connections.length > 64) {
+        throw new Error(`AnimationTree ${nodePath} requires 1 to 64 blend tree connections`);
+      }
+      const connectionParts: string[] = [];
+      const seenConnections = new Set<string>();
+      let outputCount = 0;
+      blendTree.connections.forEach((rawConnection, connectionIndex) => {
+        const connection = sceneObject(rawConnection, `blend tree connection ${connectionIndex} of ${nodePath}`);
+        assertSceneOnlyKeys(connection, ['input', 'inputIndex', 'output'], `blend tree connection ${connectionIndex} of ${nodePath}`);
+        const input = sceneNodeName(connection.input, `input of blend tree connection ${connectionIndex} in ${nodePath}`);
+        const output = sceneNodeName(connection.output, `output of blend tree connection ${connectionIndex} in ${nodePath}`);
+        if (input !== 'output') throw new Error(`Blend tree connection ${connectionIndex} of ${nodePath} must target the output; only the tree output is connectable in this slice`);
+        if (connection.inputIndex !== 0) throw new Error(`Blend tree connection ${connectionIndex} of ${nodePath} must use inputIndex 0`);
+        if (!blendNodeIds.has(output)) throw new Error(`Blend tree connection ${connectionIndex} of ${nodePath} has unknown output ${output}`);
+        outputCount++;
+        const connectionKey = `${input}:${connection.inputIndex}`;
+        if (seenConnections.has(connectionKey)) throw new Error(`Duplicate blend tree connection for ${input} input ${connection.inputIndex} in ${nodePath}`);
+        seenConnections.add(connectionKey);
+        connectionParts.push(`&"${input}"`, String(connection.inputIndex), `&"${output}"`);
+      });
+      if (outputCount !== 1) throw new Error(`AnimationTree ${nodePath} requires exactly one connection from output`);
+      blendTreeLines.push(`node_connections = [${connectionParts.join(', ')}]`);
+      lines.push(`tree_root = SubResource("${addSubResource('AnimationNodeBlendTree', blendTreeLines)}")`);
+      }
+      lines.push(`anim_player = NodePath("${sceneRelativeNodePath(nodePath, playerPath)}")`);
+      lines.push(...blendPositionLines);
+      lines.push(...conditionLines);
       if (node.active !== undefined) {
         if (typeof node.active !== 'boolean') throw new Error(`active of ${nodePath} must be a boolean`);
         if (!node.active) lines.push('active = false');
@@ -1819,6 +1931,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.animPlayer !== undefined) throw new Error(`animPlayer is only supported on AnimationTree nodes: ${nodePath}`);
       if (node.active !== undefined) throw new Error(`active is only supported on AnimationTree nodes: ${nodePath}`);
       if (node.stateMachine !== undefined) throw new Error(`stateMachine is only supported on AnimationTree nodes: ${nodePath}`);
+      if (node.blendTree !== undefined) throw new Error(`blendTree is only supported on AnimationTree nodes: ${nodePath}`);
     }
 
     if (type === 'NavigationRegion3D') {

@@ -61,6 +61,9 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('NavigationAgent3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.navigationMesh);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.targetPosition);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.blendTree);
+  assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.blendTree.properties.nodes.items.properties.blendSpace.properties.points.items.properties.node.type, 'string');
+  assert.match(tool.description, /AnimationTree blend trees with 1D blend spaces/);
   assert.match(tool.description, /NavigationRegion3D walkable areas with hand-authored navigation meshes/);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.animPlayer);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.stateMachine.properties.transitions.items.properties.advanceMode.enum, ['disabled', 'manual', 'auto']);
