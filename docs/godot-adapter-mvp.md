@@ -92,6 +92,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/pause-menu.gd` is a reusable pause menu for Batch 6 UI flow: attach it to a `CanvasLayer` with a `Panel` child (built with the HUD controls) and it hides itself on `_ready`, sets `process_mode` to ALWAYS so it still receives input while paused, and `pause_game()` / `resume_game()` / `toggle_pause()` pause the tree and show or hide the panel. The `pause_action` input action (default "pause", falling back to "ui_cancel") toggles it from `_unhandled_input`, and `quit_requested` is emitted when the game should return to the main menu — the menu never changes scenes itself. The menu was runtime-verified headless with the real Godot 4.7.2 binary: `pause_game()` pauses the tree and shows the panel, `resume_game()` unpauses and hides it, and toggling twice returns to the unpaused state.
 
+### Audio manager template
+
+`godot-templates/audio-manager.gd` is a reusable audio manager for Batch 6 audio systems: attach it to any `Node` and it owns one music player plus a small pool of sound-effect players, so gameplay code never manages players itself — `play_music(stream)` starts a music track, `play_sfx(stream)` plays a one-shot effect on the first free pool player, and volume/enabled settings control music and effects separately. Music and effects are plain `AudioStreamPlayer` nodes, so any imported WAV/Ogg stream works; set the stream to loop in its import settings when the music should repeat. The manager was runtime-verified headless with the real Godot 4.7.2 binary: music plays and reports playing, a sound effect plays on a pool player, disabling music stops it, and the pool reuses players in order.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
