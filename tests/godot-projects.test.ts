@@ -2034,6 +2034,47 @@ test('Godot structured 3D scene builder rejects invalid shadow and GI modes', ()
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_gishadow.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits light shadow settings', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'lightshadow-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'lightshadow-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'lightshadow-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'Sun', type: 'DirectionalLight3D', rotation: [-0.8, 0, 0], shadowEnabled: true, shadowBlur: 1.5, shadowBias: 0.05, shadowNormalBias: 0.4, shadowOpacity: 0.8, directionalShadowMode: 'orthogonal' },
+      { name: 'Lamp', type: 'OmniLight3D', position: [0, 3, 0], shadowEnabled: true, shadowBlur: 0.5, omniRange: 8 },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'lightshadow-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="Sun" type="DirectionalLight3D" parent="\."\]?[\s\S]*shadow_enabled = true\nshadow_bias = 0\.05\nshadow_normal_bias = 0\.4\nshadow_opacity = 0\.8\nshadow_blur = 1\.5\ndirectional_shadow_mode = 0/);
+  assert.match(scene.content, /\[node name="Lamp" type="OmniLight3D" parent="\."\]?[\s\S]*shadow_enabled = true\nshadow_blur = 0\.5\nomni_range = 8/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid light shadow settings', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-lightshadow-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-lightshadow-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-lightshadow-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-lightshadow-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_lightshadow.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sun', type: 'DirectionalLight3D', shadowBlur: -1 },
+  ]), /shadowBlur of Sun must be a finite number between 0 and 16/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Sun', type: 'DirectionalLight3D', directionalShadowMode: 'cascaded' },
+  ]), /directionalShadowMode of Sun must be orthogonal, parallel2, or parallel4/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Lamp', type: 'OmniLight3D', directionalShadowMaxDistance: 200 },
+  ]), /directionalShadowMaxDistance is only supported on DirectionalLight3D nodes: Lamp/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-lightshadow-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_lightshadow.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits AudioStreamPlayer UI sounds', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'audio-2d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'audio-2d-game', ...plan.createGate }, workspace);

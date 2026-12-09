@@ -1852,10 +1852,52 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         if (typeof node.shadowEnabled !== 'boolean') throw new Error(`shadowEnabled of ${nodePath} must be a boolean`);
         if (node.shadowEnabled) lines.push('shadow_enabled = true');
       }
+      if (node.shadowBias !== undefined) {
+        const value = sceneFiniteNumber(node.shadowBias, `shadowBias of ${nodePath}`, 0, 1);
+        if (value !== 0.1) lines.push(`shadow_bias = ${formatSceneNumber(value)}`);
+      }
+      if (node.shadowNormalBias !== undefined) {
+        const value = sceneFiniteNumber(node.shadowNormalBias, `shadowNormalBias of ${nodePath}`, 0, 16);
+        if (value !== 2) lines.push(`shadow_normal_bias = ${formatSceneNumber(value)}`);
+      }
+      if (node.shadowOpacity !== undefined) {
+        const value = sceneFiniteNumber(node.shadowOpacity, `shadowOpacity of ${nodePath}`, 0, 1);
+        if (value !== 1) lines.push(`shadow_opacity = ${formatSceneNumber(value)}`);
+      }
+      if (node.shadowBlur !== undefined) {
+        const value = sceneFiniteNumber(node.shadowBlur, `shadowBlur of ${nodePath}`, 0, 16);
+        if (value !== 1) lines.push(`shadow_blur = ${formatSceneNumber(value)}`);
+      }
+      if (node.shadowReverseCullFace !== undefined) {
+        if (typeof node.shadowReverseCullFace !== 'boolean') throw new Error(`shadowReverseCullFace of ${nodePath} must be a boolean`);
+        if (node.shadowReverseCullFace) lines.push('shadow_reverse_cull_face = true');
+      }
     } else {
       if (node.lightColor !== undefined) throw new Error(`lightColor is only supported on light nodes: ${nodePath}`);
       if (node.lightEnergy !== undefined) throw new Error(`lightEnergy is only supported on light nodes: ${nodePath}`);
       if (node.shadowEnabled !== undefined) throw new Error(`shadowEnabled is only supported on light nodes: ${nodePath}`);
+      if (node.shadowBlur !== undefined) throw new Error(`shadowBlur is only supported on light nodes: ${nodePath}`);
+      if (node.shadowBias !== undefined) throw new Error(`shadowBias is only supported on light nodes: ${nodePath}`);
+      if (node.shadowNormalBias !== undefined) throw new Error(`shadowNormalBias is only supported on light nodes: ${nodePath}`);
+      if (node.shadowOpacity !== undefined) throw new Error(`shadowOpacity is only supported on light nodes: ${nodePath}`);
+      if (node.shadowReverseCullFace !== undefined) throw new Error(`shadowReverseCullFace is only supported on light nodes: ${nodePath}`);
+    }
+
+    if (type === 'DirectionalLight3D') {
+      const directionalModes: Record<string, number> = { orthogonal: 0, parallel2: 1, parallel4: 2 };
+      if (node.directionalShadowMode !== undefined) {
+        if (typeof node.directionalShadowMode !== 'string' || !(node.directionalShadowMode in directionalModes)) {
+          throw new Error(`directionalShadowMode of ${nodePath} must be orthogonal, parallel2, or parallel4`);
+        }
+        if (directionalModes[node.directionalShadowMode] !== 2) lines.push(`directional_shadow_mode = ${directionalModes[node.directionalShadowMode]}`);
+      }
+      if (node.directionalShadowMaxDistance !== undefined) {
+        const value = sceneFiniteNumber(node.directionalShadowMaxDistance, `directionalShadowMaxDistance of ${nodePath}`, 0, 100000);
+        if (value !== 100) lines.push(`directional_shadow_max_distance = ${formatSceneNumber(value)}`);
+      }
+    } else {
+      if (node.directionalShadowMode !== undefined) throw new Error(`directionalShadowMode is only supported on DirectionalLight3D nodes: ${nodePath}`);
+      if (node.directionalShadowMaxDistance !== undefined) throw new Error(`directionalShadowMaxDistance is only supported on DirectionalLight3D nodes: ${nodePath}`);
     }
 
     if (type === 'OmniLight3D') {
