@@ -1049,7 +1049,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'AudioStreamPlayer', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D',
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const CSG_TYPES = new Set(['CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D']);
@@ -1059,7 +1059,7 @@ const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D', 'Sprite3D',
-  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe',
+  'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
 const COLLISION_OBJECT_3D_TYPES = new Set(['CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
@@ -1137,20 +1137,26 @@ function assertSceneOnlyKeys(value: Record<string, unknown>, allowed: string[], 
   }
 }
 
+function sceneEulerBasis(rotation: [number, number, number]): [[number, number, number], [number, number, number], [number, number, number]] {
+  const [rx, ry, rz] = rotation;
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  const cz = Math.cos(rz), sz = Math.sin(rz);
+  // Godot's default Euler order is YXZ; columns below are the basis axes.
+  return [
+    [cy * cz + sy * sx * sz, cx * sz, -sy * cz + cy * sx * sz],
+    [-cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz],
+    [sy * cx, -sx, cy * cx],
+  ];
+}
+
 function sceneTransform3d(node: Record<string, unknown>, nodePath: string): string | null {
   if (node.position === undefined && node.rotation === undefined && node.scale === undefined) return null;
   const position = node.position === undefined ? [0, 0, 0] : sceneVector3(node.position, `position of ${nodePath}`);
   const rotation = node.rotation === undefined ? [0, 0, 0] : sceneVector3(node.rotation, `rotation of ${nodePath}`);
   const scale = node.scale === undefined ? [1, 1, 1] : sceneVector3(node.scale, `scale of ${nodePath}`);
   if (scale.some(item => item === 0)) throw new Error(`scale of ${nodePath} must not contain zero`);
-  const [rx, ry, rz] = rotation;
-  const cx = Math.cos(rx), sx = Math.sin(rx);
-  const cy = Math.cos(ry), sy = Math.sin(ry);
-  const cz = Math.cos(rz), sz = Math.sin(rz);
-  // Godot's default Euler order is YXZ; columns below are the basis axes.
-  const basisX = [cy * cz + sy * sx * sz, cx * sz, -sy * cz + cy * sx * sz];
-  const basisY = [-cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz];
-  const basisZ = [sy * cx, -sx, cy * cx];
+  const [basisX, basisY, basisZ] = sceneEulerBasis(rotation);
   const values = [
     basisX[0] * scale[0], basisX[1] * scale[0], basisX[2] * scale[0],
     basisY[0] * scale[1], basisY[1] * scale[1], basisY[2] * scale[1],
@@ -2545,6 +2551,47 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.originOffset !== undefined) throw new Error(`originOffset is only supported on ReflectionProbe nodes: ${nodePath}`);
       if (node.boxProjection !== undefined) throw new Error(`boxProjection is only supported on ReflectionProbe nodes: ${nodePath}`);
       if (node.interior !== undefined) throw new Error(`interior is only supported on ReflectionProbe nodes: ${nodePath}`);
+    }
+
+    if (type === 'MultiMeshInstance3D') {
+      if (node.multimesh === undefined) throw new Error(`MultiMeshInstance3D ${nodePath} requires a multimesh`);
+      const multimesh = sceneObject(node.multimesh, `multimesh of ${nodePath}`);
+      assertSceneOnlyKeys(multimesh, ['mesh', 'instances'], `multimesh of ${nodePath}`);
+      const meshId = buildPrimitiveMesh(multimesh.mesh, nodePath);
+      if (!Array.isArray(multimesh.instances) || multimesh.instances.length < 1 || multimesh.instances.length > 1024) {
+        throw new Error(`instances of ${nodePath} must be an array of 1 to 1024 instance transforms`);
+      }
+      // MultiMesh 3D instance data is 12 floats per instance: each basis column
+      // followed by the matching origin component (basis.x, origin.x, basis.y,
+      // origin.y, basis.z, origin.z), per the engine's bulk-array layout.
+      const buffer: number[] = [];
+      for (let instanceIndex = 0; instanceIndex < multimesh.instances.length; instanceIndex += 1) {
+        const rawInstance = multimesh.instances[instanceIndex];
+        if (typeof rawInstance !== 'object' || rawInstance === null || Array.isArray(rawInstance)) {
+          throw new Error(`instance ${instanceIndex} of ${nodePath} must be an object`);
+        }
+        const instance = rawInstance as Record<string, unknown>;
+        assertSceneOnlyKeys(instance, ['position', 'rotation', 'scale'], `instance ${instanceIndex} of ${nodePath}`);
+        const position = sceneVector3(instance.position, `position of instance ${instanceIndex} of ${nodePath}`);
+        const rotation = instance.rotation === undefined ? [0, 0, 0] : sceneVector3(instance.rotation, `rotation of instance ${instanceIndex} of ${nodePath}`);
+        const scale = instance.scale === undefined ? [1, 1, 1] : sceneVector3(instance.scale, `scale of instance ${instanceIndex} of ${nodePath}`);
+        if (scale.some(item => item === 0)) throw new Error(`scale of instance ${instanceIndex} of ${nodePath} must not contain zero`);
+        const [basisX, basisY, basisZ] = sceneEulerBasis(rotation);
+        buffer.push(
+          basisX[0] * scale[0], basisX[1] * scale[0], basisX[2] * scale[0], position[0],
+          basisY[0] * scale[1], basisY[1] * scale[1], basisY[2] * scale[1], position[1],
+          basisZ[0] * scale[2], basisZ[1] * scale[2], basisZ[2] * scale[2], position[2],
+        );
+      }
+      const multimeshId = addSubResource('MultiMesh', [
+        'transform_format = 1',
+        `instance_count = ${multimesh.instances.length}`,
+        `mesh = SubResource("${meshId}")`,
+        `buffer = PackedFloat32Array(${buffer.map(formatSceneNumber).join(', ')})`,
+      ]);
+      lines.push(`multimesh = SubResource("${multimeshId}")`);
+    } else {
+      if (node.multimesh !== undefined) throw new Error(`multimesh is only supported on MultiMeshInstance3D nodes: ${nodePath}`);
     }
 
     if (type === 'WorldEnvironment') {

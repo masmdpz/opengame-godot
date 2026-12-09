@@ -1822,6 +1822,49 @@ test('Godot structured 3D scene builder rejects invalid ReflectionProbe definiti
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_reflection.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits MultiMeshInstance3D GPU-instanced meshes', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'multimesh-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'multimesh-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'multimesh-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'GrassField', type: 'MultiMeshInstance3D', multimesh: { mesh: { kind: 'box', size: [0.2, 0.5, 0.2] }, instances: [{ position: [0, 0.25, 0] }, { position: [1, 0.25, 0], scale: [2, 1, 1] }] } },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 3);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'multimesh-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[sub_resource type="MultiMesh" id="MultiMesh_2"\]\ntransform_format = 1\ninstance_count = 2\nmesh = SubResource\("BoxMesh_1"\)\nbuffer = PackedFloat32Array\(1, 0, 0, 0, 0, 1, 0, 0\.25, 0, 0, 1, 0, 2, 0, 0, 1, 0, 1, 0, 0\.25, 0, 0, 1, 0\)/);
+  assert.match(scene.content, /\[node name="GrassField" type="MultiMeshInstance3D" parent="\."\]?\nmultimesh = SubResource\("MultiMesh_2"\)/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid MultiMeshInstance3D definitions', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-multimesh-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-multimesh-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-multimesh-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-multimesh-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_multimesh.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Field', type: 'MultiMeshInstance3D' },
+  ]), /MultiMeshInstance3D Field requires a multimesh/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Field', type: 'MultiMeshInstance3D', multimesh: { mesh: { kind: 'box', size: [1, 1, 1] }, instances: [] } },
+  ]), /instances of Field must be an array of 1 to 1024 instance transforms/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Field', type: 'MultiMeshInstance3D', multimesh: { mesh: { kind: 'box', size: [1, 1, 1] }, instances: [{ position: [0, 0, 0], scale: [1, 0, 1] }] } },
+  ]), /scale of instance 0 of Field must not contain zero/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, multimesh: { mesh: { kind: 'box', size: [1, 1, 1] }, instances: [{ position: [0, 0, 0] }] } },
+  ]), /multimesh is only supported on MultiMeshInstance3D nodes: Box/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-multimesh-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_multimesh.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits AudioStreamPlayer UI sounds', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'audio-2d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'audio-2d-game', ...plan.createGate }, workspace);
