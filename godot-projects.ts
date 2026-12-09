@@ -2828,6 +2828,11 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         'volumetricFogEmissionEnergy', 'volumetricFogGiInject', 'volumetricFogAnisotropy',
         'volumetricFogLength', 'volumetricFogDetailSpread', 'volumetricFogAmbientInject',
         'volumetricFogSkyAffect', 'volumetricFogTemporalReprojectionEnabled', 'volumetricFogTemporalReprojectionAmount',
+        'ssaoEnabled', 'ssaoRadius', 'ssaoIntensity',
+        'ssilEnabled', 'ssilRadius', 'ssilIntensity', 'ssilSharpness', 'ssilNormalRejection',
+        'sdfgiEnabled', 'sdfgiUseOcclusion', 'sdfgiReadSkyLight', 'sdfgiBounceFeedback',
+        'sdfgiCascades', 'sdfgiMinCellSize', 'sdfgiCascade0Distance', 'sdfgiMaxDistance',
+        'sdfgiYScale', 'sdfgiEnergy', 'sdfgiNormalBias', 'sdfgiProbeBias',
       ], `environment of ${nodePath}`);
       if (environment.sky !== undefined && environment.backgroundColor !== undefined) {
         throw new Error(`environment backgroundColor of ${nodePath} conflicts with sky`);
@@ -2879,6 +2884,18 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       const volumetricFogKeys = ['volumetricFogDensity', 'volumetricFogAlbedo', 'volumetricFogEmission', 'volumetricFogEmissionEnergy', 'volumetricFogGiInject', 'volumetricFogAnisotropy', 'volumetricFogLength', 'volumetricFogDetailSpread', 'volumetricFogAmbientInject', 'volumetricFogSkyAffect', 'volumetricFogTemporalReprojectionEnabled', 'volumetricFogTemporalReprojectionAmount'];
       if (environment.volumetricFogEnabled !== true && volumetricFogKeys.some(key => environment[key] !== undefined)) {
         throw new Error(`environment volumetric fog settings of ${nodePath} require volumetricFogEnabled`);
+      }
+      const ssaoKeys = ['ssaoRadius', 'ssaoIntensity'];
+      if (environment.ssaoEnabled !== true && ssaoKeys.some(key => environment[key] !== undefined)) {
+        throw new Error(`environment SSAO settings of ${nodePath} require ssaoEnabled`);
+      }
+      const ssilKeys = ['ssilRadius', 'ssilIntensity', 'ssilSharpness', 'ssilNormalRejection'];
+      if (environment.ssilEnabled !== true && ssilKeys.some(key => environment[key] !== undefined)) {
+        throw new Error(`environment SSIL settings of ${nodePath} require ssilEnabled`);
+      }
+      const sdfgiKeys = ['sdfgiUseOcclusion', 'sdfgiReadSkyLight', 'sdfgiBounceFeedback', 'sdfgiCascades', 'sdfgiMinCellSize', 'sdfgiCascade0Distance', 'sdfgiMaxDistance', 'sdfgiYScale', 'sdfgiEnergy', 'sdfgiNormalBias', 'sdfgiProbeBias'];
+      if (environment.sdfgiEnabled !== true && sdfgiKeys.some(key => environment[key] !== undefined)) {
+        throw new Error(`environment SDFGI settings of ${nodePath} require sdfgiEnabled`);
       }
       const tonemapModes: Record<string, number> = { linear: 0, reinhard: 1, filmic: 2, aces: 3, agx: 4 };
       const glowBlendModes: Record<string, number> = { additive: 0, screen: 1, softlight: 2, replace: 3, mix: 4 };
@@ -2933,6 +2950,29 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (environment.volumetricFogSkyAffect !== undefined) environmentLines.push(`volumetric_fog_sky_affect = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogSkyAffect, `environment volumetricFogSkyAffect of ${nodePath}`, 0, 1))}`);
       if (environment.volumetricFogTemporalReprojectionEnabled !== undefined) environmentLines.push(`volumetric_fog_temporal_reprojection_enabled = ${environment.volumetricFogTemporalReprojectionEnabled ? 'true' : 'false'}`);
       if (environment.volumetricFogTemporalReprojectionAmount !== undefined) environmentLines.push(`volumetric_fog_temporal_reprojection_amount = ${formatSceneNumber(sceneFiniteNumber(environment.volumetricFogTemporalReprojectionAmount, `environment volumetricFogTemporalReprojectionAmount of ${nodePath}`, 0, 1))}`);
+      if (environment.ssaoEnabled !== undefined) environmentLines.push(`ssao_enabled = ${environment.ssaoEnabled ? 'true' : 'false'}`);
+      if (environment.ssaoRadius !== undefined) environmentLines.push(`ssao_radius = ${formatSceneNumber(sceneFiniteNumber(environment.ssaoRadius, `environment ssaoRadius of ${nodePath}`, 0, 16))}`);
+      if (environment.ssaoIntensity !== undefined) environmentLines.push(`ssao_intensity = ${formatSceneNumber(sceneFiniteNumber(environment.ssaoIntensity, `environment ssaoIntensity of ${nodePath}`, 0, 16))}`);
+      if (environment.ssilEnabled !== undefined) environmentLines.push(`ssil_enabled = ${environment.ssilEnabled ? 'true' : 'false'}`);
+      if (environment.ssilRadius !== undefined) environmentLines.push(`ssil_radius = ${formatSceneNumber(sceneFiniteNumber(environment.ssilRadius, `environment ssilRadius of ${nodePath}`, 0, 16))}`);
+      if (environment.ssilIntensity !== undefined) environmentLines.push(`ssil_intensity = ${formatSceneNumber(sceneFiniteNumber(environment.ssilIntensity, `environment ssilIntensity of ${nodePath}`, 0, 16))}`);
+      if (environment.ssilSharpness !== undefined) environmentLines.push(`ssil_sharpness = ${formatSceneNumber(sceneFiniteNumber(environment.ssilSharpness, `environment ssilSharpness of ${nodePath}`, 0, 1))}`);
+      if (environment.ssilNormalRejection !== undefined) environmentLines.push(`ssil_normal_rejection = ${formatSceneNumber(sceneFiniteNumber(environment.ssilNormalRejection, `environment ssilNormalRejection of ${nodePath}`, 0, 16))}`);
+      if (environment.sdfgiEnabled !== undefined) environmentLines.push(`sdfgi_enabled = ${environment.sdfgiEnabled ? 'true' : 'false'}`);
+      if (environment.sdfgiUseOcclusion !== undefined) environmentLines.push(`sdfgi_use_occlusion = ${environment.sdfgiUseOcclusion ? 'true' : 'false'}`);
+      if (environment.sdfgiReadSkyLight !== undefined) environmentLines.push(`sdfgi_read_sky_light = ${environment.sdfgiReadSkyLight ? 'true' : 'false'}`);
+      if (environment.sdfgiBounceFeedback !== undefined) environmentLines.push(`sdfgi_bounce_feedback = ${formatSceneNumber(sceneFiniteNumber(environment.sdfgiBounceFeedback, `environment sdfgiBounceFeedback of ${nodePath}`, 0, 1))}`);
+      if (environment.sdfgiCascades !== undefined) {
+        if (!Number.isInteger(environment.sdfgiCascades) || (environment.sdfgiCascades as number) < 1 || (environment.sdfgiCascades as number) > 8) throw new Error(`environment sdfgiCascades of ${nodePath} must be an integer between 1 and 8`);
+        environmentLines.push(`sdfgi_cascades = ${environment.sdfgiCascades}`);
+      }
+      if (environment.sdfgiMinCellSize !== undefined) environmentLines.push(`sdfgi_min_cell_size = ${formatSceneNumber(sceneFiniteNumber(environment.sdfgiMinCellSize, `environment sdfgiMinCellSize of ${nodePath}`, 0, 16))}`);
+      if (environment.sdfgiCascade0Distance !== undefined) environmentLines.push(`sdfgi_cascade0_distance = ${formatSceneNumber(sceneFiniteNumber(environment.sdfgiCascade0Distance, `environment sdfgiCascade0Distance of ${nodePath}`, 0, 1000))}`);
+      if (environment.sdfgiMaxDistance !== undefined) environmentLines.push(`sdfgi_max_distance = ${formatSceneNumber(sceneFiniteNumber(environment.sdfgiMaxDistance, `environment sdfgiMaxDistance of ${nodePath}`, 0, 10000))}`);
+      if (environment.sdfgiYScale !== undefined) environmentLines.push(`sdfgi_y_scale = ${formatSceneNumber(sceneFiniteNumber(environment.sdfgiYScale, `environment sdfgiYScale of ${nodePath}`, 0, 16))}`);
+      if (environment.sdfgiEnergy !== undefined) environmentLines.push(`sdfgi_energy = ${formatSceneNumber(sceneFiniteNumber(environment.sdfgiEnergy, `environment sdfgiEnergy of ${nodePath}`, 0, 16))}`);
+      if (environment.sdfgiNormalBias !== undefined) environmentLines.push(`sdfgi_normal_bias = ${formatSceneNumber(sceneFiniteNumber(environment.sdfgiNormalBias, `environment sdfgiNormalBias of ${nodePath}`, 0, 16))}`);
+      if (environment.sdfgiProbeBias !== undefined) environmentLines.push(`sdfgi_probe_bias = ${formatSceneNumber(sceneFiniteNumber(environment.sdfgiProbeBias, `environment sdfgiProbeBias of ${nodePath}`, 0, 16))}`);
       lines.push(`environment = SubResource("${addSubResource('Environment', environmentLines)}")`);
     } else if (node.environment !== undefined) {
       throw new Error(`environment is only supported on WorldEnvironment nodes: ${nodePath}`);

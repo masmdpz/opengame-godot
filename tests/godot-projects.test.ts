@@ -533,6 +533,31 @@ test('Godot structured 3D scene builder emits volumetric fog environment setting
   assert.match(scene.content, /volumetric_fog_enabled = true\nvolumetric_fog_density = 0\.02\nvolumetric_fog_albedo = Color\(0\.8, 0\.9, 1, 1\)\nvolumetric_fog_emission = Color\(0\.1, 0\.1, 0\.2, 1\)\nvolumetric_fog_emission_energy = 0\.5\nvolumetric_fog_length = 32\nvolumetric_fog_temporal_reprojection_amount = 0\.8/);
 }));
 
+test('Godot structured 3D scene builder emits SSAO, SSIL, and SDFGI environment settings', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'ssao-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'ssao-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'ssao-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      {
+        name: 'Environment', type: 'WorldEnvironment',
+        environment: {
+          backgroundColor: [0.1, 0.1, 0.15],
+          ssaoEnabled: true, ssaoRadius: 1.5, ssaoIntensity: 1.2,
+          ssilEnabled: true, ssilRadius: 2, ssilIntensity: 1.5,
+          sdfgiEnabled: true, sdfgiEnergy: 1.5, sdfgiUseOcclusion: true, sdfgiBounceFeedback: 0.7, sdfgiCascades: 6,
+        },
+      },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 3);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'ssao-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /ssao_enabled = true\nssao_radius = 1\.5\nssao_intensity = 1\.2\nssil_enabled = true\nssil_radius = 2\nssil_intensity = 1\.5\nsdfgi_enabled = true\nsdfgi_use_occlusion = true\nsdfgi_bounce_feedback = 0\.7\nsdfgi_cascades = 6\nsdfgi_energy = 1\.5/);
+}));
+
 test('Godot structured 3D scene builder emits a procedural sky background', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'sky-environment-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'sky-environment-3d-game', ...plan.createGate }, workspace);
@@ -998,6 +1023,9 @@ test('Godot structured 3D scene builder rejects fog and glow settings without th
   await assert.rejects(buildWithEnvironment({ glowIntensity: 1 }), /environment glow settings of Environment require glowEnabled/);
   await assert.rejects(buildWithEnvironment({ adjustmentBrightness: 1.1 }), /environment adjustment settings of Environment require adjustmentEnabled/);
   await assert.rejects(buildWithEnvironment({ volumetricFogDensity: 0.02 }), /environment volumetric fog settings of Environment require volumetricFogEnabled/);
+  await assert.rejects(buildWithEnvironment({ ssaoRadius: 1.5 }), /environment SSAO settings of Environment require ssaoEnabled/);
+  await assert.rejects(buildWithEnvironment({ ssilRadius: 2 }), /environment SSIL settings of Environment require ssilEnabled/);
+  await assert.rejects(buildWithEnvironment({ sdfgiEnergy: 1.5 }), /environment SDFGI settings of Environment require sdfgiEnabled/);
   await assert.rejects(buildWithEnvironment({ fogEnabled: true, tonemapMode: 'vivid' }), /environment tonemapMode of Environment must be linear, reinhard, filmic, aces, or agx/);
   await assert.rejects(buildWithEnvironment({ glowEnabled: true, glowBlendMode: 'neon' }), /environment glowBlendMode of Environment must be additive, screen, softlight, replace, or mix/);
   await assert.rejects(buildWithEnvironment({ fogEnabled: true, fogDensity: 2 }), /environment fogDensity of Environment must be a finite number between 0 and 1/);
