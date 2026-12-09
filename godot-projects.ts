@@ -1238,10 +1238,14 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     const material = sceneObject(rawMaterial, `material of ${nodePath}`);
     assertSceneOnlyKeys(material, [
       'albedoColor', 'albedoTexture', 'roughness', 'metallic', 'metallicSpecular',
+      'roughnessTexture', 'metallicTexture', 'aoTexture', 'aoLightAffect',
       'normalTexture', 'normalScale', 'emissionColor', 'emissionTexture', 'emissionEnergy',
       'uvScale', 'uvOffset', 'textureRepeat', 'shader', 'shaderParams',
     ], `material of ${nodePath}`);
     if (Object.keys(material).length === 0) throw new Error(`material of ${nodePath} requires at least one property`);
+    if (material.aoLightAffect !== undefined && material.aoTexture === undefined) {
+      throw new Error(`material aoLightAffect of ${nodePath} requires aoTexture`);
+    }
     if (material.shader !== undefined) {
       assertSceneOnlyKeys(material, ['shader', 'shaderParams'], `material of ${nodePath}`);
       const shaderLines: string[] = [
@@ -1306,7 +1310,13 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       lines.push(`albedo_texture = ExtResource("${extResource('Texture2D', sceneTexturePath(material.albedoTexture, `material albedoTexture of ${nodePath}`))}")`);
     }
     if (material.roughness !== undefined) lines.push(`roughness = ${formatSceneNumber(sceneFiniteNumber(material.roughness, `material roughness of ${nodePath}`, 0, 1))}`);
+    if (material.roughnessTexture !== undefined) {
+      lines.push(`roughness_texture = ExtResource("${extResource('Texture2D', sceneTexturePath(material.roughnessTexture, `material roughnessTexture of ${nodePath}`))}")`);
+    }
     if (material.metallic !== undefined) lines.push(`metallic = ${formatSceneNumber(sceneFiniteNumber(material.metallic, `material metallic of ${nodePath}`, 0, 1))}`);
+    if (material.metallicTexture !== undefined) {
+      lines.push(`metallic_texture = ExtResource("${extResource('Texture2D', sceneTexturePath(material.metallicTexture, `material metallicTexture of ${nodePath}`))}")`);
+    }
     if (material.metallicSpecular !== undefined) lines.push(`metallic_specular = ${formatSceneNumber(sceneFiniteNumber(material.metallicSpecular, `material metallicSpecular of ${nodePath}`, 0, 1))}`);
     if (material.normalTexture !== undefined) {
       lines.push('normal_enabled = true');
@@ -1320,6 +1330,10 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         lines.push(`emission_texture = ExtResource("${extResource('Texture2D', sceneTexturePath(material.emissionTexture, `material emissionTexture of ${nodePath}`))}")`);
       }
       if (material.emissionEnergy !== undefined) lines.push(`emission_energy_multiplier = ${formatSceneNumber(sceneFiniteNumber(material.emissionEnergy, `material emissionEnergy of ${nodePath}`, 0, 16))}`);
+    }
+    if (material.aoLightAffect !== undefined) lines.push(`ao_light_affect = ${formatSceneNumber(sceneFiniteNumber(material.aoLightAffect, `material aoLightAffect of ${nodePath}`, 0, 1))}`);
+    if (material.aoTexture !== undefined) {
+      lines.push(`ao_texture = ExtResource("${extResource('Texture2D', sceneTexturePath(material.aoTexture, `material aoTexture of ${nodePath}`))}")`);
     }
     if (material.uvScale !== undefined) {
       const [x, y] = sceneVector2(material.uvScale, `material uvScale of ${nodePath}`);

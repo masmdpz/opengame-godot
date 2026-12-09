@@ -92,6 +92,10 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(material.properties.emissionColor);
   assert.ok(material.properties.uvScale);
   assert.deepEqual(material.properties.textureRepeat.enum, ['disabled', 'enabled', 'mirror']);
+  assert.ok(material.properties.roughnessTexture.description.includes('roughness texture'));
+  assert.ok(material.properties.metallicTexture.description.includes('metallic texture'));
+  assert.ok(material.properties.aoTexture.description.includes('ambient occlusion'));
+  assert.ok(tool.description.includes('channel-mapped roughness/metallic/ambient-occlusion textures'), 'tool description mentions channel-mapped PBR textures');
   assert.ok(material.properties.shader.description.includes('.gdshader'), 'material shader field describes the .gdshader path');
   const shaderParams = material.properties.shaderParams;
   assert.equal(shaderParams.type, 'object');

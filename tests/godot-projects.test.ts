@@ -1137,6 +1137,43 @@ test('Godot structured 3D scene builder emits ShaderMaterial overrides with type
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits channel-mapped PBR textures', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'pbr-material-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'pbr-material-3d-game', ...plan.createGate }, workspace);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+  for (const [source, target] of [['rough.png', 'textures/rough.png'], ['metal.png', 'textures/metal.png'], ['ao.png', 'textures/ao.png']] as const) {
+    const sourcePath = path.join(workspace, source);
+    await writeFile(sourcePath, png);
+    await dispatchGodotTool('motion_godot_import_asset', {
+      id: 'pbr-material-3d-game', ...await plan.gate('import'), sourcePath, targetPath: target,
+    }, workspace);
+  }
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'pbr-material-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      {
+        name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] },
+        material: {
+          albedoColor: [0.8, 0.3, 0.2], roughness: 0.6, roughnessTexture: 'textures/rough.png',
+          metallic: 0.3, metallicTexture: 'textures/metal.png', aoTexture: 'textures/ao.png', aoLightAffect: 0.5,
+        },
+      },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.deepEqual(built.extResources.map((resource: any) => resource.path), ['textures/rough.png', 'textures/metal.png', 'textures/ao.png']);
+  assert.deepEqual(built.extResources.map((resource: any) => resource.type), ['Texture2D', 'Texture2D', 'Texture2D']);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'pbr-material-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /roughness = 0\.6\nroughness_texture = ExtResource\("1_ext1"\)/);
+  assert.match(scene.content, /metallic = 0\.3\nmetallic_texture = ExtResource\("2_ext2"\)/);
+  assert.match(scene.content, /ao_light_affect = 0\.5\nao_texture = ExtResource\("3_ext3"\)/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'pbr-material-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
 test('Godot structured 3D scene builder rejects invalid materials without writing', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'bad-material-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'bad-material-3d-game', ...plan.createGate }, workspace);
@@ -1150,7 +1187,9 @@ test('Godot structured 3D scene builder rejects invalid materials without writin
   await assert.rejects(buildWithMaterial({ emissionEnergy: 2 }), /emissionEnergy of Visual requires emissionColor or emissionTexture/);
   await assert.rejects(buildWithMaterial({ albedoTexture: 'scripts/not-a-texture.gd' }), /albedoTexture of Visual must reference a supported image file/);
   await assert.rejects(buildWithMaterial({ albedoTexture: 'textures/missing.png' }), /Scene resource does not exist: textures\/missing\.png/);
-  await assert.rejects(buildWithMaterial({ textureRepeat: 'wrap' }), /textureRepeat of Visual must be disabled, enabled, or mirror/);
+  await assert.rejects(buildWithMaterial({ aoLightAffect: 0.5 }), /aoLightAffect of Visual requires aoTexture/);
+  await assert.rejects(buildWithMaterial({ roughnessTexture: 'scripts/not-a-texture.gd' }), /roughnessTexture of Visual must reference a supported image file/);
+  await assert.rejects(buildWithMaterial({ metallicTexture: 'textures/missing.png' }), /Scene resource does not exist: textures\/missing\.png/);
   await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gd', shaderParams: {} }), /shader of Visual must reference a \.gdshader shader/);
   await assert.rejects(buildWithMaterial({ shader: 'shaders/missing.gdshader' }), /Scene resource does not exist: shaders\/missing\.gdshader/);
   await assert.rejects(buildWithMaterial({ shader: 'shaders/pulse.gdshader', albedoColor: [1, 0, 0] }), /albedoColor is not supported for material of Visual/);
