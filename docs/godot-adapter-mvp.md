@@ -88,6 +88,10 @@ Use `openmotion_godot_build_scene_3d` instead of hand-writing `.tscn` text for t
 
 `godot-templates/animation-state-sync.gd` is a reusable animation/gameplay synchronization component for Batch 6: attach it to a node (for example a child of the player `CharacterBody3D`) and every frame it reads the player controller's `is_moving` / `is_sprinting` state and plays the matching animation on an `AnimationPlayer` — `run` while sprinting, `walk` while moving, `idle` otherwise. It only switches when the state changes and skips animation names the player does not have, so a missing or partially built animation library never logs errors; `current_state()` returns "idle", "walk", or "run" for HUD or gameplay code. The sync was runtime-verified headless with the real Godot 4.7.2 binary: with simulated input the player walks and the sync plays "walk", sprints and it plays "run", and stops and it returns to "idle".
 
+### Pause menu template
+
+`godot-templates/pause-menu.gd` is a reusable pause menu for Batch 6 UI flow: attach it to a `CanvasLayer` with a `Panel` child (built with the HUD controls) and it hides itself on `_ready`, sets `process_mode` to ALWAYS so it still receives input while paused, and `pause_game()` / `resume_game()` / `toggle_pause()` pause the tree and show or hide the panel. The `pause_action` input action (default "pause", falling back to "ui_cancel") toggles it from `_unhandled_input`, and `quit_requested` is emitted when the game should return to the main menu — the menu never changes scenes itself. The menu was runtime-verified headless with the real Godot 4.7.2 binary: `pause_game()` pauses the tree and shows the panel, `resume_game()` unpauses and hides it, and toggling twice returns to the unpaused state.
+
 ## Safety and validation boundaries
 
 Project IDs and relative paths are validated. Hidden directories, path traversal, symlinks, unsupported file types, binary payloads, and writes larger than 8 MiB per file or batch are rejected. The file inventory ignores hidden/cache directories and is capped at 500 files.
