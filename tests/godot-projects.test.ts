@@ -1993,6 +1993,47 @@ test('Godot structured 3D scene builder rejects invalid camera attributes', () =
   assert.equal(after.files.some((file: any) => file.path === 'levels/broken_cameraattrs.tscn'), false);
 }));
 
+test('Godot structured 3D scene builder emits GeometryInstance3D shadow and GI modes', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'gishadow-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'gishadow-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'gishadow-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'ShadowCaster', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, castShadow: 'off', giMode: 'dynamic' },
+      { name: 'Pillar', type: 'CSGBox3D', position: [2, 1, 0], csgSize: [1, 2, 1], giMode: 'disabled' },
+      { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'gishadow-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="ShadowCaster" type="MeshInstance3D" parent="\."\]?[\s\S]*cast_shadow = 0\ngi_mode = 2\nmesh = SubResource\("BoxMesh_1"\)/);
+  assert.match(scene.content, /\[node name="Pillar" type="CSGBox3D" parent="\."\]?[\s\S]*gi_mode = 0\nsize = Vector3\(1, 2, 1\)/);
+}));
+
+test('Godot structured 3D scene builder rejects invalid shadow and GI modes', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'bad-gishadow-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'bad-gishadow-3d-game', ...plan.createGate }, workspace);
+  const before = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-gishadow-3d-game' }, workspace) as any;
+  const buildWithNodes = async (nodes: Record<string, unknown>[]) => dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'bad-gishadow-3d-game', ...await plan.gate('build'),
+    scenePath: 'levels/broken_gishadow.tscn', rootName: 'Level', rootType: 'Node3D', nodes,
+  }, workspace);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, castShadow: 'sometimes' },
+  ]), /castShadow of Box must be off, on, doubleSided, or shadowsOnly/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Box', type: 'MeshInstance3D', position: [0, 1, 0], mesh: { kind: 'box', size: [1, 1, 1] }, giMode: 'baked' },
+  ]), /giMode of Box must be disabled, static, or dynamic/);
+  await assert.rejects(buildWithNodes([
+    { name: 'Light', type: 'OmniLight3D', position: [0, 3, 0], castShadow: 'off' },
+  ]), /castShadow is only supported on mesh nodes: Light/);
+  const after = await dispatchGodotTool('motion_godot_get_project', { id: 'bad-gishadow-3d-game' }, workspace) as any;
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.files.some((file: any) => file.path === 'levels/broken_gishadow.tscn'), false);
+}));
+
 test('Godot structured 3D scene builder emits AudioStreamPlayer UI sounds', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'audio-2d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'audio-2d-game', ...plan.createGate }, workspace);

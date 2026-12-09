@@ -1053,6 +1053,7 @@ const SCENE_3D_NODE_TYPES = new Set([
 ]);
 const CONTROL_TYPES = new Set(['Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const CSG_TYPES = new Set(['CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D']);
+const GEOMETRY_TYPES = new Set(['MeshInstance3D', 'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'MultiMeshInstance3D']);
 const UI_TYPES = new Set(['CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect']);
 const SCENE_3D_ROOT_TYPES = new Set(['Node3D', 'CharacterBody3D', 'StaticBody3D', 'RigidBody3D', 'Area3D']);
 const NODE_3D_TYPES = new Set([
@@ -1652,6 +1653,26 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     } else {
       if (node.monitoring !== undefined) throw new Error(`monitoring is only supported on Area3D nodes: ${nodePath}`);
       if (node.monitorable !== undefined) throw new Error(`monitorable is only supported on Area3D nodes: ${nodePath}`);
+    }
+
+    if (GEOMETRY_TYPES.has(type)) {
+      const shadowModes: Record<string, number> = { off: 0, on: 1, doubleSided: 2, shadowsOnly: 3 };
+      if (node.castShadow !== undefined) {
+        if (typeof node.castShadow !== 'string' || !(node.castShadow in shadowModes)) {
+          throw new Error(`castShadow of ${nodePath} must be off, on, doubleSided, or shadowsOnly`);
+        }
+        if (shadowModes[node.castShadow] !== 1) lines.push(`cast_shadow = ${shadowModes[node.castShadow]}`);
+      }
+      const giModes: Record<string, number> = { disabled: 0, static: 1, dynamic: 2 };
+      if (node.giMode !== undefined) {
+        if (typeof node.giMode !== 'string' || !(node.giMode in giModes)) {
+          throw new Error(`giMode of ${nodePath} must be disabled, static, or dynamic`);
+        }
+        if (giModes[node.giMode] !== 1) lines.push(`gi_mode = ${giModes[node.giMode]}`);
+      }
+    } else {
+      if (node.castShadow !== undefined) throw new Error(`castShadow is only supported on mesh nodes: ${nodePath}`);
+      if (node.giMode !== undefined) throw new Error(`giMode is only supported on mesh nodes: ${nodePath}`);
     }
 
     if (type === 'MeshInstance3D') {
