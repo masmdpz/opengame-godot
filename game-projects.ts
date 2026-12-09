@@ -412,7 +412,7 @@ function instruction(game: GameCard, brief: GameBrief, remix = false, templateCo
       `- User-facing voice (applies to BOTH paths above): whether delivered as-is or customized in place, always open your final reply in the user's language as the builder who just coded and finished this game for them (e.g. "《<title>》已为你制作完成……" / "I've built <title> for you — ..."), summarize the gameplay highlights, any customized features, and real controls, invite them to play, and offer follow-up tweaks. Never open with passive "opened the preview" / "updated the existing game" wording, never mention templates, copying source files, reusing existing project files, internal skills/tools, or skipping build/test steps, and never fabricate checks you did not run.`,
     ].join('\n');
   }
-  return `Use the openmotion-game Skill to ${remix ? 'remix' : 'build'} game ${game.id} in this workspace. Read openmotion://workflow/game/start and openmotion_game_get(id=${game.id}). Brief: ${summary ? summary + '. ' : ''}${prompt}\nBuild a single-player game. Ask for local-market publication consent only when missing. ${assetInstructions} Follow the skill workflow: create and approve an openmotion_execution_plan, pass its planId/taskId/planRevision/expectedRevision/requestId to every mutating game tool, set building, author files via openmotion_game_write_files, verify via openmotion_game_validate, openmotion_game_playtest (and openmotion_game_simulate when using logic.js), capture a game-only cover with openmotion_game_capture_cover, update metadata via openmotion_game_update_meta, then set ready only with current evidence (and openmotion_game_publish only when authorized). Never operate the user's visible browser or desktop.`;
+  return `Use the openmotion-game Skill to ${remix ? 'remix' : 'build'} game ${game.id} in this workspace. Read openmotion://workflow/game/start and openmotion_game_get(id=${game.id}). Brief: ${summary ? summary + '. ' : ''}${prompt}\nBuild a single-player game. Ask for local-market publication consent only when missing. ${assetInstructions} Follow the skill workflow: create and approve an openmotion_execution_plan, pass its planId/taskId/planRevision/expectedRevision/requestId to every mutating game tool, set building, author files via openmotion_game_write_files, verify via openmotion_game_validate, openmotion_game_playtest (and openmotion_game_simulate when using logic.js), capture a game-only cover with openmotion_game_capture_cover, update metadata via openmotion_game_update_meta, then call openmotion_game_set_status(id=${game.id}, status="ready") only with current evidence (and openmotion_game_publish only when authorized). Never operate the user's visible browser or desktop.`;
 }
 export const starterLogic = `export const meta = { minPlayers: 1, maxPlayers: 4, tickRate: 20, serverTick: true };
 export function setup(ctx, players) { return { scores: Object.fromEntries(players.map(id => [id, 0])) }; }
@@ -2444,7 +2444,7 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
   return { send, socket };
 }
 type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string };
-type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setInterval>; maxPlayers: number; identities: Map<string, { id: string; name: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
+type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setInterval>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
 export function attachGameRooms(server: Server, workspace: string) {
   const rooms = new Map<string,Room>(), sockets = new Set<Duplex>();
   let closed = false;
@@ -2467,7 +2467,7 @@ export function attachGameRooms(server: Server, workspace: string) {
       const source = (await service.read(id,'logic.js')).content;
       if (socket.destroyed) return;
       let room = rooms.get(key);
-      if (!room) { if (rooms.size >= 100) throw new GameError('Too many active rooms'); const runtime = new GameRuntime(source,key); room = { runtime, clients:new Set(), started:false, ended:false, tick:0, queue:[], maxPlayers:runtime.meta.maxPlayers, identities:new Map() }; rooms.set(key,room); }
+      if (!room) { if (rooms.size >= 100) throw new GameError('Too many active rooms'); const runtime = new GameRuntime(source,key); room = { runtime, clients:new Set(), started:false, ended:false, tick:0, queue:[], failedTicks:0, maxPlayers:runtime.meta.maxPlayers, identities:new Map() }; rooms.set(key,room); }
       if (room.clients.size >= room.maxPlayers + 8) throw new GameError('Too many pending room connections');
       socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + createHash('sha1').update(wsKey+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');
       const active = room;
@@ -2509,7 +2509,15 @@ export function attachGameRooms(server: Server, workspace: string) {
                 for(const input of active.queue.splice(0)) active.runtime.apply(input.player,input.action);
                 for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
                 const over=active.runtime.over(); if(over.over && !active.ended) for(const p of active.clients) if(p.joined) p.send({type:'over',winners:over.winners}); active.ended=over.over;
-              } catch(e) { clearInterval(active.timer); active.ended=true; for(const p of active.clients) p.send({type:'error',message:(e as Error).message}); }
+                active.failedTicks=0;
+              } catch(e) {
+                // A single slow tick (the 50ms script budget exceeded under
+                // load) must not kill a live room: the state is unchanged
+                // when a scripted call times out, so skip the tick and keep
+                // going from the last good state. Only end the room after
+                // sustained failures, which means the logic itself is broken.
+                if(++active.failedTicks>=10){ clearInterval(active.timer); active.ended=true; for(const p of active.clients) p.send({type:'error',message:(e as Error).message}); }
+              }
             },1000/active.runtime.meta.tickRate); active.timer.unref();
           } else if(message.type==='input') {
             if(!active.started || (active.ended && message.action?.type !== 'restart')) throw new GameError('Room is not running');

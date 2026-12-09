@@ -396,7 +396,14 @@ export class OpenDesignAccount {
     try {
       for (const entry of plan) {
         const temp = entry.target + suffix;
-        try { await copyFile(entry.source, temp); }
+        try {
+          // copyFile can silently produce an empty file for a directory source on
+          // some filesystems, so verify the source is a regular file first.
+          // A broken legacy file must fail the move (and roll back) instead of
+          // committing an empty stand-in to the shared directory.
+          if (!(await stat(entry.source)).isFile()) throw new Error(`${entry.source} is not a regular file`);
+          await copyFile(entry.source, temp);
+        }
         catch (error) {
           await rm(temp, { force: true }).catch(() => {});
           if (entry.optional && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
