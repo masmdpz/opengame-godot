@@ -1501,7 +1501,13 @@ server.listen(port, '127.0.0.1', () => {
     }
     const runtime=new GameRuntime(logicSource,'game-simulation');
     if(players<runtime.meta.minPlayers||players>runtime.meta.maxPlayers)throw new GameError('Player count is outside the logic meta limits');
-    const ids=Array.from({length:players},(_,i)=>'player-'+(i+1));runtime.setup(ids);
+    const ids=Array.from({length:players},(_,i)=>'player-'+(i+1));
+    // Team games simulate with balanced teams, mirroring the room's
+    // smallest-team-first assignment for sequential joins.
+    const teams: Record<string,string> = {};
+    const teamNames = runtime.meta.teams;
+    if (teamNames) ids.forEach((id, i) => { teams[id] = teamNames[i % teamNames.length]; });
+    runtime.setup(ids, teams);
     const choices=typeof scripts==='string'?Array(players).fill(scripts):scripts;
     if(!Array.isArray(choices)||choices.length!==players)throw new GameError('Supply one simulation route per player');
     const routes=choices.map((route,i)=>validateSimulationRoute(route==='idle'?[]:route==='reference'?runtime.referenceRoute(i):route));

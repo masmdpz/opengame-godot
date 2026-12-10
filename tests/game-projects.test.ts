@@ -945,6 +945,36 @@ test('room assigns teams for team games and passes them to setup',()=>fixture(as
   }finally{close();for(const socket of sockets)socket.destroy();}
 }));
 
+test('simulation assigns balanced teams to team games',()=>fixture(async(service,workspace)=>{
+  const teamSetupLogic=starterLogic
+    .replace('export const meta = { minPlayers: 1, maxPlayers: 4, tickRate: 20, serverTick: true };','export const meta = { minPlayers: 2, maxPlayers: 4, tickRate: 20, serverTick: true, teams: ["red", "blue"] };')
+    .replace('export function setup(ctx, players) { return { scores: Object.fromEntries(players.map(id => [id, 0])) }; }','export function setup(ctx, players, teams) { return { scores: Object.fromEntries(players.map(id => [id, 0])), teams }; }');
+  const {game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:teamSetupLogic}]);
+  const sim=await service.simulate(game.id,{players:2,scripts:'idle',maxTicks:20});
+  assert.deepEqual((sim.timeline[0].state as any).teams,{'player-1':'red','player-2':'blue'});
+}));
+
+test('moba lane push: idle minions end the match and a pusher flips it',()=>fixture(async(service,workspace)=>{
+  const logic=await readFile(new URL('../templates/game-kits/moba-5v5/logic.js',import.meta.url),'utf8');
+  const {game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:logic}]);
+  // Both players idle: the minion waves grind the match out, and red wins
+  // on the first-mover advantage (red minions act first each tick).
+  const idle=await service.simulate(game.id,{players:2,scripts:['idle','idle'],maxTicks:5000});
+  assert.equal(idle.result.over,true);assert.deepEqual(idle.result.winners,['player-1']);
+  assert.ok(idle.result.tick>100&&idle.result.tick<5000,`idle match ended at tick ${idle.result.tick}`);
+  const idleEnd=idle.timeline.at(-1).state as any;
+  assert.equal(idleEnd.towers.blue,0);assert.equal(idleEnd.bases.blue,0);assert.equal(idleEnd.bases.red,250);
+  assert.equal(idleEnd.players['player-1'].team,'red');assert.equal(idleEnd.players['player-2'].team,'blue');
+  // Blue pushes and attacks: the player tips the balance and flips it.
+  const pushed=await service.simulate(game.id,{players:2,scripts:['idle','reference'],maxTicks:5000});
+  assert.equal(pushed.result.over,true);assert.deepEqual(pushed.result.winners,['player-2']);
+  assert.ok(pushed.result.tick>100&&pushed.result.tick<5000,`pushed match ended at tick ${pushed.result.tick}`);
+  const pushedEnd=pushed.timeline.at(-1).state as any;
+  assert.equal(pushedEnd.bases.red,0);assert.equal(pushedEnd.bases.blue,250);
+}));
+
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 

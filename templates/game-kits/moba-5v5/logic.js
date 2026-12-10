@@ -1,0 +1,153 @@
+// MOBA lane push: two teams fight down one lane. Minion waves spawn on a
+// schedule, march toward the enemy tower, then the enemy base. Players move
+// along the lane and attack. The first team to destroy the enemy base wins.
+// All balance values live here; time is measured in authoritative ticks.
+const config = {
+  laneLength: 100, redTowerPos: 25, blueTowerPos: 75, towerHP: 120, baseHP: 250,
+  waveInterval: 100, firstWave: 40, minionsPerWave: 3,
+  minionHP: 20, minionDamage: 5, minionSpeed: 1, minionRange: 2, minionAttackCooldown: 20,
+  playerHP: 100, playerSpeed: 2, attackRange: 5, attackDamage: 10, attackCooldown: 20,
+  respawnTicks: 100, inputExpiry: 8,
+};
+export const meta = { minPlayers: 2, maxPlayers: 10, tickRate: 20, serverTick: true, teams: ['red', 'blue'] };
+function player(id, team, pos) {
+  return { id, team, pos, hp: config.playerHP, maxHP: config.playerHP, downed: false, downTick: -100,
+    dir: 0, lastInput: -100, attackReady: 0, connected: true };
+}
+export function setup(ctx, players, teams) {
+  teams = teams ?? {};
+  const assigned = {};
+  players.forEach((id, i) => { assigned[id] = teams[id] ?? (i % 2 === 0 ? 'red' : 'blue'); });
+  return {
+    players: Object.fromEntries(players.map(id => [id, player(id, assigned[id], assigned[id] === 'red' ? 10 : 90)])),
+    minions: [], serial: 0, wave: 0, nextWave: ctx.tick + config.firstWave,
+    towers: {
+      red: { pos: config.redTowerPos, hp: config.towerHP, maxHP: config.towerHP },
+      blue: { pos: config.blueTowerPos, hp: config.towerHP, maxHP: config.towerHP },
+    },
+    bases: {
+      red: { hp: config.baseHP, maxHP: config.baseHP },
+      blue: { hp: config.baseHP, maxHP: config.baseHP },
+    },
+    result: null, tick: ctx.tick,
+  };
+}
+export function validateAction(state, playerId, action, ctx) {
+  const p = state.players[playerId];
+  if (!p?.connected || !action || typeof action !== 'object') return false;
+  if (state.result || p.downed) return false;
+  if (action.type === 'move') return [-1, 0, 1].includes(action.dir);
+  if (action.type === 'attack') return ctx.tick >= p.attackReady;
+  return false;
+}
+// Nearest enemy of a team at a lane position, within range: enemy minions,
+// enemy players, the enemy tower (while it stands), then the enemy base.
+function nearestTarget(state, team, pos, range) {
+  const foe = team === 'red' ? 'blue' : 'red';
+  let best = null;
+  const consider = (kind, ref, at) => {
+    const distance = Math.abs(at - pos);
+    if (distance <= range && (!best || distance < best.distance)) best = { kind, ref, distance };
+  };
+  for (const m of state.minions) if (m.team === foe && m.hp > 0) consider('minion', m, m.pos);
+  for (const p of Object.values(state.players)) if (p.team === foe && p.connected && !p.downed) consider('player', p, p.pos);
+  if (state.towers[foe].hp > 0) consider('tower', state.towers[foe], state.towers[foe].pos);
+  consider('base', state.bases[foe], foe === 'red' ? 0 : config.laneLength);
+  return best;
+}
+function damage(state, target, amount, byTeam) {
+  if (!target) return;
+  if (target.kind === 'minion') target.ref.hp -= amount;
+  else if (target.kind === 'player') {
+    target.ref.hp -= amount;
+    if (target.ref.hp <= 0) { target.ref.hp = 0; target.ref.downed = true; target.ref.downTick = state.tick; target.ref.dir = 0; }
+  } else if (target.kind === 'tower') target.ref.hp = Math.max(0, target.ref.hp - amount);
+  else if (target.kind === 'base') {
+    target.ref.hp = Math.max(0, target.ref.hp - amount);
+    if (target.ref.hp <= 0) state.result = byTeam;
+  }
+}
+export function applyAction(state, playerId, action, ctx) {
+  if (playerId === null && action.type === 'membership') {
+    if (action.expired) delete state.players[action.player];
+    else if (action.connected && !state.players[action.player]) {
+      const team = action.team || 'red';
+      state.players[action.player] = player(action.player, team, team === 'red' ? 10 : 90);
+    }
+    const p = state.players[action.player];
+    if (p) { p.connected = action.connected; p.dir = 0; }
+    return state;
+  }
+  if (playerId !== null) {
+    if (!validateAction(state, playerId, action, ctx)) return state;
+    const p = state.players[playerId];
+    if (action.type === 'move') { p.dir = action.dir; p.lastInput = ctx.tick; }
+    else if (action.type === 'attack') {
+      p.attackReady = ctx.tick + config.attackCooldown;
+      damage(state, nearestTarget(state, p.team, p.pos, config.attackRange), config.attackDamage, p.team);
+    }
+    return state;
+  }
+  if (action.type !== 'tick' || state.result || ctx.tick <= state.tick) return state;
+  state.tick = ctx.tick;
+  for (const p of Object.values(state.players)) {
+    if (p.downed && ctx.tick - p.downTick >= config.respawnTicks) {
+      p.downed = false; p.hp = p.maxHP; p.pos = p.team === 'red' ? 10 : 90; p.dir = 0;
+    }
+  }
+  if (ctx.tick >= state.nextWave) {
+    state.wave++;
+    for (const team of ['red', 'blue']) {
+      for (let i = 0; i < config.minionsPerWave; i++) {
+        state.minions.push({ id: ++state.serial, team, pos: team === 'red' ? 5 : 95,
+          hp: config.minionHP, maxHP: config.minionHP, attackReady: 0 });
+      }
+    }
+    state.nextWave = ctx.tick + config.waveInterval;
+  }
+  for (const p of Object.values(state.players)) {
+    if (p.downed || !p.connected) continue;
+    if (ctx.tick - p.lastInput <= config.inputExpiry) {
+      p.pos = Math.max(0, Math.min(config.laneLength, p.pos + p.dir * config.playerSpeed));
+    }
+  }
+  state.minions = state.minions.filter(m => m.hp > 0);
+  // Red acts first each tick, so a killing blow lands in order instead of
+  // both bases falling on the same tick.
+  for (const team of ['red', 'blue']) {
+    for (const m of state.minions.filter(m => m.team === team && m.hp > 0)) {
+      const target = nearestTarget(state, team, m.pos, config.minionRange);
+      if (target && ctx.tick >= m.attackReady) {
+        m.attackReady = ctx.tick + config.minionAttackCooldown;
+        damage(state, target, config.minionDamage, team);
+      } else if (!target) {
+        m.pos = Math.max(0, Math.min(config.laneLength, m.pos + (team === 'red' ? 1 : -1) * config.minionSpeed));
+      }
+    }
+    if (state.result) return state;
+  }
+  state.minions = state.minions.filter(m => m.hp > 0);
+  return state;
+}
+export function isGameOver(state, ctx) {
+  if (!state.result) return { over: false };
+  return { over: true, winners: Object.keys(state.players).filter(id => state.players[id].team === state.result) };
+}
+export function viewFor(state, playerId, ctx) { return { ...state, rules: config, tickRate: meta.tickRate }; }
+
+// Optional test contract: ordinary validated inputs, not a second combat implementation.
+export function referenceRoute(playerIndex) {
+  // The sim assigns teams alternating by player index: even is red (pushes
+  // toward 100), odd is blue (pushes toward 0).
+  const dir = playerIndex % 2 === 0 ? 1 : -1;
+  const route = [{ fromTick: 1, toTick: 10000, action: { type: 'move', dir } }];
+  for (let tick = 25; tick <= 10000; tick += 25) route.push({ fromTick: tick, toTick: tick, action: { type: 'attack' } });
+  return route;
+}
+export function summarize(state) {
+  return { result: state.result, wave: state.wave, tick: state.tick,
+    towers: { red: state.towers.red.hp, blue: state.towers.blue.hp },
+    bases: { red: state.bases.red.hp, blue: state.bases.blue.hp },
+    minions: state.minions.filter(m => m.hp > 0).length,
+    players: Object.fromEntries(Object.entries(state.players).map(([id, p]) => [id, { team: p.team, hp: p.hp, pos: p.pos, downed: p.downed }])) };
+}
