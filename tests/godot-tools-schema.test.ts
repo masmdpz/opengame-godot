@@ -88,6 +88,17 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.anchorsPreset.enum, ['topLeft', 'topRight', 'bottomLeft', 'bottomRight', 'centerLeft', 'centerTop', 'centerRight', 'centerBottom', 'center', 'leftWide', 'topWide', 'rightWide', 'bottomWide', 'vcenterWide', 'hcenterWide', 'fullRect']);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.text);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.size);
+  // `size` is shared by Control nodes ([width, height] in pixels) and
+  // orthogonal Camera3D nodes (a number in meters); the schema keeps both
+  // shapes in one property so neither silently overwrites the other.
+  const nodeSize = tool.inputSchema.properties.nodes.items.properties.size;
+  assert.deepEqual(nodeSize.oneOf.map((branch: any) => branch.type), ['array', 'number']);
+  assert.match(nodeSize.oneOf[0].description, /Control size as \[width, height\] in pixels/);
+  assert.match(nodeSize.oneOf[1].description, /Camera3D orthogonal size/);
+  // `maxDistance` is likewise shared by ReflectionProbe and AudioStreamPlayer3D.
+  const maxDistance = tool.inputSchema.properties.nodes.items.properties.maxDistance;
+  assert.match(maxDistance.description, /ReflectionProbe/);
+  assert.match(maxDistance.description, /AudioStreamPlayer3D/);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.texture);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.expandMode.enum, ['keepSize', 'ignoreSize', 'fitWidth', 'fitWidthProportional', 'fitHeight', 'fitHeightProportional']);
   assert.deepEqual(tool.inputSchema.properties.nodes.items.properties.stretchMode.enum, ['scale', 'tile', 'keep', 'keepCentered', 'keepAspect', 'keepAspectCentered', 'keepAspectCovered']);

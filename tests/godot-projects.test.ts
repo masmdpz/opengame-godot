@@ -1016,6 +1016,28 @@ test('Godot structured 3D scene builder emits orthogonal cameras with size', () 
   assert.equal(validation.ok, true, validation.errors.join('; '));
 }));
 
+test('Godot structured 3D scene builder emits a control size and an orthogonal camera size in one scene', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'mixed-size-3d-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'mixed-size-3d-game', ...plan.createGate }, workspace);
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'mixed-size-3d-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'HUD', type: 'CanvasLayer' },
+      { name: 'StatusPanel', type: 'Panel', parent: 'HUD', position: [16, 16], size: [220, 90] },
+      { name: 'OrthoCamera', type: 'Camera3D', position: [0, 3, 6], projection: 'orthogonal', size: 8, current: true, near: 0.1, far: 100 },
+    ],
+  }, workspace) as any;
+  assert.equal(built.nodeCount, 4);
+
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'mixed-size-3d-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="StatusPanel" type="Panel" parent="HUD"\]\noffset_left = 16\noffset_top = 16\noffset_right = 236\noffset_bottom = 106/);
+  assert.match(scene.content, /\[node name="OrthoCamera" type="Camera3D" parent="\."\][\s\S]*?current = true\nprojection = 1\nsize = 8\nnear = 0\.1\nfar = 100/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', { id: 'mixed-size-3d-game', ...await plan.gate('validate') }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
 test('Godot structured 3D scene builder rejects mismatched camera projection settings', () => temporaryWorkspace(async workspace => {
   const plan = await godotExecution(workspace, 'bad-camera-3d-game');
   await dispatchGodotTool('motion_godot_create_project', { name: 'bad-camera-3d-game', ...plan.createGate }, workspace);
