@@ -1917,7 +1917,7 @@ server.listen(port, '127.0.0.1', () => {
 export class GameRuntime {
   private context: vm.Context;
   private optionalExports = new Set<string>();
-  meta: { minPlayers: number; maxPlayers: number; tickRate: number };
+  meta: { minPlayers: number; maxPlayers: number; tickRate: number; teams?: string[] };
   constructor(source: string, seed: string) {
     const ast = parseModule(source, { ecmaVersion: 'latest', sourceType: 'module' });
     const inspect = (node: any): void => {
@@ -1950,11 +1950,15 @@ export class GameRuntime {
     if (!Number.isInteger(this.meta.minPlayers) || !Number.isInteger(this.meta.maxPlayers) || this.meta.minPlayers < 1 || this.meta.maxPlayers < this.meta.minPlayers || this.meta.maxPlayers > 32) throw new GameError('Invalid player limits');
     this.meta.tickRate ??= 20;
     if (!Number.isFinite(this.meta.tickRate) || this.meta.tickRate < 1 || this.meta.tickRate > 60) throw new GameError('tickRate must be 1–60 Hz');
+    // Teams (Batch 8): an optional list of 2-8 team names; a game without
+    // teams plays free-for-all. The room assigns teams at join time and
+    // passes them to setup, so the logic can build team state.
+    if (this.meta.teams !== undefined && (!Array.isArray(this.meta.teams) || this.meta.teams.length < 2 || this.meta.teams.length > 8 || this.meta.teams.some(t => typeof t !== 'string' || !t || t.length > 20))) throw new GameError('teams must be 2-8 non-empty names');
   }
   private run(code: string): any { return vm.runInContext(code, this.context, { timeout: 50 }); }
-  setup(players: string[]) { this.run(`state=setup(ctx,${JSON.stringify(players)}); if(state===undefined || state?.then)throw Error('setup must return synchronous state'); JSON.stringify(state);`); }
+  setup(players: string[], teams: Record<string, string> = {}) { this.run(`state=setup(ctx,${JSON.stringify(players)},${JSON.stringify(teams)}); if(state===undefined || state?.then)throw Error('setup must return synchronous state'); JSON.stringify(state);`); }
   tick(tick: number) { this.run(`ctx.tick=${tick};ctx.now=${tick * 1000 / this.meta.tickRate}; if(meta.serverTick === true) state=applyAction(state,null,{type:'tick'},ctx);`); }
-  membership(player: string, connected: boolean, expired = false) { this.run(`if(meta.serverTick === true) state=applyAction(state,null,${JSON.stringify({type:'membership',player,connected,expired})},ctx);`); }
+  membership(player: string, connected: boolean, expired = false, team = '') { this.run(`if(meta.serverTick === true) state=applyAction(state,null,${JSON.stringify({type:'membership',player,connected,expired,team})},ctx);`); }
   apply(player: string, action: unknown, dryRun = false) {
     this.run(`{const action=JSON.parse(${JSON.stringify(JSON.stringify(action))}); const valid=validateAction(state,${JSON.stringify(player)},action,ctx); if(typeof valid!=='boolean')throw Error('validateAction must return boolean'); if(valid||${dryRun}) {state=applyAction(state,${JSON.stringify(player)},action,ctx); if(state===undefined || state?.then)throw Error('applyAction must return synchronous state'); JSON.stringify(state);}}`);
   }
@@ -2486,8 +2490,8 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
   });
   return { send, socket, latencyMs: () => latencyMs };
 }
-type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string };
-type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setTimeout>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
+type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string; team: string };
+type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setTimeout>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; team: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
 // Room registries by workspace, so the game HTTP API can list the rooms a
 // room server has open (Batch 8 lobby): attachGameRooms owns the rooms
 // map, gameHttp only reads it. A workspace normally has one room server;
@@ -2560,10 +2564,27 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
       if (room.clients.size >= room.maxPlayers + 8) throw new GameError('Too many pending room connections');
       socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + createHash('sha1').update(wsKey+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')+'\r\n\r\n');
       const active = room;
-      const prune = () => { for (const [token, identity] of active.identities) if (!identity.peer && identity.expires <= Date.now()) { active.identities.delete(token); if(active.started) active.runtime.membership(identity.id,false,true); } };
+      const prune = () => { for (const [token, identity] of active.identities) if (!identity.peer && identity.expires <= Date.now()) { active.identities.delete(token); if(active.started) active.runtime.membership(identity.id,false,true,identity.team); } };
+      // Team assignment (Batch 8): for a game with meta.teams, honor a
+      // requested team while it has space, otherwise put the player on the
+      // smallest team (ties go to the first team listed). The per-team cap
+      // keeps teams balanced; reserved seats count, like the room-full
+      // rule. A game without teams plays free-for-all (team '').
+      const assignTeam = (requested: unknown) => {
+        const teams = active.runtime.meta.teams;
+        if (!teams) return '';
+        const cap = Math.ceil(active.maxPlayers / teams.length);
+        const counts = new Map(teams.map(t => [t, 0]));
+        for (const identity of active.identities.values()) if (identity.team) counts.set(identity.team, (counts.get(identity.team) ?? 0) + 1);
+        if (typeof requested === 'string' && counts.has(requested) && (counts.get(requested) ?? 0) < cap) return requested;
+        let best = teams[0], bestCount = counts.get(teams[0]) ?? 0;
+        for (const t of teams) { const n = counts.get(t) ?? 0; if (n < bestCount) { best = t; bestCount = n; } }
+        return best;
+      };
       // An unjoined connection must not keep an abandoned room alive indefinitely.
       const joinTimeout = setTimeout(() => { if (!client.joined) socket.destroy(); }, 10000); joinTimeout.unref();
-      const roster = () => [...active.clients].filter(p=>p.joined).map(p=>({ id:p.id,name:p.name,latencyMs:p.latencyMs() }));
+      const roster = () => [...active.clients].filter(p=>p.joined).map(p=>({ id:p.id,name:p.name,latencyMs:p.latencyMs(),...(p.team?{team:p.team}:{}) }));
+      const teamsByPlayer = () => Object.fromEntries([...active.clients].filter(p=>p.joined&&p.team).map(p=>[p.id,p.team]));
       // Starts (or restarts) the deadline-anchored tick loop (OG-P2-005):
       // a plain setInterval callback fires late whenever the event loop is
       // busy, and the lost time is never recovered, so a loaded VM runs the
@@ -2633,12 +2654,12 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
             if (!identity) {
               if (active.identities.size >= active.maxPlayers) throw new GameError('Room full (disconnected seats reserved for 30 seconds)');
               client.token=randomUUID();
-              identity={id:client.id,name:typeof message.name==='string'?message.name.slice(0,60):'Player',expires:Infinity};
+              identity={id:client.id,name:typeof message.name==='string'?message.name.slice(0,60):'Player',team:assignTeam(message.team),expires:Infinity};
               active.identities.set(client.token,identity);
             } else { client.token=token; client.id=identity.id; }
-            client.name=identity.name; client.joined=true; identity.peer=client; identity.expires=Infinity;
+            client.name=identity.name; client.team=identity.team; client.joined=true; identity.peer=client; identity.expires=Infinity;
             clearTimeout(joinTimeout); clearTimeout(active.cleanup); active.cleanup=undefined;
-            if(active.started) active.runtime.membership(client.id,true);
+            if(active.started) active.runtime.membership(client.id,true,false,client.team);
             broadcastRoster();
             if(active.started) { client.send({type:'state',view:active.runtime.view(client.id),tick:active.tick}); if(active.ended) client.send({type:'over',...active.runtime.over()}); }
           }
@@ -2646,7 +2667,7 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
           else if (message.type === 'start') {
             if (active.started || active.ended) throw new GameError('Room already started');
             const players=roster().map(p=>p.id); if (players.length<active.runtime.meta.minPlayers) throw new GameError('Not enough players');
-            active.runtime.setup(players); active.started=true;
+            active.runtime.setup(players, teamsByPlayer()); active.started=true;
             beginGame();
           } else if (message.type === 'restart') {
             // Rematch (Batch 8): a finished game can be played again in
@@ -2656,7 +2677,7 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
             // once so clients see the reset instead of waiting a tick.
             if (!active.ended) throw new GameError('Room is not over');
             const players=roster().map(p=>p.id); if (players.length<active.runtime.meta.minPlayers) throw new GameError('Not enough players');
-            active.runtime.setup(players);
+            active.runtime.setup(players, teamsByPlayer());
             active.tick=0; active.queue=[]; active.failedTicks=0; active.ended=false; active.started=true;
             beginGame();
             for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
@@ -2679,13 +2700,13 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
         if(identity?.peer===client) {
           identity.peer=undefined; identity.expires=Date.now()+30000;
           active.queue=active.queue.filter(input=>input.player!==client.id);
-          if(active.started) try { active.runtime.membership(client.id,false); } catch { /* simulation error is reported by the room loop */ }
+          if(active.started) try { active.runtime.membership(client.id,false,false,client.team); } catch { /* simulation error is reported by the room loop */ }
         }
         if(![...active.clients].some(p=>p.joined) && !active.cleanup) {
           active.cleanup=setTimeout(()=>{clearTimeout(active.timer); for(const p of active.clients) p.socket.destroy(); rooms.delete(key);},30000); active.cleanup.unref();
         }
         broadcastRoster();
-      }, options), {id:randomUUID(),name:'Player',joined:false,token:''});
+      }, options), {id:randomUUID(),name:'Player',joined:false,token:'',team:''});
       active.clients.add(client); sockets.add(socket);
       if(head.length) socket.emit('data',head);
     } catch (e) { console.error('[opengame] Room upgrade rejected for ' + (req.url ?? '') + ':', e instanceof Error ? e.message : e); if(!socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); }

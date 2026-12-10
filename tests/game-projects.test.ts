@@ -904,6 +904,47 @@ test('finished room games can be restarted for a rematch',()=>fixture(async(serv
   }finally{close();a.destroy();b.destroy();}
 }));
 
+test('team games validate meta.teams in the runtime',()=>{
+  const valid=new GameRuntime(starterLogic.replace('serverTick: true }','serverTick: true, teams: ["red", "blue"] }'),'teams');
+  assert.deepEqual(valid.meta.teams,['red','blue']);
+  for(const bad of ['teams: ["only"]','teams: "red"','teams: ["red", ""]','teams: []']) {
+    assert.throws(()=>new GameRuntime(starterLogic.replace('serverTick: true }',`serverTick: true, ${bad} }`),'teams'),/teams must be 2-8 non-empty names/);
+  }
+});
+
+test('room assigns teams for team games and passes them to setup',()=>fixture(async(_,workspace)=>{
+  const teamLogic=starterLogic
+    .replace('export const meta = { minPlayers: 1, maxPlayers: 4, tickRate: 20, serverTick: true };','export const meta = { minPlayers: 2, maxPlayers: 4, tickRate: 20, serverTick: true, teams: ["red", "blue"] };')
+    .replace('export function setup(ctx, players) { return { scores: Object.fromEntries(players.map(id => [id, 0])) }; }','export function setup(ctx, players, teams) { return { scores: Object.fromEntries(players.map(id => [id, 0])), teams }; }');
+  const service=gameProjectsFor(workspace),{game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:teamLogic}]);
+  const server=createServer(),close=attachGameRooms(server,workspace),sockets:MemorySocket[]=[];
+  async function join(name:string,team?:string) {
+    const socket=new MemorySocket();sockets.push(socket);const next=memoryInbox(socket);
+    server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/teams`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},socket,Buffer.alloc(0));
+    await next(m=>m.type==='upgrade');
+    socket.receive({type:'join',name,team});return {socket,next};
+  }
+  try{
+    // An unknown team falls back to the smallest team (red on a tie).
+    const a=await join('A','green');const playerA=(await a.next(m=>m.type==='joined')).playerId;
+    const b=await join('B','red');const playerB=(await b.next(m=>m.type==='joined')).playerId;
+    // Red is full at its cap of 2, so the next red request goes blue.
+    const c=await join('C','red');const playerC=(await c.next(m=>m.type==='joined')).playerId;
+    // No request: the smallest team (blue, 1 vs red 2) wins.
+    const d=await join('D');const joinedD=await d.next(m=>m.type==='joined');const playerD=joinedD.playerId;
+    const byId=Object.fromEntries(joinedD.players.map(p=>[p.id,p.team]));
+    assert.deepEqual(byId,{[playerA]:'red',[playerB]:'red',[playerC]:'blue',[playerD]:'blue'});
+    // The room is full at 4 identities, requested team or not.
+    const e=await join('E','blue');assert.match((await e.next(m=>m.type==='error')).message,/Room full/);
+    // Setup received the teams, so the game state carries them.
+    a.socket.receive({type:'start'});
+    const state=await a.next(m=>m.type==='state'&&m.view.teams);
+    assert.deepEqual(state.view.teams,{[playerA]:'red',[playerB]:'red',[playerC]:'blue',[playerD]:'blue'});
+    assert.deepEqual(state.view.scores,{[playerA]:0,[playerB]:0,[playerC]:0,[playerD]:0});
+  }finally{close();for(const socket of sockets)socket.destroy();}
+}));
+
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 

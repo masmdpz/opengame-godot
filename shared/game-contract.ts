@@ -306,12 +306,12 @@ export type GameLogicContext = { random(): number; now: number; tick: number };
 
 /** Room socket: ws(s)://<host>/api/games/:id/rooms/:room */
 export type RoomClientMessage =
-  | { type: 'join'; name?: string; /** Returned in 'joined'; reclaims the same player within 30 s after a refresh. */ reconnectToken?: string }
+  | { type: 'join'; name?: string; /** Requested team; the room assigns the smallest team when it is missing, unknown, or full. */ team?: string; /** Returned in 'joined'; reclaims the same player within 30 s after a refresh. */ reconnectToken?: string }
   | { type: 'input'; action: unknown }
   | { type: 'start' }
   | { type: 'restart'; /** Restarts a finished game in the same room. */ };
 export type RoomServerMessage =
-  | { type: 'joined'; playerId: string; room: string; players: { id: string; name: string; latencyMs: number }[]; maxPlayers: number; reconnectToken: string }
+  | { type: 'joined'; playerId: string; room: string; players: { id: string; name: string; latencyMs: number; team?: string }[]; maxPlayers: number; reconnectToken: string }
   | { type: 'state'; view: unknown; tick: number }
   | { type: 'over'; winners?: string[] }
   | { type: 'error'; message: string };
