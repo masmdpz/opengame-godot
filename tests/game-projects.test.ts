@@ -968,6 +968,27 @@ test('moba brief creates the lane-push kit with its 3D lane client',()=>fixture(
   assert.match(logic,/teams: \['red', 'blue'\]/);
 }));
 
+test('revisions keep a game playable and rejected writes leave it untouched',()=>fixture(async(service,workspace)=>{
+  const {game}=await service.create({...brief,multiplayer:true,genre:'moba',style:'3d'});
+  const before=await service.revision(game.id);
+  const original=(await service.read(game.id,'logic.js')).content;
+  const revised=original.replace('attackDamage: 10,','attackDamage: 15,');
+  assert.notEqual(revised,original);
+  await service.write(game.id,[{path:'logic.js',content:revised}]);
+  const after=await service.revision(game.id);
+  assert.notEqual(after,before);
+  const sim=await service.simulate(game.id,{players:2,scripts:['idle','reference'],maxTicks:5000});
+  assert.equal(sim.result.over,true);
+  await assert.rejects(service.write(game.id,[{path:'logic.js',content:revised},{path:'logic.js',content:revised}]),/Conflicting or duplicate/);
+  assert.equal(await service.revision(game.id),after);
+  assert.equal((await service.read(game.id,'logic.js')).content,revised);
+  const revised2=revised.replace('attackDamage: 15,','attackDamage: 12,');
+  await service.write(game.id,[{path:'logic.js',content:revised2}]);
+  assert.notEqual(await service.revision(game.id),after);
+  const sim2=await service.simulate(game.id,{players:2,scripts:['idle','idle'],maxTicks:5000});
+  assert.equal(sim2.result.over,true);
+}));
+
 test('moba lane client playtest: two browsers join, start, and move',async t=>fixture(async(_,workspace)=>{
   const service=new GameProjects(workspace,path.join(workspace,'templates'));
   gameProjectsFor(workspace).kits=service.kits;
