@@ -716,6 +716,25 @@ test('room heartbeat destroys silent peers and keeps ponging peers',()=>fixture(
   }finally{close();a.destroy();b.destroy();}
 }));
 
+test('room rejects malformed inputs at the boundary without failing ticks',()=>fixture(async(_,workspace)=>{
+  const service=gameProjectsFor(workspace),{game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:starterLogic}]);
+  const server=createServer(),close=attachGameRooms(server,workspace),a=new MemorySocket(),nextA=memoryInbox(a);
+  try{
+    server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/validation`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},a,Buffer.alloc(0));
+    await nextA(m=>m.type==='upgrade');
+    a.receive({type:'join',name:'A'});const playerId=(await nextA(m=>m.type==='joined')).playerId;
+    a.receive({type:'start'});await nextA(m=>m.type==='state');
+    // Every malformed shape is rejected with an error and never queued.
+    for(const action of [undefined,null,'score',42,[],{}, {pad:'x'}]) {
+      a.receive({type:'input',action});assert.match((await nextA(m=>m.type==='error')).message,/Invalid input action/);
+    }
+    // The room is still alive and ticking: a well-formed legal input scores.
+    a.receive({type:'input',action:{type:'score'}});
+    const state=await nextA(m=>m.type==='state'&&m.view.scores[playerId]===1);assert.equal(state.view.scores[playerId],1);
+  }finally{close();a.destroy();}
+}));
+
 import { runInNewContext } from 'node:vm';
 import { tools as legacyTools } from '../mcp-tools.ts';
 

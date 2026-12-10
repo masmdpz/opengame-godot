@@ -2580,9 +2580,15 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
             };
             active.timer=setTimeout(tickLoop,intervalMs); active.timer.unref();
           } else if(message.type==='input') {
-            if(!active.started || (active.ended && message.action?.type !== 'restart')) throw new GameError('Room is not running');
+            // Structural validation at the room boundary (Batch 8): a
+            // malformed action must never reach the tick loop, where a throw
+            // inside validateAction/applyAction fails the whole tick and ten
+            // such failures end the room. The game's validateAction still
+            // decides whether a well-formed action is legal in the state.
+            if(!message.action || typeof message.action !== 'object' || Array.isArray(message.action) || typeof message.action.type !== 'string' || !message.action.type) throw new GameError('Invalid input action');
+            if(!active.started || (active.ended && message.action.type !== 'restart')) throw new GameError('Room is not running');
             if(active.queue.length>=256 || active.queue.filter(i=>i.player===client.id).length>=16) throw new GameError('Too many queued inputs');
-            active.queue.push({player:client.id,action:message.action??null});
+            active.queue.push({player:client.id,action:message.action});
           } else throw new GameError('Unknown room message');
         } catch(e) { client.send({type:'error',message:(e as Error).message}); }
       },()=>{
