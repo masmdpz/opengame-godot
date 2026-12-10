@@ -2444,7 +2444,7 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
   return { send, socket };
 }
 type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string };
-type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setInterval>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
+type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setTimeout>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
 export function attachGameRooms(server: Server, workspace: string) {
   const rooms = new Map<string,Room>(), sockets = new Set<Duplex>();
   let closed = false;
@@ -2519,10 +2519,31 @@ export function attachGameRooms(server: Server, workspace: string) {
             if (active.started || active.ended) throw new GameError('Room already started');
             const players=roster().map(p=>p.id); if (players.length<active.runtime.meta.minPlayers) throw new GameError('Not enough players');
             active.runtime.setup(players); active.started=true;
-            active.timer=setInterval(()=>{
+            // Deadline-anchored tick loop with bounded catch-up (OG-P2-005):
+            // a plain setInterval callback fires late whenever the event loop
+            // is busy, and the lost time is never recovered, so a loaded VM
+            // runs the room at ~7-16 ticks/s instead of the configured 20/s.
+            // Each callback runs every tick owed since the anchor, so the
+            // room tracks wall-clock time again. The batch is capped at 5
+            // ticks so a long stall cannot spiral into an unbounded blocking
+            // run; ticks still owed after the cap are dropped and the anchor
+            // resets to now, so the room resumes on schedule instead of
+            // chasing debt forever. Inputs are drained after each tick, and
+            // clients still get one state broadcast per callback.
+            const intervalMs=1000/active.runtime.meta.tickRate, maxCatchUp=5;
+            let nextTickAt=Date.now()+intervalMs;
+            const tickLoop=()=>{
+              if(active.ended) return;
               try {
-                if(!active.ended) active.runtime.tick(++active.tick);
-                for(const input of active.queue.splice(0)) active.runtime.apply(input.player,input.action);
+                const now=Date.now();
+                const owed=Math.max(1,Math.floor((now-nextTickAt)/intervalMs)+1);
+                const ticksToRun=Math.min(owed,maxCatchUp);
+                for(let i=0;i<ticksToRun;i++){
+                  if(!active.ended) active.runtime.tick(++active.tick);
+                  for(const input of active.queue.splice(0)) active.runtime.apply(input.player,input.action);
+                }
+                nextTickAt+=ticksToRun*intervalMs;
+                if(nextTickAt<now) nextTickAt=now+intervalMs;
                 for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
                 const over=active.runtime.over(); if(over.over && !active.ended) for(const p of active.clients) if(p.joined) p.send({type:'over',winners:over.winners}); active.ended=over.over;
                 active.failedTicks=0;
@@ -2532,9 +2553,11 @@ export function attachGameRooms(server: Server, workspace: string) {
                 // when a scripted call times out, so skip the tick and keep
                 // going from the last good state. Only end the room after
                 // sustained failures, which means the logic itself is broken.
-                if(++active.failedTicks>=10){ clearInterval(active.timer); active.ended=true; for(const p of active.clients) p.send({type:'error',message:(e as Error).message}); }
+                if(++active.failedTicks>=10){ active.ended=true; for(const p of active.clients) p.send({type:'error',message:(e as Error).message}); return; }
               }
-            },1000/active.runtime.meta.tickRate); active.timer.unref();
+              if(!active.ended){ active.timer=setTimeout(tickLoop,Math.max(0,nextTickAt-Date.now())); active.timer.unref(); }
+            };
+            active.timer=setTimeout(tickLoop,intervalMs); active.timer.unref();
           } else if(message.type==='input') {
             if(!active.started || (active.ended && message.action?.type !== 'restart')) throw new GameError('Room is not running');
             if(active.queue.length>=256 || active.queue.filter(i=>i.player===client.id).length>=16) throw new GameError('Too many queued inputs');
@@ -2551,7 +2574,7 @@ export function attachGameRooms(server: Server, workspace: string) {
           if(active.started) try { active.runtime.membership(client.id,false); } catch { /* simulation error is reported by the room loop */ }
         }
         if(![...active.clients].some(p=>p.joined) && !active.cleanup) {
-          active.cleanup=setTimeout(()=>{clearInterval(active.timer); for(const p of active.clients) p.socket.destroy(); rooms.delete(key);},30000); active.cleanup.unref();
+          active.cleanup=setTimeout(()=>{clearTimeout(active.timer); for(const p of active.clients) p.socket.destroy(); rooms.delete(key);},30000); active.cleanup.unref();
         }
         broadcastRoster();
       }), {id:randomUUID(),name:'Player',joined:false,token:''});
@@ -2560,6 +2583,6 @@ export function attachGameRooms(server: Server, workspace: string) {
     } catch (e) { console.error('[opengame] Room upgrade rejected for ' + (req.url ?? '') + ':', e instanceof Error ? e.message : e); if(!socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); }
   };
   server.on('upgrade',(req,socket,head)=>{ void upgrade(req,socket,head).catch(() => socket.destroy()); });
-  const close = () => { closed=true; for(const room of rooms.values()) { clearInterval(room.timer); clearTimeout(room.cleanup); } for(const socket of sockets) socket.destroy(); rooms.clear(); };
+  const close = () => { closed=true; for(const room of rooms.values()) { clearTimeout(room.timer); clearTimeout(room.cleanup); } for(const socket of sockets) socket.destroy(); rooms.clear(); };
   server.on('close',close); return close;
 }

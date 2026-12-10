@@ -294,6 +294,36 @@ test('authoritative room: two clients join/start, legal and illegal inputs, stat
   a.close();b.close();
 }));
 
+test('room tick loop catches up after an event-loop stall (OG-P2-005)',async t=>fixture(async(_,workspace)=>{
+  const service=gameProjectsFor(workspace),{game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:starterLogic}]);
+  const server=createServer(),closeRooms=attachGameRooms(server,workspace);
+  if(!await listen(t,server))return;
+  t.after(()=>{closeRooms();return new Promise<void>(resolve=>server.close(()=>resolve()));});
+  const url=`ws://127.0.0.1:${(server.address() as any).port}/api/games/${game.id}/rooms/catchup`;
+  const socket=new WebSocket(url),next=inbox(socket);
+  // Track the latest tick seen so the baseline is the last state processed
+  // before the stall, not an older buffered one.
+  let latestTick=-1;
+  socket.addEventListener('message',e=>{const m=JSON.parse(String(e.data));if(m.type==='state')latestTick=m.tick;});
+  await once(socket,'open');
+  socket.send(JSON.stringify({type:'join',name:'A'}));await next(m=>m.type==='joined');
+  socket.send(JSON.stringify({type:'start'}));await next(m=>m.type==='state');
+  const settleUntil=Date.now()+2000;
+  while(latestTick<5&&Date.now()<settleUntil)await new Promise(r=>setTimeout(r,25));
+  assert.ok(latestTick>=5,'room did not start ticking');
+  const before=latestTick;
+  // Stall the event loop for ~300ms: at 20 ticks/s the room owes ~6 ticks.
+  // The catch-up loop must deliver at least 4 of them in the next callback
+  // instead of the single tick a plain setInterval would deliver.
+  const stallUntil=Date.now()+300;while(Date.now()<stallUntil){/* busy stall */}
+  const waitUntil=Date.now()+3000;
+  while(latestTick<=before&&Date.now()<waitUntil)await new Promise(r=>setTimeout(r,25));
+  assert.ok(latestTick>before,'no state arrived after the stall');
+  assert.ok(latestTick-before>=4,`expected a catch-up jump of at least 4 ticks, got ${latestTick-before}`);
+  socket.close();
+}));
+
 // Exercise the production adapters when the sandbox forbids localhost listeners.
 import { Duplex, Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
