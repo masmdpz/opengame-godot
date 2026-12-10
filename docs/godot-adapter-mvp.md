@@ -202,9 +202,9 @@ Validation is static by default. It checks the project configuration, main scene
 
 ## Next milestones
 
-1. Verify generated 2D and 3D projects with a real Godot 4.7 binary, then verify the generated Android preset and a debug APK export with matching export templates and Android SDK/JDK; until then runtime behavior and Android delivery remain unverified.
-2. Continue Batch 5 (Godot 3D Foundation): richer materials and textures, external mesh resources beyond self-contained GLB models, animation and skeleton support, navigation and basic NPC movement, and prompt-to-project evidence for multiple playable 3D projects.
-3. Continue the revised roadmap in order: advanced 2D/3D game systems, complex 3D development, multiplayer, measured native C++ optimization, and full stabilization before OASIS Maker integration.
+1. Runtime verification with the real Godot 4.7.2 binary is done: headless import/boot, Batch 5-7 template probes, and a debug APK export with matching export templates and Android SDK/JDK. The APK was built locally with a GDExtension `.so` and installed and run on an ARM64 device; confirming the extension library actually loads at startup from a device log remains a deferred check, not a blocker.
+2. Batch 5 (Godot 3D Foundation) is complete, as are Batch 6 (advanced game systems), Batch 7 (advanced 3D), and Batch 8 (multiplayer to MOBA 5v5, logic plus client). Batch 9 (measured native C++ optimization) profiled the room server and the template set and found no proven bottleneck, so nothing was converted to C++.
+3. Batch 10 (full stabilization) is in progress: revision safety, browser-playtest resilience under load, and full-suite evidence. OASIS Maker integration (Batch 11) waits for the user's direction after Batch 10.
 4. Keep Studio download routes, GDExtension source scaffolds, and OASIS Maker surfaces behind their roadmap dependencies; do not treat them as substitutes for runtime or APK verification.
 
 
