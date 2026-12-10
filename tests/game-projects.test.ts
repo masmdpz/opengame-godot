@@ -862,6 +862,46 @@ test('completed room games persist a match record',()=>fixture(async(service,wor
   }finally{close();a.destroy();b.destroy();}
 }));
 
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+test('dedicated room server runs standalone and hosts a playable room',async t=>fixture(async(service,workspace)=>{
+  const {game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:starterLogic}]);
+  const repoRoot=fileURLToPath(new URL('..',import.meta.url));
+  const child=spawn(process.execPath,['--experimental-strip-types','rooms-server.ts','--workspace',workspace,'--port','0'],{cwd:repoRoot});
+  let output='';
+  child.stdout.on('data',chunk=>{output+=String(chunk);});
+  child.stderr.on('data',chunk=>{output+=String(chunk);});
+  try{
+    // Wait for the listening line, then read the port it bound.
+    const deadline=Date.now()+15000;
+    let port=0;
+    while(Date.now()<deadline){
+      const match=/listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(output);
+      if(match){port=Number(match[1]);break;}
+      if(child.exitCode!==null)break;
+      await new Promise(r=>setTimeout(r,25));
+    }
+    assert.ok(port>0,`room server did not start: ${output.slice(-500)}`);
+    const url=`ws://127.0.0.1:${port}/api/games/${game.id}/rooms/standalone`;
+    const socket=new WebSocket(url),next=inbox(socket);
+    await once(socket,'open');
+    socket.send(JSON.stringify({type:'join',name:'A'}));const joined=await next(m=>m.type==='joined');
+    socket.send(JSON.stringify({type:'start'}));await next(m=>m.type==='state');
+    socket.send(JSON.stringify({type:'input',action:{type:'score'}}));
+    const state=await next(m=>m.type==='state'&&m.view.scores[joined.playerId]===1);assert.equal(state.view.scores[joined.playerId],1);
+    socket.close();
+  }finally{
+    if(child.exitCode===null){
+      child.kill('SIGTERM');
+      await Promise.race([once(child,'exit'),new Promise(r=>setTimeout(r,5000))]);
+      if(child.exitCode===null)child.kill('SIGKILL');
+    }
+  }
+  assert.equal(child.exitCode,0,`room server exit code ${child.exitCode}: ${output.slice(-500)}`);
+}));
+
 import { runInNewContext } from 'node:vm';
 import { tools as legacyTools } from '../mcp-tools.ts';
 

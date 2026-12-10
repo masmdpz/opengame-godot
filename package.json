@@ -10,6 +10,7 @@
     "dev": "npm run build:studio && node --env-file=.env.development --experimental-strip-types server.ts",
     "studio:dev": "vite --config studio/vite.dev.config.ts",
     "mcp": "node --experimental-strip-types mcp.ts",
+    "rooms": "node --experimental-strip-types rooms-server.ts",
     "start": "node --experimental-strip-types preview.ts",
     "update": "node --experimental-strip-types scripts/update.ts",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
