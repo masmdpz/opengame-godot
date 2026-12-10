@@ -840,7 +840,7 @@ export async function startGameBrowserPage(page: Pick<Page, '$' | 'evaluate' | '
   }, { timeout: 15000 }, initialTick);
 }
 
-type StoredGame = GameCard & { rawPrompt?: string; kit?: 'coop-3d' | 'arcade-2d' | 'starter'; pristineTemplateCopy?: boolean };
+type StoredGame = GameCard & { rawPrompt?: string; kit?: 'coop-3d' | 'arcade-2d' | 'moba-5v5' | 'starter'; pristineTemplateCopy?: boolean };
 type GameMetaPatch = Pick<Partial<GameCard>, 'title' | 'description' | 'controls' | 'cover' | 'i18n'>;
 type Viewer = { plays: number; reaction: -1 | 0 | 1; favorite: boolean };
 
@@ -1001,16 +1001,17 @@ export class GameProjects {
     const rawPrompt = formatGameBriefPrompt(brief.prompt, brief);
     const game: StoredGame = { rawPrompt, orientation: brief.orientation, ...(brief.playableAd ? { playableAd: true } : {}), id, title: brief.prompt.slice(0,80), description: brief.prompt, genre: brief.genre ?? 'casual', style: brief.style, setting: brief.setting, multiplayer: brief.multiplayer, maxPlayers: brief.multiplayer ? 4 : 1, status: 'draft', cover: null, playUrl: `/api/games/${id}/play/index.html`, plays: 0, likes: 0, dislikes: 0, reaction: 0, favorite: false, source: 'mine', remixOf: null, controls: '', createdAt: now, updatedAt: now };
     return this.populate(dir, async () => {
-    // Multiplayer briefs with no genre ("play with friends") or a shooter/3D brief get the co-op room kit; other multiplayer
-    // genres keep the room-ready starter until a matching kit exists. arcade-2d is single-player only.
-    const coop = brief.multiplayer && (brief.genre === 'shooter' || brief.genre === null || brief.style === '3d');
+    // Multiplayer briefs with no genre ("play with friends") or a shooter/3D brief get the co-op room kit; MOBA briefs get the
+    // lane-push room kit; other multiplayer genres keep the room-ready starter until a matching kit exists. arcade-2d is single-player only.
+    const moba = brief.multiplayer && brief.genre === 'moba';
+    const coop = !moba && brief.multiplayer && (brief.genre === 'shooter' || brief.genre === null || brief.style === '3d');
     const arcade = !brief.multiplayer && await Promise.all(['index.html', 'logic.js'].map(async file => {
       try { return (await lstat(await safeFile(path.join(this.kits, 'arcade-2d'), file))).isFile(); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
     })).then(files => files.every(Boolean));
-    game.kit = coop ? 'coop-3d' : arcade ? 'arcade-2d' : 'starter';
+    game.kit = moba ? 'moba-5v5' : coop ? 'coop-3d' : arcade ? 'arcade-2d' : 'starter';
     if (game.kit !== 'starter') {
-      const folders = coop ? ['coop-3d', 'vendor', 'characters'] : ['arcade-2d', ...(brief.style === '3d' ? ['vendor'] : [])];
+      const folders = moba ? ['moba-5v5', 'vendor'] : coop ? ['coop-3d', 'vendor', 'characters'] : ['arcade-2d', ...(brief.style === '3d' ? ['vendor'] : [])];
       for (const folder of folders) {
         for (const file of await inventory(path.join(this.kits, folder))) {
           const relative = folder === game.kit ? file.path : folder + '/' + file.path;
@@ -1019,7 +1020,8 @@ export class GameProjects {
           await writeFile(target, await readFile(await safeFile(path.join(this.kits, folder), file.path)));
         }
       }
-      if (coop) game.controls = 'WASD/arrows or touch joystick; mouse aim/fire; auto-fire without aim; defend the crystal.';
+      if (moba) game.controls = 'A/D or arrows: push along the lane; Attack, Space: dash, E: nova, J: clear camp, 1/2/3: buy blade/boots/armor.';
+      else if (coop) game.controls = 'WASD/arrows or touch joystick; mouse aim/fire; auto-fire without aim; defend the crystal.';
     } else for (const file of starter(brief.multiplayer)) await writeFile(path.join(dir, file.path), file.content);
     await this.save(id, game);
     return { game: await this.get(id), agentInstruction: instruction(game, { ...brief, prompt: rawPrompt }) };
@@ -1413,7 +1415,7 @@ server.listen(port, '127.0.0.1', () => {
     }
     const { kit } = await jsonFile<StoredGame>(path.join(dir, 'game.json'));
     // Older projects have no kit marker; preserve their multiplayer comparison.
-    const baseline = kit === 'coop-3d' || kit === 'arcade-2d' ? kit : !kit && game.multiplayer ? 'coop-3d' : null;
+    const baseline = kit === 'coop-3d' || kit === 'arcade-2d' || kit === 'moba-5v5' ? kit : !kit && game.multiplayer ? 'coop-3d' : null;
     const hasCustomEntry = !game.multiplayer && entryScripts.length > 0 && !moduleGraph.importsLogic;
     // Adaptive logic.js check:
     // - Multiplayer games and games whose entry/module graph imports logic.js require valid deterministic logic.js.

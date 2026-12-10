@@ -16,7 +16,7 @@ import type { GameBrief } from '../shared/game-contract.ts';
 // Legacy runtime tests deliberately exercise starter(), independent of new kit files.
 const legacyKits = await mkdtemp(path.join(tmpdir(), 'openmotion-legacy-kits-'));
 after(() => rm(legacyKits, {recursive:true,force:true}));
-for (const folder of ['coop-3d', 'vendor', 'characters']) {
+for (const folder of ['coop-3d', 'vendor', 'characters', 'moba-5v5']) {
   await cp(new URL(`../templates/game-kits/${folder}/`, import.meta.url), path.join(legacyKits, folder), {recursive:true});
 }
 
@@ -953,6 +953,33 @@ test('simulation assigns balanced teams to team games',()=>fixture(async(service
   await service.write(game.id,[{path:'logic.js',content:teamSetupLogic}]);
   const sim=await service.simulate(game.id,{players:2,scripts:'idle',maxTicks:20});
   assert.deepEqual((sim.timeline[0].state as any).teams,{'player-1':'red','player-2':'blue'});
+}));
+
+test('moba brief creates the lane-push kit with its 3D lane client',()=>fixture(async(service,workspace)=>{
+  const {game}=await service.create({...brief,multiplayer:true,genre:'moba',style:'3d'});
+  const stored=JSON.parse(await readFile(path.join(workspace,'games',game.id,'game.json'),'utf8'));
+  assert.equal(stored.kit,'moba-5v5');
+  const client=(await service.read(game.id,'client.js')).content;
+  assert.match(client,/URLSearchParams/);assert.match(client,/get\(['"]room['"]\)/);
+  assert.match(client,/vendor\/three\.module\.min\.js/);
+  assert.match(client,/__omGame/);
+  assert.match((await service.read(game.id,'index.html')).content,/id="arena"/);
+  const logic=(await service.read(game.id,'logic.js')).content;
+  assert.match(logic,/teams: \['red', 'blue'\]/);
+}));
+
+test('moba lane client playtest: two browsers join, start, and move',async t=>fixture(async(_,workspace)=>{
+  const service=new GameProjects(workspace,path.join(workspace,'templates'));
+  gameProjectsFor(workspace).kits=service.kits;
+  const {game}=await service.create({...brief,multiplayer:true,genre:'moba',style:'3d'});
+  try{
+    const run=await service.playtest(game.id,{clients:2});
+    for(const client of run.clients){
+      const movement=client.assertions.find(a=>a.name==='scriptedMovement');
+      assert(movement,JSON.stringify(client.assertions));assert.equal(movement.passed,true,JSON.stringify(client));
+      assert.deepEqual(client.failedRequests,[]);assert.deepEqual(client.consoleErrors,[]);
+    }
+  }catch(error){if(/EPERM|EACCES|Chrome|Chromium|browser.*not|executable/i.test(String(error)))t.skip('Local Chrome or loopback unavailable: '+String(error));else throw error;}
 }));
 
 test('moba items: gold from kills buys a blade that hits harder', async () => {

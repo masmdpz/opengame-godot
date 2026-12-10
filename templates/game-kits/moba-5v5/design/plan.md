@@ -37,6 +37,14 @@ move/attack/skill/jungle intents.
   50 per player, 100 per tower). The `buy` action spends it in the
   shop — blade (100, +5 attack damage), boots (80, +1 move speed),
   armor (120, +50 max HP and heal) — one of each per player.
+- Client: a Three.js lane view (`client.js`, `index.html`, `style.css`)
+  renders both lanes, towers, bases, camps, minions, and players from
+  the authoritative room view; the camera follows the local player.
+  A/D moves along the lane (forward is toward the enemy base), J
+  attacks, Space dashes, E novas, C clears a camp in range, 1/2/3 buy
+  items, and Rematch sends the room `restart` message. A `moba` genre
+  brief creates this kit (up to 10 players), and `window.__omGame`
+  exposes the state with world x/z per player for playtests.
 
 ## Why idle games still end
 

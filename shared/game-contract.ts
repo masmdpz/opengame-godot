@@ -7,7 +7,7 @@
  * is published to the local game market where anyone can play it and remix it.
  */
 
-export const gameGenres = ['shooter', 'platformer', 'story', 'casual', 'racing', 'horror'] as const;
+export const gameGenres = ['shooter', 'platformer', 'story', 'casual', 'racing', 'horror', 'moba'] as const;
 export const gameStyles = ['pixel', 'minimal', 'ascii', 'voxel', 'anime', '3d'] as const;
 export const gameSettings = ['medieval', 'cyberpunk', 'retro', 'modern', 'space', 'fantasy'] as const;
 
@@ -26,6 +26,7 @@ export const gameGenreLabels: Record<GameGenre, string> = {
   casual: 'Casual',
   racing: 'Racing',
   horror: 'Horror',
+  moba: 'MOBA',
 };
 
 /** Lifecycle of a game project. Only `published` games appear in Explore. */
