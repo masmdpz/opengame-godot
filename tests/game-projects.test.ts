@@ -760,6 +760,47 @@ test('room lobby lists active rooms for a multiplayer game',()=>fixture(async(se
   }finally{close();socket.destroy();}
 }));
 
+test('room matchmaking fills the fullest open room before minting a new one',()=>fixture(async(service,workspace)=>{
+  const store=new WorkspaceStore(workspace);
+  async function call(method:string,url:string,body?:unknown) {
+    const req=Readable.from(body===undefined?[]:[Buffer.from(JSON.stringify(body))]) as any;
+    Object.assign(req,{method,url,headers:{host:'localhost',origin:'http://localhost','content-type':'application/json'}});
+    let status=0,data:Buffer=Buffer.alloc(0);
+    const res={setHeader(){},writeHead(code:number){status=code;},end(value?:any){data=Buffer.from(value??'');}} as any;
+    await handler(req,res,store,{} as any);return {status,data};
+  }
+  const {game}=await service.create({...brief,multiplayer:true});
+  const solo=(await service.create({...brief})).game;
+  assert.equal((await call('POST',`/api/games/${solo.id}/rooms/join`,{})).status,400);
+  assert.equal((await call('POST','/api/games/does-not-exist/rooms/join',{})).status,404);
+  const server=createServer(),close=attachGameRooms(server,workspace),sockets:MemorySocket[]=[];
+  async function joinRoom(roomId:string,name:string) {
+    const socket=new MemorySocket();sockets.push(socket);const next=memoryInbox(socket);
+    server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/${roomId}`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},socket,Buffer.alloc(0));
+    await next(m=>m.type==='upgrade');
+    socket.receive({type:'join',name});await next(m=>m.type==='joined');return {socket,next};
+  }
+  try{
+    // No rooms yet: matchmaking mints a fresh room id.
+    const first=JSON.parse((await call('POST',`/api/games/${game.id}/rooms/join`,{})).data.toString());
+    assert.equal(typeof first.room,'string');assert.ok(first.room.length>=8);assert.equal(first.playUrl,`/api/games/${game.id}/play/index.html?room=${first.room}`);
+    // One player in: the same room is offered again.
+    await joinRoom(first.room,'A');
+    assert.equal(JSON.parse((await call('POST',`/api/games/${game.id}/rooms/join`,{})).data.toString()).room,first.room);
+    // A second, emptier room exists: the fullest room still wins.
+    await joinRoom(first.room,'B');
+    const other=await joinRoom('other-room','C');
+    assert.equal(JSON.parse((await call('POST',`/api/games/${game.id}/rooms/join`,{})).data.toString()).room,first.room);
+    // Fill the first room: matchmaking moves to the other one.
+    await joinRoom(first.room,'D');await joinRoom(first.room,'E');
+    assert.equal(JSON.parse((await call('POST',`/api/games/${game.id}/rooms/join`,{})).data.toString()).room,'other-room');
+    // Start the other room: matchmaking mints a fresh id instead.
+    other.socket.receive({type:'start'});await other.next(m=>m.type==='state');
+    const fresh=JSON.parse((await call('POST',`/api/games/${game.id}/rooms/join`,{})).data.toString()).room;
+    assert.notEqual(fresh,first.room);assert.notEqual(fresh,'other-room');
+  }finally{close();for(const socket of sockets)socket.destroy();}
+}));
+
 import { runInNewContext } from 'node:vm';
 import { tools as legacyTools } from '../mcp-tools.ts';
 

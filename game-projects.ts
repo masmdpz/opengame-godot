@@ -2270,6 +2270,14 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
     // clients can pick one instead of typing a room id. A single-player
     // game can never have rooms, so its list is naturally empty.
     if (action === 'rooms' && !rest.length && req.method==='GET') { await service.get(id); return json(200,{ rooms: listGameRooms(workspace, id) }); }
+    // Matchmaking (Batch 8): allocate the caller to the fullest open room
+    // with free seats, or mint a fresh room id when none qualifies.
+    if (action === 'rooms' && rest.length === 1 && rest[0] === 'join' && req.method === 'POST') {
+      const card = await service.get(id);
+      if (!card.multiplayer) return json(400, { error: 'Not a multiplayer game' });
+      const room = matchmakeRoom(workspace, id);
+      return json(200, { room, playUrl: `${prefix}/${id}/play/index.html?room=${room}` });
+    }
     if (action === 'files' && !rest.length && req.method==='GET')return json(200,{ files: (await service.detail(id)).files });
     if (action === 'export' && !rest.length && req.method === 'GET') {
       const archive = await service.exportZip(id);
@@ -2484,6 +2492,20 @@ export function listGameRooms(workspace: string, gameId: string) {
     list.push({ room: key.slice(gameId.length + 1), players: [...room.clients].filter(p => p.joined).length, maxPlayers: room.maxPlayers, started: room.started });
   }
   return list;
+}
+// Matchmaking (Batch 8 lobby): pick the open room a player should join —
+// the unstarted room with free seats that is fullest already, so rooms fill
+// up instead of scattering players; mint a fresh room id when every open
+// room is full or started. Seats count identities, not just joined clients,
+// because the join rule counts disconnected seats reserved for 30 s.
+export function matchmakeRoom(workspace: string, gameId: string) {
+  const rooms = roomRegistries.get(workspace);
+  let best: string | undefined, bestSeats = -1;
+  if (rooms) for (const [key, room] of rooms) {
+    if (!key.startsWith(gameId + '/') || room.started || room.identities.size >= room.maxPlayers) continue;
+    if (room.identities.size > bestSeats) { best = key.slice(gameId.length + 1); bestSeats = room.identities.size; }
+  }
+  return best ?? randomUUID().replaceAll('-','').slice(0,8);
 }
 export function attachGameRooms(server: Server, workspace: string, options: { heartbeatMs?: number; heartbeatTimeoutMs?: number } = {}) {
   const rooms = new Map<string,Room>(), sockets = new Set<Duplex>();
