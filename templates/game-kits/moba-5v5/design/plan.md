@@ -33,6 +33,10 @@ move/attack/skill/jungle intents.
   clear one from attack range (sharing the attack cooldown); clearing
   one grants that team +2 minion damage for the rest of the match, and
   the camp respawns after 300 ticks. Minions never touch camps.
+- Items: gold is earned from kills the player credits (20 per minion,
+  50 per player, 100 per tower). The `buy` action spends it in the
+  shop — blade (100, +5 attack damage), boots (80, +1 move speed),
+  armor (120, +50 max HP and heal) — one of each per player.
 
 ## Why idle games still end
 

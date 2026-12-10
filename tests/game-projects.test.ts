@@ -955,6 +955,48 @@ test('simulation assigns balanced teams to team games',()=>fixture(async(service
   assert.deepEqual((sim.timeline[0].state as any).teams,{'player-1':'red','player-2':'blue'});
 }));
 
+test('moba items: gold from kills buys a blade that hits harder', async () => {
+  const source = await readFile(new URL('../templates/game-kits/moba-5v5/logic.js', import.meta.url), 'utf8');
+  const runtime = new GameRuntime(source, 'moba-items');
+  runtime.setup(['p1', 'p2'], { p1: 'red', p2: 'blue' });
+  const me = () => (runtime.view('p2') as any).players.p2;
+  // Broke: buying a blade with no gold is rejected.
+  runtime.apply('p2', { type: 'buy', item: 'blade' });
+  assert.deepEqual(me().items, []);
+  assert.equal(me().gold, 0);
+  // Farm red minions at mid-lane until the blade is affordable.
+  let tick = 0;
+  for (tick = 1; tick <= 1500 && me().gold < 100; tick++) {
+    runtime.tick(tick);
+    const state = runtime.view('p2') as any;
+    const p2 = state.players.p2;
+    if (p2.downed) continue;
+    const near = state.minions.some((m: any) => m.team === 'red' && m.lane === 'top' && m.hp > 0 && Math.abs(m.pos - p2.pos) <= 5);
+    if (near) runtime.apply('p2', { type: 'attack' });
+    else if (p2.pos > 50) runtime.apply('p2', { type: 'move', dir: -1 });
+  }
+  assert.ok(me().gold >= 100, `only ${me().gold} gold after farming`);
+  const goldBefore = me().gold;
+  runtime.apply('p2', { type: 'buy', item: 'blade' });
+  assert.deepEqual(me().items, ['blade']);
+  assert.equal(me().gold, goldBefore - 100);
+  // The blade adds 5 damage: the next attack drops a minion by 15, not 10.
+  let proved = false;
+  for (; tick <= 2000 && !proved; tick++) {
+    runtime.tick(tick);
+    const state = runtime.view('p2') as any;
+    const p2 = state.players.p2;
+    if (p2.downed) continue;
+    const target = state.minions.find((m: any) => m.team === 'red' && m.lane === 'top' && m.hp > 0 && Math.abs(m.pos - p2.pos) <= 5);
+    if (!target) { if (p2.pos > 50) runtime.apply('p2', { type: 'move', dir: -1 }); continue; }
+    const hpBefore = target.hp;
+    runtime.apply('p2', { type: 'attack' });
+    const after = (runtime.view('p2') as any).minions.find((m: any) => m.id === target.id);
+    if (after && after.hp === hpBefore - 15) proved = true;
+  }
+  assert.ok(proved, 'no attack with the blade landed for 15 damage');
+});
+
 test('moba hero skills: dash surges forward and nova hurts nearby enemies', async () => {
   const source = await readFile(new URL('../templates/game-kits/moba-5v5/logic.js', import.meta.url), 'utf8');
   const runtime = new GameRuntime(source, 'moba-skills');

@@ -9,13 +9,17 @@ const config = {
   playerHP: 100, playerSpeed: 2, attackRange: 5, attackDamage: 10, attackCooldown: 20,
   dashDistance: 10, dashCooldown: 80, novaRadius: 8, novaDamage: 5, novaCooldown: 160,
   campHP: 60, campBuffDamage: 2, campRespawnTicks: 300,
+  minionGold: 20, playerGold: 50, towerGold: 100,
+  shop: { blade: { cost: 100, damage: 5 }, boots: { cost: 80, speed: 1 }, armor: { cost: 120, health: 50 } },
   respawnTicks: 100, inputExpiry: 8,
 };
 export const meta = { minPlayers: 2, maxPlayers: 10, tickRate: 20, serverTick: true, teams: ['red', 'blue'] };
 function player(id, team, pos, lane) {
   return { id, team, lane, pos, hp: config.playerHP, maxHP: config.playerHP, downed: false, downTick: -100,
-    dir: 0, lastInput: -100, attackReady: 0, dashReady: 0, novaReady: 0, connected: true };
+    dir: 0, lastInput: -100, attackReady: 0, dashReady: 0, novaReady: 0, gold: 0, items: [], connected: true };
 }
+function attackDamage(p) { return config.attackDamage + (p.items.includes('blade') ? config.shop.blade.damage : 0); }
+function moveSpeed(p) { return config.playerSpeed + (p.items.includes('boots') ? config.shop.boots.speed : 0); }
 export function setup(ctx, players, teams) {
   teams = teams ?? {};
   const assigned = {};
@@ -59,6 +63,10 @@ export function validateAction(state, playerId, action, ctx) {
   if (state.result || p.downed) return false;
   if (action.type === 'move') return [-1, 0, 1].includes(action.dir);
   if (action.type === 'attack') return ctx.tick >= p.attackReady;
+  if (action.type === 'buy') {
+    const item = config.shop[action.item];
+    return !!item && !p.items.includes(action.item) && p.gold >= item.cost;
+  }
   if (action.type === 'jungle') {
     const camp = state.camps.find(c => c.id === action.camp);
     return !!camp && camp.lane === p.lane && camp.hp > 0 && Math.abs(camp.pos - p.pos) <= config.attackRange
@@ -119,7 +127,18 @@ export function applyAction(state, playerId, action, ctx) {
     if (action.type === 'move') { p.dir = action.dir; p.lastInput = ctx.tick; }
     else if (action.type === 'attack') {
       p.attackReady = ctx.tick + config.attackCooldown;
-      damage(state, nearestTarget(state, p.team, p.lane, p.pos, config.attackRange), config.attackDamage, p.team);
+      const target = nearestTarget(state, p.team, p.lane, p.pos, config.attackRange);
+      damage(state, target, attackDamage(p), p.team);
+      if (target) {
+        if (target.kind === 'minion' && target.ref.hp <= 0) p.gold += config.minionGold;
+        else if (target.kind === 'tower' && target.ref.hp <= 0) p.gold += config.towerGold;
+        else if (target.kind === 'player' && target.ref.downed) p.gold += config.playerGold;
+      }
+    } else if (action.type === 'buy') {
+      const item = config.shop[action.item];
+      p.gold -= item.cost;
+      p.items.push(action.item);
+      if (action.item === 'armor') { p.maxHP += config.shop.armor.health; p.hp += config.shop.armor.health; }
     } else if (action.type === 'jungle') {
       const camp = state.camps.find(c => c.id === action.camp);
       p.attackReady = ctx.tick + config.attackCooldown;
@@ -138,12 +157,15 @@ export function applyAction(state, playerId, action, ctx) {
       } else if (action.skill === 'nova') {
         p.novaReady = ctx.tick + config.novaCooldown;
         for (const m of state.minions) {
-          if (m.team !== p.team && m.lane === p.lane && m.hp > 0 && Math.abs(m.pos - p.pos) <= config.novaRadius) m.hp -= config.novaDamage;
+          if (m.team !== p.team && m.lane === p.lane && m.hp > 0 && Math.abs(m.pos - p.pos) <= config.novaRadius) {
+            m.hp -= config.novaDamage;
+            if (m.hp <= 0) p.gold += config.minionGold;
+          }
         }
         for (const other of Object.values(state.players)) {
           if (other.team !== p.team && other.lane === p.lane && other.connected && !other.downed && Math.abs(other.pos - p.pos) <= config.novaRadius) {
             other.hp -= config.novaDamage;
-            if (other.hp <= 0) { other.hp = 0; other.downed = true; other.downTick = state.tick; other.dir = 0; }
+            if (other.hp <= 0) { other.hp = 0; other.downed = true; other.downTick = state.tick; other.dir = 0; p.gold += config.playerGold; }
           }
         }
       }
@@ -175,7 +197,7 @@ export function applyAction(state, playerId, action, ctx) {
   for (const p of Object.values(state.players)) {
     if (p.downed || !p.connected) continue;
     if (ctx.tick - p.lastInput <= config.inputExpiry) {
-      p.pos = Math.max(0, Math.min(config.laneLength, p.pos + p.dir * config.playerSpeed));
+      p.pos = Math.max(0, Math.min(config.laneLength, p.pos + p.dir * moveSpeed(p)));
     }
   }
   state.minions = state.minions.filter(m => m.hp > 0);
@@ -227,5 +249,5 @@ export function summarize(state) {
     minions: state.minions.filter(m => m.hp > 0).length,
     camps: Object.fromEntries(state.camps.map(c => [c.id, c.hp])),
     buffs: { ...state.buffs },
-    players: Object.fromEntries(Object.entries(state.players).map(([id, p]) => [id, { team: p.team, lane: p.lane, hp: p.hp, pos: p.pos, downed: p.downed }])) };
+    players: Object.fromEntries(Object.entries(state.players).map(([id, p]) => [id, { team: p.team, lane: p.lane, hp: p.hp, pos: p.pos, downed: p.downed, gold: p.gold, items: [...p.items] }])) };
 }
