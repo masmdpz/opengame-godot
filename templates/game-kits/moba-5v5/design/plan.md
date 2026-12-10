@@ -19,6 +19,9 @@ the authoritative server tick (20 Hz); clients only send move/attack intents.
 - Players move 2 units/tick while their move input is fresh (8 ticks) and
   attack the nearest enemy within 5 units for 10 damage, once every
   20 ticks. A killed player respawns at base after 100 ticks (5 s).
+- Hero skills: `dash` surges 10 units in the facing direction (80-tick
+  cooldown); `nova` damages every enemy minion and player within 8 units
+  for 5 (160-tick cooldown, structures excluded).
 
 ## Why idle games still end
 

@@ -955,6 +955,37 @@ test('simulation assigns balanced teams to team games',()=>fixture(async(service
   assert.deepEqual((sim.timeline[0].state as any).teams,{'player-1':'red','player-2':'blue'});
 }));
 
+test('moba hero skills: dash surges forward and nova hurts nearby enemies', async () => {
+  const source = await readFile(new URL('../templates/game-kits/moba-5v5/logic.js', import.meta.url), 'utf8');
+  const runtime = new GameRuntime(source, 'moba-skills');
+  runtime.setup(['p1', 'p2'], { p1: 'red', p2: 'blue' });
+  // Dash: walk blue toward mid, then dash, then confirm the cooldown holds.
+  for (let tick = 1; tick <= 5; tick++) runtime.tick(tick);
+  runtime.apply('p2', { type: 'move', dir: -1 });
+  for (let tick = 6; tick <= 10; tick++) runtime.tick(tick);
+  const before = (runtime.view('p2') as any).players.p2.pos;
+  runtime.apply('p2', { type: 'skill', skill: 'dash' });
+  const dashed = (runtime.view('p2') as any).players.p2.pos;
+  assert.equal(dashed, before - 10);
+  runtime.apply('p2', { type: 'skill', skill: 'dash' });
+  assert.equal((runtime.view('p2') as any).players.p2.pos, dashed);
+  // Nova: keep walking until a red minion is in range, then nova it.
+  let novaHit = false;
+  for (let tick = 11; tick <= 140 && !novaHit; tick++) {
+    runtime.tick(tick);
+    if (tick <= 25) runtime.apply('p2', { type: 'move', dir: -1 });
+    const state = runtime.view('p2') as any;
+    const target = state.minions.find((m: any) => m.team === 'red' && m.hp > 0 && Math.abs(m.pos - state.players.p2.pos) <= 8);
+    if (target) {
+      runtime.apply('p2', { type: 'skill', skill: 'nova' });
+      const after = (runtime.view('p2') as any).minions.find((m: any) => m.id === target.id);
+      assert.ok(after && after.hp < target.hp, `nova hit minion ${target.id}: ${target.hp} -> ${after?.hp}`);
+      novaHit = true;
+    }
+  }
+  assert.ok(novaHit, 'blue never got a red minion in nova range by tick 140');
+});
+
 test('moba lane push: idle minions end the match and a pusher flips it',()=>fixture(async(service,workspace)=>{
   const logic=await readFile(new URL('../templates/game-kits/moba-5v5/logic.js',import.meta.url),'utf8');
   const {game}=await service.create({...brief,multiplayer:true});

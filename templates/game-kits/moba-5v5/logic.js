@@ -7,12 +7,13 @@ const config = {
   waveInterval: 100, firstWave: 40, minionsPerWave: 3,
   minionHP: 20, minionDamage: 5, minionSpeed: 1, minionRange: 2, minionAttackCooldown: 20,
   playerHP: 100, playerSpeed: 2, attackRange: 5, attackDamage: 10, attackCooldown: 20,
+  dashDistance: 10, dashCooldown: 80, novaRadius: 8, novaDamage: 5, novaCooldown: 160,
   respawnTicks: 100, inputExpiry: 8,
 };
 export const meta = { minPlayers: 2, maxPlayers: 10, tickRate: 20, serverTick: true, teams: ['red', 'blue'] };
 function player(id, team, pos) {
   return { id, team, pos, hp: config.playerHP, maxHP: config.playerHP, downed: false, downTick: -100,
-    dir: 0, lastInput: -100, attackReady: 0, connected: true };
+    dir: 0, lastInput: -100, attackReady: 0, dashReady: 0, novaReady: 0, connected: true };
 }
 export function setup(ctx, players, teams) {
   teams = teams ?? {};
@@ -38,6 +39,10 @@ export function validateAction(state, playerId, action, ctx) {
   if (state.result || p.downed) return false;
   if (action.type === 'move') return [-1, 0, 1].includes(action.dir);
   if (action.type === 'attack') return ctx.tick >= p.attackReady;
+  if (action.type === 'skill') {
+    return (action.skill === 'dash' && ctx.tick >= p.dashReady)
+      || (action.skill === 'nova' && ctx.tick >= p.novaReady);
+  }
   return false;
 }
 // Nearest enemy of a team at a lane position, within range: enemy minions,
@@ -85,6 +90,24 @@ export function applyAction(state, playerId, action, ctx) {
     else if (action.type === 'attack') {
       p.attackReady = ctx.tick + config.attackCooldown;
       damage(state, nearestTarget(state, p.team, p.pos, config.attackRange), config.attackDamage, p.team);
+    } else if (action.type === 'skill') {
+      if (action.skill === 'dash') {
+        // A quick surge in the facing direction (or toward the enemy base).
+        const dir = p.dir !== 0 ? p.dir : (p.team === 'red' ? 1 : -1);
+        p.pos = Math.max(0, Math.min(config.laneLength, p.pos + dir * config.dashDistance));
+        p.dashReady = ctx.tick + config.dashCooldown;
+      } else if (action.skill === 'nova') {
+        p.novaReady = ctx.tick + config.novaCooldown;
+        for (const m of state.minions) {
+          if (m.team !== p.team && m.hp > 0 && Math.abs(m.pos - p.pos) <= config.novaRadius) m.hp -= config.novaDamage;
+        }
+        for (const other of Object.values(state.players)) {
+          if (other.team !== p.team && other.connected && !other.downed && Math.abs(other.pos - p.pos) <= config.novaRadius) {
+            other.hp -= config.novaDamage;
+            if (other.hp <= 0) { other.hp = 0; other.downed = true; other.downTick = state.tick; other.dir = 0; }
+          }
+        }
+      }
     }
     return state;
   }
@@ -142,6 +165,7 @@ export function referenceRoute(playerIndex) {
   const dir = playerIndex % 2 === 0 ? 1 : -1;
   const route = [{ fromTick: 1, toTick: 10000, action: { type: 'move', dir } }];
   for (let tick = 25; tick <= 10000; tick += 25) route.push({ fromTick: tick, toTick: tick, action: { type: 'attack' } });
+  for (let tick = 180; tick <= 10000; tick += config.novaCooldown) route.push({ fromTick: tick, toTick: tick, action: { type: 'skill', skill: 'nova' } });
   return route;
 }
 export function summarize(state) {
