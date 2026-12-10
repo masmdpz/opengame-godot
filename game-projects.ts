@@ -2437,11 +2437,11 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
   // affected. The existing close path (identity expiry, roster broadcast,
   // room cleanup) handles the rest.
   const heartbeatMs = heartbeat.heartbeatMs ?? 15000, heartbeatTimeoutMs = heartbeat.heartbeatTimeoutMs ?? 30000;
-  let lastPong = Date.now();
+  let lastPong = Date.now(), lastPingAt = 0, latencyMs = 0;
   const heartbeatTimer = setInterval(() => {
     if (socket.destroyed) { clearInterval(heartbeatTimer); return; }
     if (Date.now() - lastPong > heartbeatTimeoutMs) { socket.destroy(); return; }
-    socket.write(frame(9, Buffer.alloc(0)));
+    lastPingAt = Date.now(); socket.write(frame(9, Buffer.alloc(0)));
   }, heartbeatMs);
   heartbeatTimer.unref();
   socket.once('close', () => clearInterval(heartbeatTimer));
@@ -2464,7 +2464,10 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
         for (let i=0;i<size;i++) payload[i] ^= mask[i%4];
         if (opcode === 8) { socket.end(frame(8,payload)); return; }
         if (opcode === 9) { socket.write(frame(10,payload)); continue; }
-        if (opcode === 10) { lastPong = Date.now(); continue; }
+        // Round-trip latency (Batch 8): a pong answers the last ping, so
+        // the time between them is the peer's RTT; an unsolicited pong
+        // (no ping outstanding) carries no measurement.
+        if (opcode === 10) { if (lastPingAt) { latencyMs = Date.now() - lastPingAt; lastPingAt = 0; } lastPong = Date.now(); continue; }
         if (opcode !== 1 && opcode !== 0 || opcode === 0 && !fragmented || opcode === 1 && fragmented) throw new Error('Invalid text fragmentation');
         if (opcode === 1 && !fin) { fragmentTimer = setTimeout(() => socket.destroy(), 10000); fragmentTimer.unref(); }
         fragmented = !fin; fragments.push(payload); fragmentBytes += size;
@@ -2474,7 +2477,7 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
       }
     } catch { socket.destroy(); }
   });
-  return { send, socket };
+  return { send, socket, latencyMs: () => latencyMs };
 }
 type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string };
 type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setTimeout>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
@@ -2553,7 +2556,7 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
       const prune = () => { for (const [token, identity] of active.identities) if (!identity.peer && identity.expires <= Date.now()) { active.identities.delete(token); if(active.started) active.runtime.membership(identity.id,false,true); } };
       // An unjoined connection must not keep an abandoned room alive indefinitely.
       const joinTimeout = setTimeout(() => { if (!client.joined) socket.destroy(); }, 10000); joinTimeout.unref();
-      const roster = () => [...active.clients].filter(p=>p.joined).map(p=>({ id:p.id,name:p.name }));
+      const roster = () => [...active.clients].filter(p=>p.joined).map(p=>({ id:p.id,name:p.name,latencyMs:p.latencyMs() }));
       const broadcastRoster = () => { for (const p of active.clients) if (p.joined) p.send({ type:'joined',playerId:p.id,room:roomId,players:roster(),maxPlayers:active.maxPlayers,reconnectToken:p.token }); };
       const client: Peer = Object.assign(peer(socket, message => {
         try {

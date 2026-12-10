@@ -801,6 +801,30 @@ test('room matchmaking fills the fullest open room before minting a new one',()=
   }finally{close();for(const socket of sockets)socket.destroy();}
 }));
 
+test('room roster reports per-player latency measured by the heartbeat',()=>fixture(async(_,workspace)=>{
+  const service=gameProjectsFor(workspace),{game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:starterLogic}]);
+  const server=createServer(),close=attachGameRooms(server,workspace,{heartbeatMs:200,heartbeatTimeoutMs:5000}),a=new MemorySocket(),b=new MemorySocket(),c=new MemorySocket(),nextA=memoryInbox(a),nextB=memoryInbox(b),nextC=memoryInbox(c);
+  try{
+    const upgrade=(socket:MemorySocket)=>server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/latency`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},socket,Buffer.alloc(0));
+    upgrade(a);upgrade(b);upgrade(c);
+    await nextA(m=>m.type==='upgrade');await nextB(m=>m.type==='upgrade');await nextC(m=>m.type==='upgrade');
+    // b answers each server ping after an 80 ms delay; a never answers.
+    // The 200 ms heartbeat interval leaves each ping unanswered long
+    // enough that the pong still measures that same ping.
+    b.output.on('wire',buffer=>{ if(buffer[0]===0x89) setTimeout(()=>b.pong(),80); });
+    a.receive({type:'join',name:'A'});const playerA=(await nextA(m=>m.type==='joined')).playerId;
+    b.receive({type:'join',name:'B'});const playerB=(await nextB(m=>m.type==='joined')).playerId;
+    // Let a ping round complete, then a third join triggers a fresh roster.
+    await new Promise(r=>setTimeout(r,450));
+    c.receive({type:'join',name:'C'});const joinedC=await nextC(m=>m.type==='joined');
+    assert.equal(joinedC.players.length,3);
+    const latencyB=joinedC.players.find(p=>p.id===playerB)?.latencyMs;
+    assert.ok(typeof latencyB==='number'&&latencyB>=50&&latencyB<500,`expected B latency around 80 ms, got ${latencyB}`);
+    assert.equal(joinedC.players.find(p=>p.id===playerA)?.latencyMs,0);
+  }finally{close();a.destroy();b.destroy();c.destroy();}
+}));
+
 import { runInNewContext } from 'node:vm';
 import { tools as legacyTools } from '../mcp-tools.ts';
 

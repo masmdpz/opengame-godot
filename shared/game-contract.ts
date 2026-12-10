@@ -310,7 +310,7 @@ export type RoomClientMessage =
   | { type: 'input'; action: unknown }
   | { type: 'start' };
 export type RoomServerMessage =
-  | { type: 'joined'; playerId: string; room: string; players: { id: string; name: string }[]; maxPlayers: number; reconnectToken: string }
+  | { type: 'joined'; playerId: string; room: string; players: { id: string; name: string; latencyMs: number }[]; maxPlayers: number; reconnectToken: string }
   | { type: 'state'; view: unknown; tick: number }
   | { type: 'over'; winners?: string[] }
   | { type: 'error'; message: string };
