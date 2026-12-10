@@ -2411,11 +2411,28 @@ function frame(opcode: number, payload: Buffer) {
   else { header[1] = 127; header.writeBigUInt64BE(BigInt(payload.length),2); }
   return Buffer.concat([header,payload]);
 }
-function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => void) {
+function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => void, heartbeat: { heartbeatMs?: number; heartbeatTimeoutMs?: number } = {}) {
   let buffer: Buffer = Buffer.alloc(0), fragments: Buffer[] = [], fragmentBytes = 0, fragmented = false;
   let fragmentTimer: ReturnType<typeof setTimeout> | undefined;
   const clearFragmentTimer = () => { if (fragmentTimer) clearTimeout(fragmentTimer); fragmentTimer = undefined; };
   socket.once('close', clearFragmentTimer);
+  // Connection liveness (Batch 8): a joined client whose TCP connection dies
+  // silently (no FIN) would otherwise linger in the room forever, keeping
+  // its seat reserved and receiving state broadcasts, because the server
+  // only reacts to frames it receives. Ping on an interval and destroy the
+  // socket when no pong arrives within the deadline; browsers and Node
+  // WebSocket clients answer pings automatically, so a live peer is never
+  // affected. The existing close path (identity expiry, roster broadcast,
+  // room cleanup) handles the rest.
+  const heartbeatMs = heartbeat.heartbeatMs ?? 15000, heartbeatTimeoutMs = heartbeat.heartbeatTimeoutMs ?? 30000;
+  let lastPong = Date.now();
+  const heartbeatTimer = setInterval(() => {
+    if (socket.destroyed) { clearInterval(heartbeatTimer); return; }
+    if (Date.now() - lastPong > heartbeatTimeoutMs) { socket.destroy(); return; }
+    socket.write(frame(9, Buffer.alloc(0)));
+  }, heartbeatMs);
+  heartbeatTimer.unref();
+  socket.once('close', () => clearInterval(heartbeatTimer));
   const send = (value: RoomServerMessage & { reconnectToken?: string }) => { if (!socket.destroyed) { if (socket.writableLength > 2 * LIMIT) socket.destroy(); else socket.write(frame(1,Buffer.from(JSON.stringify(value)))); } };
   socket.on('error', () => socket.destroy()); socket.once('close', onClose);
   socket.on('data', chunk => {
@@ -2435,7 +2452,7 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
         for (let i=0;i<size;i++) payload[i] ^= mask[i%4];
         if (opcode === 8) { socket.end(frame(8,payload)); return; }
         if (opcode === 9) { socket.write(frame(10,payload)); continue; }
-        if (opcode === 10) continue;
+        if (opcode === 10) { lastPong = Date.now(); continue; }
         if (opcode !== 1 && opcode !== 0 || opcode === 0 && !fragmented || opcode === 1 && fragmented) throw new Error('Invalid text fragmentation');
         if (opcode === 1 && !fin) { fragmentTimer = setTimeout(() => socket.destroy(), 10000); fragmentTimer.unref(); }
         fragmented = !fin; fragments.push(payload); fragmentBytes += size;
@@ -2449,7 +2466,7 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
 }
 type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string };
 type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setTimeout>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
-export function attachGameRooms(server: Server, workspace: string) {
+export function attachGameRooms(server: Server, workspace: string, options: { heartbeatMs?: number; heartbeatTimeoutMs?: number } = {}) {
   const rooms = new Map<string,Room>(), sockets = new Set<Duplex>();
   let closed = false;
   const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -2581,7 +2598,7 @@ export function attachGameRooms(server: Server, workspace: string) {
           active.cleanup=setTimeout(()=>{clearTimeout(active.timer); for(const p of active.clients) p.socket.destroy(); rooms.delete(key);},30000); active.cleanup.unref();
         }
         broadcastRoster();
-      }), {id:randomUUID(),name:'Player',joined:false,token:''});
+      }, options), {id:randomUUID(),name:'Player',joined:false,token:''});
       active.clients.add(client); sockets.add(socket);
       if(head.length) socket.emit('data',head);
     } catch (e) { console.error('[opengame] Room upgrade rejected for ' + (req.url ?? '') + ':', e instanceof Error ? e.message : e); if(!socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); }

@@ -373,6 +373,10 @@ class MemorySocket extends Duplex {
     for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];
     this.emit('data',Buffer.concat([header,mask,payload]));
   }
+  pong() {
+    // A masked empty pong frame (opcode 0x8A), as a live client answers a server ping.
+    this.emit('data',Buffer.from([0x8a,0x80,1,2,3,4]));
+  }
 }
 function memoryInbox(socket:MemorySocket) {
   const messages:any[]=[];const events=new EventEmitter();
@@ -689,6 +693,27 @@ test('expired reconnect tokens release seats without reclaiming the former ident
     b.socket.receive({type:'join'});const fresh=await b.next(m=>m.type==='joined');assert.notEqual(fresh.playerId,joined.playerId);
     const state=await b.next(m=>m.type==='state');assert.equal(state.view.players[joined.playerId],undefined);assert(state.view.players[fresh.playerId].connected);
   } finally {close();for(const socket of sockets)socket.destroy();}
+}));
+
+test('room heartbeat destroys silent peers and keeps ponging peers',()=>fixture(async(_,workspace)=>{
+  const service=gameProjectsFor(workspace),{game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:starterLogic}]);
+  const server=createServer(),close=attachGameRooms(server,workspace,{heartbeatMs:50,heartbeatTimeoutMs:150}),a=new MemorySocket(),b=new MemorySocket(),nextA=memoryInbox(a),nextB=memoryInbox(b);
+  try{
+    const upgrade=(socket:MemorySocket)=>server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/heartbeat`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},socket,Buffer.alloc(0));
+    upgrade(a);upgrade(b);await nextA(m=>m.type==='upgrade');await nextB(m=>m.type==='upgrade');
+    // b answers every server ping (0x89) with a pong; a never does.
+    b.output.on('wire',buffer=>{ if(buffer[0]===0x89) b.pong(); });
+    a.receive({type:'join',name:'A'});await nextA(m=>m.type==='joined');
+    b.receive({type:'join',name:'B'});await nextB(m=>m.type==='joined');
+    let aDestroyed=false,bDestroyed=false;a.on('close',()=>{aDestroyed=true;});b.on('close',()=>{bDestroyed=true;});
+    const deadline=Date.now()+3000;
+    while(!aDestroyed&&Date.now()<deadline)await new Promise(r=>setTimeout(r,25));
+    assert.equal(aDestroyed,true,'silent peer was not destroyed by the heartbeat');
+    assert.equal(bDestroyed,false,'ponging peer was destroyed');
+    // The ponging peer is still in the room: it can start the game alone.
+    b.receive({type:'start'});await nextB(m=>m.type==='state');
+  }finally{close();a.destroy();b.destroy();}
 }));
 
 import { runInNewContext } from 'node:vm';
