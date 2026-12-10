@@ -313,7 +313,7 @@ export type RoomClientMessage =
   | { type: 'restart'; /** Restarts a finished game in the same room. */ };
 export type RoomServerMessage =
   | { type: 'joined'; playerId: string; room: string; players: { id: string; name: string; latencyMs: number; team?: string }[]; maxPlayers: number; reconnectToken: string }
-  | { type: 'state'; view: unknown; tick: number }
+  | { type: 'state'; view: unknown; tick: number; /** A delta carries only the top-level view keys that changed since the last state this peer received; the client merges it onto its last view. A missing flag means a full view. */ delta?: boolean }
   | { type: 'over'; winners?: string[] }
   | { type: 'error'; message: string };
 

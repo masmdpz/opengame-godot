@@ -129,7 +129,8 @@ function connect() {
       $('start').disabled = false;
     } else if (message.type === 'state') {
       const wasOver = view?.result;
-      view = message.view; $('lobby').hidden = !view.result; $('restart').hidden = !view.result;
+      // Delta state sync: a delta carries only changed top-level keys.
+      view = message.delta && view ? { ...view, ...message.view } : message.view; $('lobby').hidden = !view.result; $('restart').hidden = !view.result;
       updateHUD();
       if (view.result && !wasOver) sound(view.result === view.players[playerId]?.team ? 'win' : 'lose');
     } else if (message.type === 'error') {

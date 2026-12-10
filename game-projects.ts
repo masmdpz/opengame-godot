@@ -444,8 +444,8 @@ socket.onclose=()=>{if(!stopped)retry=setTimeout(connect,1000);};
 socket.onmessage=onMessage;
 }
 addEventListener('pagehide',()=>{stopped=true;clearTimeout(retry);socket?.close();});
-const canvas=document.querySelector('canvas'),g=canvas.getContext('2d');
-function onMessage(e){const m=JSON.parse(e.data);if(m.type==='joined'){try{sessionStorage.setItem(tokenKey,m.reconnectToken);}catch{}}else if(m.type==='state'){g.clearRect(0,0,800,600);g.fillText(JSON.stringify(m.view),20,40);}else if(m.type==='error'){console.error(m.message);if(m.message.startsWith('Reconnect token expired')){try{sessionStorage.removeItem(tokenKey);}catch{}socket.send(JSON.stringify({type:'join'}));}}}
+const canvas=document.querySelector('canvas'),g=canvas.getContext('2d');let lastView=null;
+function onMessage(e){const m=JSON.parse(e.data);if(m.type==='joined'){try{sessionStorage.setItem(tokenKey,m.reconnectToken);}catch{}}else if(m.type==='state'){lastView=m.delta&&lastView?{...lastView,...m.view}:m.view;g.clearRect(0,0,800,600);g.fillText(JSON.stringify(lastView),20,40);}else if(m.type==='error'){console.error(m.message);if(m.message.startsWith('Reconnect token expired')){try{sessionStorage.removeItem(tokenKey);}catch{}socket.send(JSON.stringify({type:'join'}));}}}
 connect();
 document.querySelector('#start').onclick=()=>socket.send(JSON.stringify({type:'start'}));
 canvas.onclick=()=>socket.send(JSON.stringify({type:'input',action:{type:'score'}}));
@@ -2498,7 +2498,7 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
   });
   return { send, socket, latencyMs: () => latencyMs };
 }
-type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string; team: string };
+type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string; team: string; lastView?: string };
 type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setTimeout>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; team: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
 // Room registries by workspace, so the game HTTP API can list the rooms a
 // room server has open (Batch 8 lobby): attachGameRooms owns the rooms
@@ -2620,7 +2620,7 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
             }
             nextTickAt+=ticksToRun*intervalMs;
             if(nextTickAt<now) nextTickAt=now+intervalMs;
-            for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
+            for(const p of active.clients) if(p.joined) sendState(p,active.runtime.view(p.id),active.tick);
             const over=active.runtime.over();
             if(over.over && !active.ended) { for(const p of active.clients) if(p.joined) p.send({type:'over',winners:over.winners}); void persistMatch(over.winners ?? []); }
             active.ended=over.over;
@@ -2638,6 +2638,28 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
         active.timer=setTimeout(tickLoop,intervalMs); active.timer.unref();
       };
       const broadcastRoster = () => { for (const p of active.clients) if (p.joined) p.send({ type:'joined',playerId:p.id,room:roomId,players:roster(),maxPlayers:active.maxPlayers,reconnectToken:p.token }); };
+      // Delta state sync (Batch 8): a state message carries only the
+      // top-level view keys that changed since this peer's last state, so
+      // a 20 Hz broadcast stays small. A patch is only safe when the
+      // top-level key set is unchanged — a removed key (a player leaving)
+      // cannot be expressed by a merge — and when the patch is actually
+      // smaller than the full view; otherwise the full view is sent and
+      // the client replaces its view.
+      const sendState = (p: Peer, view: unknown, tick: number) => {
+        const json = JSON.stringify(view);
+        const last = p.lastView ? JSON.parse(p.lastView) as Record<string, unknown> : null;
+        if (last && view && typeof view === 'object' && !Array.isArray(view)) {
+          const next = view as Record<string, unknown>;
+          const keys = Object.keys(next);
+          const sameKeys = keys.length === Object.keys(last).length && keys.every(k => Object.hasOwn(last, k));
+          if (sameKeys) {
+            const patch: Record<string, unknown> = {};
+            for (const key of keys) if (JSON.stringify(next[key]) !== JSON.stringify(last[key])) patch[key] = next[key];
+            if (JSON.stringify(patch).length < json.length) { p.send({ type: 'state', view: patch, tick, delta: true }); p.lastView = json; return; }
+          }
+        }
+        p.send({ type: 'state', view, tick }); p.lastView = json;
+      };
       // Match-result persistence (Batch 8): record a finished game once,
       // fire-and-forget, so a failed write never breaks the room. The last
       // 20 matches are kept in matches.json next to the game files.
@@ -2669,7 +2691,7 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
             clearTimeout(joinTimeout); clearTimeout(active.cleanup); active.cleanup=undefined;
             if(active.started) active.runtime.membership(client.id,true,false,client.team);
             broadcastRoster();
-            if(active.started) { client.send({type:'state',view:active.runtime.view(client.id),tick:active.tick}); if(active.ended) client.send({type:'over',...active.runtime.over()}); }
+            if(active.started) { sendState(client,active.runtime.view(client.id),active.tick); if(active.ended) client.send({type:'over',...active.runtime.over()}); }
           }
           else if (!client.joined) throw new GameError('Join the room first');
           else if (message.type === 'start') {
@@ -2688,7 +2710,7 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
             active.runtime.setup(players, teamsByPlayer());
             active.tick=0; active.queue=[]; active.failedTicks=0; active.ended=false; active.started=true;
             beginGame();
-            for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
+            for(const p of active.clients) if(p.joined) sendState(p,active.runtime.view(p.id),active.tick);
           } else if(message.type==='input') {
             // Structural validation at the room boundary (Batch 8): a
             // malformed action must never reach the tick loop, where a throw

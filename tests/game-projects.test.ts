@@ -991,18 +991,22 @@ test('moba items: gold from kills buys a blade that hits harder', async () => {
   runtime.apply('p2', { type: 'buy', item: 'blade' });
   assert.deepEqual(me().items, []);
   assert.equal(me().gold, 0);
-  // Farm red minions at mid-lane until the blade is affordable.
-  let tick = 0;
-  for (tick = 1; tick <= 1500 && me().gold < 100; tick++) {
+  // Farm red minions at mid-lane until the blade is affordable. The view
+  // is read once per tick: each read is a 50 ms-budget VM call, and a
+  // tight loop that reads it twice per tick trips the budget under
+  // full-suite load.
+  let tick = 0, gold = 0;
+  for (tick = 1; tick <= 1500 && gold < 100; tick++) {
     runtime.tick(tick);
     const state = runtime.view('p2') as any;
     const p2 = state.players.p2;
+    gold = p2.gold;
     if (p2.downed) continue;
     const near = state.minions.some((m: any) => m.team === 'red' && m.lane === 'top' && m.hp > 0 && Math.abs(m.pos - p2.pos) <= 5);
     if (near) runtime.apply('p2', { type: 'attack' });
     else if (p2.pos > 50) runtime.apply('p2', { type: 'move', dir: -1 });
   }
-  assert.ok(me().gold >= 100, `only ${me().gold} gold after farming`);
+  assert.ok(gold >= 100, `only ${gold} gold after farming`);
   const goldBefore = me().gold;
   runtime.apply('p2', { type: 'buy', item: 'blade' });
   assert.deepEqual(me().items, ['blade']);
@@ -1054,6 +1058,41 @@ test('moba hero skills: dash surges forward and nova hurts nearby enemies', asyn
   }
   assert.ok(novaHit, 'blue never got a red minion in nova range by tick 140');
 });
+
+test('room state sync sends deltas after the first full state, and a merged view drops a departed player',()=>fixture(async(service,workspace)=>{
+  const logic=await readFile(new URL('../templates/game-kits/moba-5v5/logic.js',import.meta.url),'utf8');
+  const {game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:logic}]);
+  const server=createServer(),close=attachGameRooms(server,workspace),a=new MemorySocket(),b=new MemorySocket(),nextA=memoryInbox(a),nextB=memoryInbox(b);
+  try{
+    const upgrade=(socket:MemorySocket)=>server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/delta`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},socket,Buffer.alloc(0));
+    upgrade(a);upgrade(b);await nextA(m=>m.type==='upgrade');await nextB(m=>m.type==='upgrade');
+    a.receive({type:'join',name:'A'});const playerA=(await nextA(m=>m.type==='joined')).playerId;
+    b.receive({type:'join',name:'B'});await nextB(m=>m.type==='joined');
+    a.receive({type:'start'});
+    // The first state after start is full; later states are deltas smaller than it.
+    const first=await nextB(m=>m.type==='state');
+    assert.equal(first.delta,undefined);
+    const fullSize=JSON.stringify(first.view).length;
+    let merged={...first.view},delta;
+    for(let i=0;i<5;i++){
+      const state=await nextB(m=>m.type==='state');
+      if(state.delta){delta=state;break;}
+      merged={...merged,...state.view};
+    }
+    assert.ok(delta,'no delta state arrived in 5 states');
+    assert.ok(JSON.stringify(delta.view).length<fullSize,`delta ${JSON.stringify(delta.view).length} not smaller than full ${fullSize}`);
+    merged={...merged,...delta.view};
+    assert.equal(merged.tick,delta.tick);
+    // A player leaving changes the roster: the next state, merged the same
+    // way a client merges it, shows the departed player as disconnected
+    // (the seat is only removed when the reconnect token expires).
+    a.destroy();
+    const afterLeave=await nextB(m=>m.type==='state');
+    merged=afterLeave.delta?{...merged,...afterLeave.view}:{...afterLeave.view};
+    assert.equal(merged.players[playerA].connected,false);
+  }finally{close();a.destroy();b.destroy();}
+}));
 
 test('moba 5v5: full teams split across lanes and the match plays out',()=>fixture(async(service,workspace)=>{
   const logic=await readFile(new URL('../templates/game-kits/moba-5v5/logic.js',import.meta.url),'utf8');

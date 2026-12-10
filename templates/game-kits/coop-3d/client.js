@@ -90,7 +90,8 @@ function connect() {
       $('roster').textContent = `Room ${message.room} · ${message.players.length}/${message.maxPlayers} players`;
       $('start').disabled = false;
     } else if (message.type === 'state') {
-      view = message.view; $('lobby').hidden = !view.result; $('restart').hidden = !view.result;
+      // Delta state sync: a delta carries only changed top-level keys.
+      view = message.delta && view ? { ...view, ...message.view } : message.view; $('lobby').hidden = !view.result; $('restart').hidden = !view.result;
       if(previousResult&&!view.result||view.wave<previousWave){seenEvents.clear();lastShot=-1;}
       previousResult=view.result;previousWave=view.wave;
       updateHUD();
