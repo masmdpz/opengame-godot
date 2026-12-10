@@ -2266,6 +2266,10 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
     }
     if (action === 'trailer' && !rest.length && req.method==='GET')return json(200,await service.trailer(id));
     if (action === 'handoff' && !rest.length && req.method==='GET')return json(200,await service.handoff(id));
+    // Lobby listing (Batch 8): the rooms currently open for this game, so
+    // clients can pick one instead of typing a room id. A single-player
+    // game can never have rooms, so its list is naturally empty.
+    if (action === 'rooms' && !rest.length && req.method==='GET') { await service.get(id); return json(200,{ rooms: listGameRooms(workspace, id) }); }
     if (action === 'files' && !rest.length && req.method==='GET')return json(200,{ files: (await service.detail(id)).files });
     if (action === 'export' && !rest.length && req.method === 'GET') {
       const archive = await service.exportZip(id);
@@ -2466,8 +2470,24 @@ function peer(socket: Duplex, onMessage: (data: any) => void, onClose: () => voi
 }
 type Peer = ReturnType<typeof peer> & { id: string; name: string; joined: boolean; token: string };
 type Room = { runtime: GameRuntime; clients: Set<Peer>; started: boolean; ended: boolean; tick: number; queue: { player: string; action: unknown }[]; timer?: ReturnType<typeof setTimeout>; failedTicks: number; maxPlayers: number; identities: Map<string, { id: string; name: string; expires: number; peer?: Peer }>; cleanup?: ReturnType<typeof setTimeout> };
+// Room registries by workspace, so the game HTTP API can list the rooms a
+// room server has open (Batch 8 lobby): attachGameRooms owns the rooms
+// map, gameHttp only reads it. A workspace normally has one room server;
+// close removes the entry only while it still points at its own map.
+const roomRegistries = new Map<string, Map<string, Room>>();
+export function listGameRooms(workspace: string, gameId: string) {
+  const rooms = roomRegistries.get(workspace);
+  if (!rooms) return [];
+  const list: { room: string; players: number; maxPlayers: number; started: boolean }[] = [];
+  for (const [key, room] of rooms) {
+    if (!key.startsWith(gameId + '/')) continue;
+    list.push({ room: key.slice(gameId.length + 1), players: [...room.clients].filter(p => p.joined).length, maxPlayers: room.maxPlayers, started: room.started });
+  }
+  return list;
+}
 export function attachGameRooms(server: Server, workspace: string, options: { heartbeatMs?: number; heartbeatTimeoutMs?: number } = {}) {
   const rooms = new Map<string,Room>(), sockets = new Set<Duplex>();
+  roomRegistries.set(workspace, rooms);
   let closed = false;
   const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on('error', () => socket.destroy());
@@ -2610,6 +2630,6 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
     } catch (e) { console.error('[opengame] Room upgrade rejected for ' + (req.url ?? '') + ':', e instanceof Error ? e.message : e); if(!socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); }
   };
   server.on('upgrade',(req,socket,head)=>{ void upgrade(req,socket,head).catch(() => socket.destroy()); });
-  const close = () => { closed=true; for(const room of rooms.values()) { clearTimeout(room.timer); clearTimeout(room.cleanup); } for(const socket of sockets) socket.destroy(); rooms.clear(); };
+  const close = () => { closed=true; if (roomRegistries.get(workspace) === rooms) roomRegistries.delete(workspace); for(const room of rooms.values()) { clearTimeout(room.timer); clearTimeout(room.cleanup); } for(const socket of sockets) socket.destroy(); rooms.clear(); };
   server.on('close',close); return close;
 }

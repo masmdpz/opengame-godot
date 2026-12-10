@@ -735,6 +735,31 @@ test('room rejects malformed inputs at the boundary without failing ticks',()=>f
   }finally{close();a.destroy();}
 }));
 
+test('room lobby lists active rooms for a multiplayer game',()=>fixture(async(service,workspace)=>{
+  const store=new WorkspaceStore(workspace);
+  async function call(method:string,url:string) {
+    const req=Readable.from([]) as any;
+    Object.assign(req,{method,url,headers:{host:'localhost',origin:'http://localhost','content-type':'application/json'}});
+    let status=0,data:Buffer=Buffer.alloc(0);
+    const res={setHeader(){},writeHead(code:number){status=code;},end(value?:any){data=Buffer.from(value??'');}} as any;
+    await handler(req,res,store,{} as any);return {status,data};
+  }
+  const {game}=await service.create({...brief,multiplayer:true});
+  assert.deepEqual(JSON.parse((await call('GET',`/api/games/${game.id}/rooms`)).data.toString()),{rooms:[]});
+  const solo=(await service.create({...brief})).game;
+  assert.deepEqual(JSON.parse((await call('GET',`/api/games/${solo.id}/rooms`)).data.toString()),{rooms:[]});
+  assert.equal((await call('GET','/api/games/does-not-exist/rooms')).status,404);
+  const server=createServer(),close=attachGameRooms(server,workspace),socket=new MemorySocket(),next=memoryInbox(socket);
+  try{
+    server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/lobby-room`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},socket,Buffer.alloc(0));
+    await next(m=>m.type==='upgrade');
+    socket.receive({type:'join',name:'A'});const joined=await next(m=>m.type==='joined');
+    assert.deepEqual(JSON.parse((await call('GET',`/api/games/${game.id}/rooms`)).data.toString()),{rooms:[{room:'lobby-room',players:1,maxPlayers:joined.maxPlayers,started:false}]});
+    socket.receive({type:'start'});await next(m=>m.type==='state');
+    assert.deepEqual(JSON.parse((await call('GET',`/api/games/${game.id}/rooms`)).data.toString()),{rooms:[{room:'lobby-room',players:1,maxPlayers:joined.maxPlayers,started:true}]});
+  }finally{close();socket.destroy();}
+}));
+
 import { runInNewContext } from 'node:vm';
 import { tools as legacyTools } from '../mcp-tools.ts';
 
