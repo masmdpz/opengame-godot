@@ -19,6 +19,7 @@ import { mapWebPublishError, resolveWebPublishTarget } from './gateway/web-publi
 import { webPublishTargetKinds, type WebPublishMode, type WebPublishTargetKind } from './shared/web-publish.ts';
 import { createAutomationHost } from './gateway/automation-host.ts';
 import { MCP_HTTP_PATH } from './shared/mcp-http.ts';
+import { authorizeMakerRequest } from './shared/maker-auth.ts';
 import { superAgentConversations } from './gateway/super-agent.ts';
 import { searchModels } from './gateway/model-catalog.ts';
 import { collectWorkspaceResources } from './gateway/super-agent-resources.ts';
@@ -1326,6 +1327,14 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       return json(res, statuses.includes('full') ? 429 : 200, { accepted: statuses.filter((status: string) => status === 'queued').length });
     }
     if (motionRequest && url.pathname === '/api/phase1/call' && req.method === 'POST') {
+      // Batch 11 (OASIS Maker): remote callers must authenticate with the
+      // shared Maker Bearer token (OPENGAME_MCP_TOKEN); loopback stays open.
+      // This runs before the body is read so unauthenticated requests are
+      // rejected without invoking any tool.
+      const makerAuth = authorizeMakerRequest(req);
+      if (!makerAuth.ok) {
+        return json(res, makerAuth.status, { success: false, error: makerAuth.error, message: makerAuth.message });
+      }
       const data = await input(req);
       try {
         // Preserve metadata only across the local RPC bridge; public HTTP and WebMCP do not record it.
