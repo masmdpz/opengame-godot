@@ -2011,13 +2011,17 @@ test('default arcade playtest starts gameplay and passes movement when Chrome an
 test('isolated startup uses the visible start control or start hook before observing running ticks',async()=>{
   for(const button of [true,false]){
     const order:string[]=[],state={tick:0,phase:'playing'},window={__omGame:{getState:()=>state,start:()=>order.push('hook')}};
+    let startupTimeout:unknown;
     const page={
       async evaluate(fn:Function){return runInNewContext(`(${fn.toString()})()`,{window});},
       async $(selector:string){assert.match(selector,/#start/);return button?{async click(){order.push('click');}}:null;},
-      async waitForFunction(fn:Function,_options:unknown,tick:number){order.push('wait');assert.equal(runInNewContext(`(${fn.toString()})(${tick})`,{window}),false);state.tick=1;assert.equal(runInNewContext(`(${fn.toString()})(${tick})`,{window}),true);},
+      async waitForFunction(fn:Function,options:unknown,tick:number){order.push('wait');startupTimeout=(options as {timeout?:number})?.timeout;assert.equal(runInNewContext(`(${fn.toString()})(${tick})`,{window}),false);state.tick=1;assert.equal(runInNewContext(`(${fn.toString()})(${tick})`,{window}),true);},
     };
     await startGameBrowserPage(page as any);
     assert.deepEqual(order,[button?'click':'hook','wait']);
+    // The 15 s budget timed out under full-suite load right after a VM restart (OG-P2-010);
+    // the startup wait keeps a 30 s budget so a loaded VM still observes the first tick.
+    assert.equal(startupTimeout,30000);
   }
 });
 
