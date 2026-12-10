@@ -862,6 +862,48 @@ test('completed room games persist a match record',()=>fixture(async(service,wor
   }finally{close();a.destroy();b.destroy();}
 }));
 
+test('finished room games can be restarted for a rematch',()=>fixture(async(service,workspace)=>{
+  const store=new WorkspaceStore(workspace);
+  async function call(method:string,url:string) {
+    const req=Readable.from([]) as any;
+    Object.assign(req,{method,url,headers:{host:'localhost',origin:'http://localhost','content-type':'application/json'}});
+    let status=0,data:Buffer=Buffer.alloc(0);
+    const res={setHeader(){},writeHead(code:number){status=code;},end(value?:any){data=Buffer.from(value??'');}} as any;
+    await handler(req,res,store,{} as any);return {status,data};
+  }
+  const {game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:starterLogic.replace('minPlayers: 1','minPlayers: 2').replace('return { over: false };','return { over: Object.values(state.scores).some(score => score >= 2), winners: Object.keys(state.scores).filter(id => state.scores[id] >= 2) };')}]);
+  const server=createServer(),close=attachGameRooms(server,workspace),a=new MemorySocket(),b=new MemorySocket(),nextA=memoryInbox(a),nextB=memoryInbox(b);
+  try{
+    const upgrade=(socket:MemorySocket)=>server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/rematch`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},socket,Buffer.alloc(0));
+    upgrade(a);upgrade(b);await nextA(m=>m.type==='upgrade');await nextB(m=>m.type==='upgrade');
+    a.receive({type:'join',name:'A'});const playerA=(await nextA(m=>m.type==='joined')).playerId;
+    b.receive({type:'join',name:'B'});await nextB(m=>m.type==='joined');
+    a.receive({type:'start'});await nextA(m=>m.type==='state');await nextB(m=>m.type==='state');
+    // A restart before the game ends is rejected.
+    a.receive({type:'restart'});assert.match((await nextA(m=>m.type==='error')).message,/Room is not over/);
+    // Play the first game to its end.
+    a.receive({type:'input',action:{type:'score'}});a.receive({type:'input',action:{type:'score'}});
+    assert.deepEqual((await nextB(m=>m.type==='over')).winners,[playerA]);
+    // Restart: the tick-0 state shows the reset scores at once, and the
+    // rematch plays to its own end. No earlier state has tick 0, so this
+    // cannot match a stale buffered state from the first game.
+    a.receive({type:'restart'});
+    const reset=await nextA(m=>m.type==='state'&&m.tick===0);assert.equal(reset.view.scores[playerA],0);
+    a.receive({type:'input',action:{type:'score'}});a.receive({type:'input',action:{type:'score'}});
+    assert.deepEqual((await nextB(m=>m.type==='over')).winners,[playerA]);
+    // Both games were recorded as matches.
+    let matches:any[]=[];
+    const deadline=Date.now()+3000;
+    while(Date.now()<deadline) {
+      matches=JSON.parse((await call('GET',`/api/games/${game.id}/matches`)).data.toString()).matches;
+      if(matches.length>=2)break;
+      await new Promise(r=>setTimeout(r,25));
+    }
+    assert.equal(matches.length,2);assert.ok(matches.every(m=>m.room==='rematch'&&m.winners[0]===playerA));
+  }finally{close();a.destroy();b.destroy();}
+}));
+
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 

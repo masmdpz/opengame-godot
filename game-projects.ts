@@ -2564,6 +2564,50 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
       // An unjoined connection must not keep an abandoned room alive indefinitely.
       const joinTimeout = setTimeout(() => { if (!client.joined) socket.destroy(); }, 10000); joinTimeout.unref();
       const roster = () => [...active.clients].filter(p=>p.joined).map(p=>({ id:p.id,name:p.name,latencyMs:p.latencyMs() }));
+      // Starts (or restarts) the deadline-anchored tick loop (OG-P2-005):
+      // a plain setInterval callback fires late whenever the event loop is
+      // busy, and the lost time is never recovered, so a loaded VM runs the
+      // room at ~7-16 ticks/s instead of the configured 20/s. Each callback
+      // runs every tick owed since the anchor, so the room tracks
+      // wall-clock time again. The batch is capped at 5 ticks so a long
+      // stall cannot spiral into an unbounded blocking run; ticks still
+      // owed after the cap are dropped and the anchor resets to now, so the
+      // room resumes on schedule instead of chasing debt forever. Inputs
+      // are drained after each tick, and clients still get one state
+      // broadcast per callback.
+      const beginGame = () => {
+        clearTimeout(active.timer);
+        const intervalMs=1000/active.runtime.meta.tickRate, maxCatchUp=5;
+        let nextTickAt=Date.now()+intervalMs;
+        const tickLoop=()=>{
+          if(active.ended) return;
+          try {
+            const now=Date.now();
+            const owed=Math.max(1,Math.floor((now-nextTickAt)/intervalMs)+1);
+            const ticksToRun=Math.min(owed,maxCatchUp);
+            for(let i=0;i<ticksToRun;i++){
+              if(!active.ended) active.runtime.tick(++active.tick);
+              for(const input of active.queue.splice(0)) active.runtime.apply(input.player,input.action);
+            }
+            nextTickAt+=ticksToRun*intervalMs;
+            if(nextTickAt<now) nextTickAt=now+intervalMs;
+            for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
+            const over=active.runtime.over();
+            if(over.over && !active.ended) { for(const p of active.clients) if(p.joined) p.send({type:'over',winners:over.winners}); void persistMatch(over.winners ?? []); }
+            active.ended=over.over;
+            active.failedTicks=0;
+          } catch(e) {
+            // A single slow tick (the 50ms script budget exceeded under
+            // load) must not kill a live room: the state is unchanged
+            // when a scripted call times out, so skip the tick and keep
+            // going from the last good state. Only end the room after
+            // sustained failures, which means the logic itself is broken.
+            if(++active.failedTicks>=10){ active.ended=true; for(const p of active.clients) p.send({type:'error',message:(e as Error).message}); return; }
+          }
+          if(!active.ended){ active.timer=setTimeout(tickLoop,Math.max(0,nextTickAt-Date.now())); active.timer.unref(); }
+        };
+        active.timer=setTimeout(tickLoop,intervalMs); active.timer.unref();
+      };
       const broadcastRoster = () => { for (const p of active.clients) if (p.joined) p.send({ type:'joined',playerId:p.id,room:roomId,players:roster(),maxPlayers:active.maxPlayers,reconnectToken:p.token }); };
       // Match-result persistence (Batch 8): record a finished game once,
       // fire-and-forget, so a failed write never breaks the room. The last
@@ -2603,47 +2647,19 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
             if (active.started || active.ended) throw new GameError('Room already started');
             const players=roster().map(p=>p.id); if (players.length<active.runtime.meta.minPlayers) throw new GameError('Not enough players');
             active.runtime.setup(players); active.started=true;
-            // Deadline-anchored tick loop with bounded catch-up (OG-P2-005):
-            // a plain setInterval callback fires late whenever the event loop
-            // is busy, and the lost time is never recovered, so a loaded VM
-            // runs the room at ~7-16 ticks/s instead of the configured 20/s.
-            // Each callback runs every tick owed since the anchor, so the
-            // room tracks wall-clock time again. The batch is capped at 5
-            // ticks so a long stall cannot spiral into an unbounded blocking
-            // run; ticks still owed after the cap are dropped and the anchor
-            // resets to now, so the room resumes on schedule instead of
-            // chasing debt forever. Inputs are drained after each tick, and
-            // clients still get one state broadcast per callback.
-            const intervalMs=1000/active.runtime.meta.tickRate, maxCatchUp=5;
-            let nextTickAt=Date.now()+intervalMs;
-            const tickLoop=()=>{
-              if(active.ended) return;
-              try {
-                const now=Date.now();
-                const owed=Math.max(1,Math.floor((now-nextTickAt)/intervalMs)+1);
-                const ticksToRun=Math.min(owed,maxCatchUp);
-                for(let i=0;i<ticksToRun;i++){
-                  if(!active.ended) active.runtime.tick(++active.tick);
-                  for(const input of active.queue.splice(0)) active.runtime.apply(input.player,input.action);
-                }
-                nextTickAt+=ticksToRun*intervalMs;
-                if(nextTickAt<now) nextTickAt=now+intervalMs;
-                for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
-                const over=active.runtime.over();
-                if(over.over && !active.ended) { for(const p of active.clients) if(p.joined) p.send({type:'over',winners:over.winners}); void persistMatch(over.winners ?? []); }
-                active.ended=over.over;
-                active.failedTicks=0;
-              } catch(e) {
-                // A single slow tick (the 50ms script budget exceeded under
-                // load) must not kill a live room: the state is unchanged
-                // when a scripted call times out, so skip the tick and keep
-                // going from the last good state. Only end the room after
-                // sustained failures, which means the logic itself is broken.
-                if(++active.failedTicks>=10){ active.ended=true; for(const p of active.clients) p.send({type:'error',message:(e as Error).message}); return; }
-              }
-              if(!active.ended){ active.timer=setTimeout(tickLoop,Math.max(0,nextTickAt-Date.now())); active.timer.unref(); }
-            };
-            active.timer=setTimeout(tickLoop,intervalMs); active.timer.unref();
+            beginGame();
+          } else if (message.type === 'restart') {
+            // Rematch (Batch 8): a finished game can be played again in
+            // the same room. Reset the counters and the game state, then
+            // run a fresh tick loop; the roster (and reconnect tokens)
+            // stay, so nobody re-joins. The tick-0 state is broadcast at
+            // once so clients see the reset instead of waiting a tick.
+            if (!active.ended) throw new GameError('Room is not over');
+            const players=roster().map(p=>p.id); if (players.length<active.runtime.meta.minPlayers) throw new GameError('Not enough players');
+            active.runtime.setup(players);
+            active.tick=0; active.queue=[]; active.failedTicks=0; active.ended=false; active.started=true;
+            beginGame();
+            for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
           } else if(message.type==='input') {
             // Structural validation at the room boundary (Batch 8): a
             // malformed action must never reach the tick loop, where a throw

@@ -308,7 +308,8 @@ export type GameLogicContext = { random(): number; now: number; tick: number };
 export type RoomClientMessage =
   | { type: 'join'; name?: string; /** Returned in 'joined'; reclaims the same player within 30 s after a refresh. */ reconnectToken?: string }
   | { type: 'input'; action: unknown }
-  | { type: 'start' };
+  | { type: 'start' }
+  | { type: 'restart'; /** Restarts a finished game in the same room. */ };
 export type RoomServerMessage =
   | { type: 'joined'; playerId: string; room: string; players: { id: string; name: string; latencyMs: number }[]; maxPlayers: number; reconnectToken: string }
   | { type: 'state'; view: unknown; tick: number }
