@@ -827,13 +827,17 @@ export async function startGameBrowserPage(page: Pick<Page, '$' | 'evaluate' | '
     });
     if (!started && recording) { await page.keyboard.press('Enter'); await page.keyboard.press('Space'); await page.mouse.click(640, 360); }
   }
+  // A loaded VM can spend most of a short budget on Chrome launch, page
+  // load, and room join before the first tick advance is observed (two
+  // SwiftShader clients render at a few frames per second), so the startup
+  // wait gets headroom; it still resolves as soon as the tick advances.
   await page.waitForFunction((tick: number | null) => {
     const hook = (window as any).__omGame;
     if (!hook) return true; // Legacy games have no authoritative startup observation.
     const state = hook.getState?.(), current = state?.tick ?? hook.getStats?.()?.tick;
     if (tick !== null && typeof current === 'number') return current > tick;
     return state?.running === true || ['playing', 'running', 'explore', 'sandbox', 'win', 'loss'].includes(state?.phase);
-  }, { timeout: 5000 }, initialTick);
+  }, { timeout: 15000 }, initialTick);
 }
 
 type StoredGame = GameCard & { rawPrompt?: string; kit?: 'coop-3d' | 'arcade-2d' | 'starter'; pristineTemplateCopy?: boolean };
