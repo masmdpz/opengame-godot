@@ -13,14 +13,15 @@
 #      the Android export preset, then exports a debug APK with the official
 #      Godot 4.7.2 editor, matching export templates, and the Android SDK/JDK.
 #
-# Known unverified points (OG-P2-002) — the workflow has never run, because
-# running it requires a push and manual dispatch, which need separate user
-# authorization:
-#   - The companion repository layout, its SConstruct targets, and its entry
-#     symbol are taken from docs/godot-adapter-mvp.md and have not been
-#     verified from this VM (GitHub git access from the VM prompts for
-#     credentials, and the API was rate-limited). The entry symbol is a
-#     required dispatch input for exactly that reason: do not guess it.
+# Verified 2026-12-10 from the companion repo source (public
+# `masmdpz/opengame-mobile-cpp.`, default branch main): it is the stock
+# godot-cpp template — SConstruct libname "EXTENSION-NAME", sources
+# src/*.cpp, godot-cpp as a submodule, entry symbol
+# `example_library_init` in src/register_types.cpp. The workflow therefore
+# dispatches with entry-symbol `example_library_init` and provides
+# godot-cpp 4.7.2 inside the extension checkout (see the step below),
+# because the extension checkout does not fetch submodules.
+# Remaining unverified points (OG-P2-002) — the workflow has never run:
 #   - Godot 4.7 requires the Gradle build when an Android preset enables
 #     variant/extensions_support; the export step enables it in
 #     export_presets.cfg. Confirm the exact Gradle behaviour at the first
@@ -42,7 +43,7 @@ on:
       extension-repo:
         description: "Companion repository holding the C++ extension source"
         required: true
-        default: "masmdpz/opengame-mobile-cpp"
+        default: "masmdpz/opengame-mobile-cpp."
       extension-ref:
         description: "Branch, tag, or SHA of the extension source to build"
         required: true
@@ -113,6 +114,16 @@ jobs:
 
       - name: Fetch godot-cpp 4.7.2
         run: git clone --depth 1 --branch "${GODOT_VERSION}" https://github.com/godotengine/godot-cpp.git godot-cpp
+
+      - name: Provide godot-cpp inside the extension checkout
+        # The extension SConstruct requires godot-cpp/ inside its own
+        # directory (it is a git submodule of the companion repo, and the
+        # extension checkout above does not fetch submodules). Copy the
+        # 4.7.2 clone fetched above so the SConstruct api_version "4.7"
+        # matches the godot-cpp it builds against.
+        run: |
+          cp -r "${GITHUB_WORKSPACE}/godot-cpp" "${GITHUB_WORKSPACE}/extension/godot-cpp"
+          test -f "${GITHUB_WORKSPACE}/extension/godot-cpp/SConstruct"
 
       - name: Install SCons
         run: pip install --user scons
