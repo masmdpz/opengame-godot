@@ -986,6 +986,24 @@ test('moba hero skills: dash surges forward and nova hurts nearby enemies', asyn
   assert.ok(novaHit, 'blue never got a red minion in nova range by tick 140');
 });
 
+test('moba 5v5: full teams split across lanes and the match plays out',()=>fixture(async(service,workspace)=>{
+  const logic=await readFile(new URL('../templates/game-kits/moba-5v5/logic.js',import.meta.url),'utf8');
+  const {game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:logic}]);
+  // Red idles, blue plays the reference route. The simulator used to cap
+  // players at 4, so a 5v5 match could not be simulated at all.
+  const scripts=Array.from({length:10},(_,i)=>i%2===0?'idle':'reference');
+  const sim=await service.simulate(game.id,{players:10,scripts,maxTicks:5000});
+  assert.equal(sim.result.over,true);
+  assert.deepEqual(sim.result.winners,['player-2','player-4','player-6','player-8','player-10']);
+  assert.ok(sim.result.tick>100&&sim.result.tick<5000,`5v5 match ended at tick ${sim.result.tick}`);
+  const end=sim.timeline.at(-1).state as any;
+  const lanes=Object.values(end.players).reduce((acc:any,p:any)=>{acc[p.lane]=(acc[p.lane]??0)+1;return acc;},{});
+  assert.deepEqual(lanes,{top:6,bot:4});
+  assert.equal(end.towers.top.red,0);assert.equal(end.towers.bot.red,0);
+  assert.equal(end.bases.red,0);assert.equal(end.bases.blue,250);
+}));
+
 test('moba jungle: clearing a camp buffs the team and flips the match',()=>fixture(async(service,workspace)=>{
   const logic=await readFile(new URL('../templates/game-kits/moba-5v5/logic.js',import.meta.url),'utf8');
   const {game}=await service.create({...brief,multiplayer:true});
@@ -993,7 +1011,7 @@ test('moba jungle: clearing a camp buffs the team and flips the match',()=>fixtu
   // Blue walks to camp-north, clears it, then pushes. Without the jungle
   // the idle match ends with red winning; the +2 minion-damage buff flips it.
   const jungler=[{fromTick:1,toTick:22,action:{type:'move',dir:-1}},
-    {fromTick:31,toTick:200,action:{type:'jungle',camp:'camp-north'}},
+    {fromTick:31,toTick:200,action:{type:'jungle',camp:'camp-top'}},
     {fromTick:140,toTick:5000,action:{type:'move',dir:-1}}];
   for(let tick=165;tick<=5000;tick+=25)jungler.push({fromTick:tick,toTick:tick,action:{type:'attack'}});
   const sim=await service.simulate(game.id,{players:2,scripts:['idle',jungler],maxTicks:5000});
@@ -1007,14 +1025,14 @@ test('moba jungle: a cleared camp grants the buff and respawns', async () => {
   const source = await readFile(new URL('../templates/game-kits/moba-5v5/logic.js', import.meta.url), 'utf8');
   const runtime = new GameRuntime(source, 'moba-jungle');
   runtime.setup(['p1', 'p2'], { p1: 'red', p2: 'blue' });
-  const campOf = (state: any) => state.camps.find((c: any) => c.id === 'camp-north');
+  const campOf = (state: any) => state.camps.find((c: any) => c.id === 'camp-top');
   let deathTick = 0;
   for (let tick = 1; tick <= 200; tick++) {
     runtime.tick(tick);
     if (tick <= 22) runtime.apply('p2', { type: 'move', dir: -1 });
     if (tick >= 31) {
       const before = campOf(runtime.view('p2')).hp;
-      runtime.apply('p2', { type: 'jungle', camp: 'camp-north' });
+      runtime.apply('p2', { type: 'jungle', camp: 'camp-top' });
       const after = campOf(runtime.view('p2'));
       if (before > 0 && after.hp === 0) deathTick = tick;
     }
@@ -1037,8 +1055,9 @@ test('moba lane push: idle minions end the match and a pusher flips it',()=>fixt
   assert.equal(idle.result.over,true);assert.deepEqual(idle.result.winners,['player-1']);
   assert.ok(idle.result.tick>100&&idle.result.tick<5000,`idle match ended at tick ${idle.result.tick}`);
   const idleEnd=idle.timeline.at(-1).state as any;
-  assert.equal(idleEnd.towers.blue,0);assert.equal(idleEnd.bases.blue,0);assert.equal(idleEnd.bases.red,250);
+  assert.equal(idleEnd.towers.top.blue,0);assert.equal(idleEnd.towers.bot.blue,0);assert.equal(idleEnd.bases.blue,0);assert.equal(idleEnd.bases.red,250);
   assert.equal(idleEnd.players['player-1'].team,'red');assert.equal(idleEnd.players['player-2'].team,'blue');
+  assert.equal(idleEnd.players['player-1'].lane,'top');assert.equal(idleEnd.players['player-2'].lane,'top');
   // Blue pushes and attacks: the player tips the balance and flips it.
   const pushed=await service.simulate(game.id,{players:2,scripts:['idle','reference'],maxTicks:5000});
   assert.equal(pushed.result.over,true);assert.deepEqual(pushed.result.winners,['player-2']);

@@ -1491,7 +1491,7 @@ server.listen(port, '127.0.0.1', () => {
   }); }
   async simulate(id: string, options: {players:number;scripts:GameSimulationScripts;maxTicks:number}) {
     const {players,maxTicks,scripts}=options;
-    if(!Number.isInteger(players)||players<1||players>4)throw new GameError('players must be 1–4');
+    if(!Number.isInteger(players)||players<1||players>32)throw new GameError('players must be 1–32');
     if(!Number.isInteger(maxTicks)||maxTicks<1||maxTicks>10000)throw new GameError('maxTicks must be 1–10000');
     let logicSource: string;
     try { logicSource = (await this.read(id, 'logic.js')).content; }

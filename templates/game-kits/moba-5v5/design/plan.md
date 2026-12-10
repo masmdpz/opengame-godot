@@ -1,31 +1,38 @@
 # MOBA 5v5 lane push — design
 
-One lane, two teams (red/blue, up to 5v5). The match is driven entirely by
-the authoritative server tick (20 Hz); clients only send move/attack intents.
+Two lanes (top/bot), two teams (red/blue, up to 5v5). The match is driven
+entirely by the authoritative server tick (20 Hz); clients only send
+move/attack/skill/jungle intents.
 
 ## Match flow
 
 - Setup assigns each player a team (from the room's team assignment, or
-  alternating by join order when none is given) and a start position
-  (red 10, blue 90 on a 0–100 lane).
-- Minion waves (3 per team) spawn every 100 ticks (5 s), first wave at
-  tick 40. Minions march toward the enemy side at 1 unit/tick.
-- A minion attacks the nearest enemy within 2 units (enemy minion, player,
-  tower, base) for 5 damage every 20 ticks. Red minions act first each
-  tick, so a killing blow lands in order instead of both bases falling
-  on the same tick.
-- Towers (120 HP at 25/75) block the lane; the base (250 HP at 0/100) ends
-  the match when destroyed. The surviving team wins.
+  alternating by join order when none is given) and a lane: the first
+  three players of a team go top, the rest bot, so a 1v1 shares one lane
+  and a 5v5 splits 3 top / 2 bot per team. Start positions are red 10,
+  blue 90 on a 0–100 lane.
+- Minion waves (3 per team per lane) spawn every 100 ticks (5 s), first
+  wave at tick 40. Minions march toward the enemy side at 1 unit/tick.
+- A minion attacks the nearest enemy in its lane within 2 units (enemy
+  minion, player, that lane's tower, then the shared base) for 5 damage
+  every 20 ticks. Red minions act first each tick, so a killing blow
+  lands in order instead of both bases falling on the same tick.
+- Each lane has its own tower pair (120 HP at 25/75). A tower blocks its
+  lane: the shared base (250 HP) is only targetable in a lane once that
+  lane's tower has fallen, so a player cannot walk past a standing tower
+  to hit the base. The first team to destroy the enemy base wins.
 - Players move 2 units/tick while their move input is fresh (8 ticks) and
-  attack the nearest enemy within 5 units for 10 damage, once every
-  20 ticks. A killed player respawns at base after 100 ticks (5 s).
+  attack the nearest enemy in their lane within 5 units for 10 damage,
+  once every 20 ticks. A killed player respawns at base after 100 ticks
+  (5 s).
 - Hero skills: `dash` surges 10 units in the facing direction (80-tick
-  cooldown); `nova` damages every enemy minion and player within 8 units
-  for 5 (160-tick cooldown, structures excluded).
-- Jungle: two neutral camps (60 HP at 35/65). The `jungle` action lets a
-  player clear one from attack range (sharing the attack cooldown);
-  clearing one grants that team +2 minion damage for the rest of the
-  match, and the camp respawns after 300 ticks. Minions never touch camps.
+  cooldown); `nova` damages every enemy minion and player in the same
+  lane within 8 units for 5 (160-tick cooldown, structures excluded).
+- Jungle: two neutral camps (60 HP, camp-top at 35 in top lane, camp-bot
+  at 65 in bot lane). The `jungle` action lets a player in the same lane
+  clear one from attack range (sharing the attack cooldown); clearing
+  one grants that team +2 minion damage for the rest of the match, and
+  the camp respawns after 300 ticks. Minions never touch camps.
 
 ## Why idle games still end
 
