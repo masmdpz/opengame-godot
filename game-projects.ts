@@ -2278,6 +2278,13 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
       const room = matchmakeRoom(workspace, id);
       return json(200, { room, playUrl: `${prefix}/${id}/play/index.html?room=${room}` });
     }
+    // Match history (Batch 8): the finished games recorded for this game.
+    if (action === 'matches' && !rest.length && req.method==='GET') {
+      await service.get(id);
+      let matches: unknown[] = [];
+      try { const parsed = JSON.parse((await service.read(id, 'matches.json')).content); if (Array.isArray(parsed)) matches = parsed; } catch { /* no matches recorded yet */ }
+      return json(200, { matches });
+    }
     if (action === 'files' && !rest.length && req.method==='GET')return json(200,{ files: (await service.detail(id)).files });
     if (action === 'export' && !rest.length && req.method === 'GET') {
       const archive = await service.exportZip(id);
@@ -2558,6 +2565,17 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
       const joinTimeout = setTimeout(() => { if (!client.joined) socket.destroy(); }, 10000); joinTimeout.unref();
       const roster = () => [...active.clients].filter(p=>p.joined).map(p=>({ id:p.id,name:p.name,latencyMs:p.latencyMs() }));
       const broadcastRoster = () => { for (const p of active.clients) if (p.joined) p.send({ type:'joined',playerId:p.id,room:roomId,players:roster(),maxPlayers:active.maxPlayers,reconnectToken:p.token }); };
+      // Match-result persistence (Batch 8): record a finished game once,
+      // fire-and-forget, so a failed write never breaks the room. The last
+      // 20 matches are kept in matches.json next to the game files.
+      const persistMatch = async (winners: string[]) => {
+        try {
+          let matches: unknown[] = [];
+          try { const parsed = JSON.parse((await service.read(id, 'matches.json')).content); if (Array.isArray(parsed)) matches = parsed; } catch { /* missing or corrupt: start fresh */ }
+          matches.push({ room: roomId, winners, players: roster().map(p=>p.id), tick: active.tick, endedAt: new Date().toISOString() });
+          await service.write(id, [{ path: 'matches.json', content: JSON.stringify(matches.slice(-20), null, 2) }]);
+        } catch { /* a failed match record must not break the room */ }
+      };
       const client: Peer = Object.assign(peer(socket, message => {
         try {
           if (!message || typeof message !== 'object') throw new GameError('Invalid room message');
@@ -2611,7 +2629,9 @@ export function attachGameRooms(server: Server, workspace: string, options: { he
                 nextTickAt+=ticksToRun*intervalMs;
                 if(nextTickAt<now) nextTickAt=now+intervalMs;
                 for(const p of active.clients) if(p.joined) p.send({ type:'state',view:active.runtime.view(p.id),tick:active.tick });
-                const over=active.runtime.over(); if(over.over && !active.ended) for(const p of active.clients) if(p.joined) p.send({type:'over',winners:over.winners}); active.ended=over.over;
+                const over=active.runtime.over();
+                if(over.over && !active.ended) { for(const p of active.clients) if(p.joined) p.send({type:'over',winners:over.winners}); void persistMatch(over.winners ?? []); }
+                active.ended=over.over;
                 active.failedTicks=0;
               } catch(e) {
                 // A single slow tick (the 50ms script budget exceeded under

@@ -825,6 +825,43 @@ test('room roster reports per-player latency measured by the heartbeat',()=>fixt
   }finally{close();a.destroy();b.destroy();c.destroy();}
 }));
 
+test('completed room games persist a match record',()=>fixture(async(service,workspace)=>{
+  const store=new WorkspaceStore(workspace);
+  async function call(method:string,url:string) {
+    const req=Readable.from([]) as any;
+    Object.assign(req,{method,url,headers:{host:'localhost',origin:'http://localhost','content-type':'application/json'}});
+    let status=0,data:Buffer=Buffer.alloc(0);
+    const res={setHeader(){},writeHead(code:number){status=code;},end(value?:any){data=Buffer.from(value??'');}} as any;
+    await handler(req,res,store,{} as any);return {status,data};
+  }
+  const {game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:starterLogic.replace('minPlayers: 1','minPlayers: 2').replace('return { over: false };','return { over: Object.values(state.scores).some(score => score >= 2), winners: Object.keys(state.scores).filter(id => state.scores[id] >= 2) };')}]);
+  assert.deepEqual(JSON.parse((await call('GET',`/api/games/${game.id}/matches`)).data.toString()),{matches:[]});
+  const server=createServer(),close=attachGameRooms(server,workspace),a=new MemorySocket(),b=new MemorySocket(),nextA=memoryInbox(a),nextB=memoryInbox(b);
+  try{
+    const upgrade=(socket:MemorySocket)=>server.emit('upgrade',{method:'GET',url:`/api/games/${game.id}/rooms/match-room`,headers:{host:'localhost','sec-websocket-key':wsKey,'sec-websocket-version':'13',upgrade:'websocket'}},socket,Buffer.alloc(0));
+    upgrade(a);upgrade(b);await nextA(m=>m.type==='upgrade');await nextB(m=>m.type==='upgrade');
+    a.receive({type:'join',name:'A'});const playerA=(await nextA(m=>m.type==='joined')).playerId;
+    b.receive({type:'join',name:'B'});const playerB=(await nextB(m=>m.type==='joined')).playerId;
+    a.receive({type:'start'});await nextA(m=>m.type==='state');await nextB(m=>m.type==='state');
+    a.receive({type:'input',action:{type:'score'}});a.receive({type:'input',action:{type:'score'}});
+    assert.deepEqual((await nextB(m=>m.type==='over')).winners,[playerA]);
+    // The record is written fire-and-forget, so poll until it lands.
+    let matches:any[]=[];
+    const deadline=Date.now()+3000;
+    while(Date.now()<deadline) {
+      matches=JSON.parse((await call('GET',`/api/games/${game.id}/matches`)).data.toString()).matches;
+      if(matches.length)break;
+      await new Promise(r=>setTimeout(r,25));
+    }
+    assert.equal(matches.length,1);
+    assert.equal(matches[0].room,'match-room');assert.deepEqual(matches[0].winners,[playerA]);
+    assert.deepEqual([...matches[0].players].sort(),[playerA,playerB].sort());
+    assert.ok(typeof matches[0].tick==='number'&&matches[0].tick>0);
+    assert.equal(typeof matches[0].endedAt,'string');
+  }finally{close();a.destroy();b.destroy();}
+}));
+
 import { runInNewContext } from 'node:vm';
 import { tools as legacyTools } from '../mcp-tools.ts';
 
