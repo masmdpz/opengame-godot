@@ -1154,7 +1154,7 @@ function sceneEulerBasis(rotation: [number, number, number]): [[number, number, 
 function sceneTransform3d(node: Record<string, unknown>, nodePath: string): string | null {
   if (node.position === undefined && node.rotation === undefined && node.scale === undefined) return null;
   const position = node.position === undefined ? [0, 0, 0] : sceneVector3(node.position, `position of ${nodePath}`);
-  const rotation = node.rotation === undefined ? [0, 0, 0] : sceneVector3(node.rotation, `rotation of ${nodePath}`);
+  const rotation: [number, number, number] = node.rotation === undefined ? [0, 0, 0] : sceneVector3(node.rotation, `rotation of ${nodePath}`);
   const scale = node.scale === undefined ? [1, 1, 1] : sceneVector3(node.scale, `scale of ${nodePath}`);
   if (scale.some(item => item === 0)) throw new Error(`scale of ${nodePath} must not contain zero`);
   const [basisX, basisY, basisZ] = sceneEulerBasis(rotation);
@@ -2261,7 +2261,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         if (hasAnimation === hasSpace) {
           throw new Error(`Blend tree node ${blendNodeName} in ${nodePath} requires exactly one of animation or blendSpace`);
         }
-        const position = blendNode.position === undefined
+        const position: [number, number] = blendNode.position === undefined
           ? [nodeIndex * 180, 0]
           : sceneVector2(blendNode.position, `position of blend tree node ${blendNodeName} in ${nodePath}`);
         blendNodePositions.set(blendNodeName, position);
@@ -2722,7 +2722,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         const instance = rawInstance as Record<string, unknown>;
         assertSceneOnlyKeys(instance, ['position', 'rotation', 'scale'], `instance ${instanceIndex} of ${nodePath}`);
         const position = sceneVector3(instance.position, `position of instance ${instanceIndex} of ${nodePath}`);
-        const rotation = instance.rotation === undefined ? [0, 0, 0] : sceneVector3(instance.rotation, `rotation of instance ${instanceIndex} of ${nodePath}`);
+        const rotation: [number, number, number] = instance.rotation === undefined ? [0, 0, 0] : sceneVector3(instance.rotation, `rotation of instance ${instanceIndex} of ${nodePath}`);
         const scale = instance.scale === undefined ? [1, 1, 1] : sceneVector3(instance.scale, `scale of instance ${instanceIndex} of ${nodePath}`);
         if (scale.some(item => item === 0)) throw new Error(`scale of instance ${instanceIndex} of ${nodePath} must not contain zero`);
         const [basisX, basisY, basisZ] = sceneEulerBasis(rotation);
