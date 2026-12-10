@@ -986,6 +986,47 @@ test('moba hero skills: dash surges forward and nova hurts nearby enemies', asyn
   assert.ok(novaHit, 'blue never got a red minion in nova range by tick 140');
 });
 
+test('moba jungle: clearing a camp buffs the team and flips the match',()=>fixture(async(service,workspace)=>{
+  const logic=await readFile(new URL('../templates/game-kits/moba-5v5/logic.js',import.meta.url),'utf8');
+  const {game}=await service.create({...brief,multiplayer:true});
+  await service.write(game.id,[{path:'logic.js',content:logic}]);
+  // Blue walks to camp-north, clears it, then pushes. Without the jungle
+  // the idle match ends with red winning; the +2 minion-damage buff flips it.
+  const jungler=[{fromTick:1,toTick:22,action:{type:'move',dir:-1}},
+    {fromTick:31,toTick:200,action:{type:'jungle',camp:'camp-north'}},
+    {fromTick:140,toTick:5000,action:{type:'move',dir:-1}}];
+  for(let tick=165;tick<=5000;tick+=25)jungler.push({fromTick:tick,toTick:tick,action:{type:'attack'}});
+  const sim=await service.simulate(game.id,{players:2,scripts:['idle',jungler],maxTicks:5000});
+  assert.equal(sim.result.over,true);assert.deepEqual(sim.result.winners,['player-2']);
+  assert.ok(sim.result.tick>100&&sim.result.tick<5000,`jungler match ended at tick ${sim.result.tick}`);
+  const end=sim.timeline.at(-1).state as any;
+  assert.equal(end.buffs.blue,2);assert.equal(end.bases.red,0);assert.equal(end.bases.blue,250);
+}));
+
+test('moba jungle: a cleared camp grants the buff and respawns', async () => {
+  const source = await readFile(new URL('../templates/game-kits/moba-5v5/logic.js', import.meta.url), 'utf8');
+  const runtime = new GameRuntime(source, 'moba-jungle');
+  runtime.setup(['p1', 'p2'], { p1: 'red', p2: 'blue' });
+  const campOf = (state: any) => state.camps.find((c: any) => c.id === 'camp-north');
+  let deathTick = 0;
+  for (let tick = 1; tick <= 200; tick++) {
+    runtime.tick(tick);
+    if (tick <= 22) runtime.apply('p2', { type: 'move', dir: -1 });
+    if (tick >= 31) {
+      const before = campOf(runtime.view('p2')).hp;
+      runtime.apply('p2', { type: 'jungle', camp: 'camp-north' });
+      const after = campOf(runtime.view('p2'));
+      if (before > 0 && after.hp === 0) deathTick = tick;
+    }
+  }
+  assert.ok(deathTick > 0, 'camp-north was never cleared');
+  const cleared = runtime.view('p2') as any;
+  assert.equal(cleared.buffs.blue, 2);
+  assert.equal(campOf(cleared).respawnAt, deathTick + 300);
+  for (let tick = 201; tick <= deathTick + 300; tick++) runtime.tick(tick);
+  assert.equal(campOf(runtime.view('p2')).hp, 60);
+});
+
 test('moba lane push: idle minions end the match and a pusher flips it',()=>fixture(async(service,workspace)=>{
   const logic=await readFile(new URL('../templates/game-kits/moba-5v5/logic.js',import.meta.url),'utf8');
   const {game}=await service.create({...brief,multiplayer:true});

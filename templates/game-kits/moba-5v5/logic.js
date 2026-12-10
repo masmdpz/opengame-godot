@@ -8,6 +8,7 @@ const config = {
   minionHP: 20, minionDamage: 5, minionSpeed: 1, minionRange: 2, minionAttackCooldown: 20,
   playerHP: 100, playerSpeed: 2, attackRange: 5, attackDamage: 10, attackCooldown: 20,
   dashDistance: 10, dashCooldown: 80, novaRadius: 8, novaDamage: 5, novaCooldown: 160,
+  campHP: 60, campBuffDamage: 2, campRespawnTicks: 300,
   respawnTicks: 100, inputExpiry: 8,
 };
 export const meta = { minPlayers: 2, maxPlayers: 10, tickRate: 20, serverTick: true, teams: ['red', 'blue'] };
@@ -30,6 +31,13 @@ export function setup(ctx, players, teams) {
       red: { hp: config.baseHP, maxHP: config.baseHP },
       blue: { hp: config.baseHP, maxHP: config.baseHP },
     },
+    // Neutral jungle camps: either team may clear one for a lasting lane
+    // buff. Minions never touch them; only players do, with the 'jungle' action.
+    camps: [
+      { id: 'camp-north', pos: 35, hp: config.campHP, maxHP: config.campHP, respawnAt: 0 },
+      { id: 'camp-south', pos: 65, hp: config.campHP, maxHP: config.campHP, respawnAt: 0 },
+    ],
+    buffs: { red: 0, blue: 0 },
     result: null, tick: ctx.tick,
   };
 }
@@ -39,6 +47,11 @@ export function validateAction(state, playerId, action, ctx) {
   if (state.result || p.downed) return false;
   if (action.type === 'move') return [-1, 0, 1].includes(action.dir);
   if (action.type === 'attack') return ctx.tick >= p.attackReady;
+  if (action.type === 'jungle') {
+    const camp = state.camps.find(c => c.id === action.camp);
+    return !!camp && camp.hp > 0 && Math.abs(camp.pos - p.pos) <= config.attackRange
+      && ctx.tick >= p.attackReady;
+  }
   if (action.type === 'skill') {
     return (action.skill === 'dash' && ctx.tick >= p.dashReady)
       || (action.skill === 'nova' && ctx.tick >= p.novaReady);
@@ -90,6 +103,15 @@ export function applyAction(state, playerId, action, ctx) {
     else if (action.type === 'attack') {
       p.attackReady = ctx.tick + config.attackCooldown;
       damage(state, nearestTarget(state, p.team, p.pos, config.attackRange), config.attackDamage, p.team);
+    } else if (action.type === 'jungle') {
+      const camp = state.camps.find(c => c.id === action.camp);
+      p.attackReady = ctx.tick + config.attackCooldown;
+      camp.hp -= config.attackDamage;
+      if (camp.hp <= 0) {
+        camp.hp = 0;
+        camp.respawnAt = ctx.tick + config.campRespawnTicks;
+        state.buffs[p.team] += config.campBuffDamage;
+      }
     } else if (action.type === 'skill') {
       if (action.skill === 'dash') {
         // A quick surge in the facing direction (or toward the enemy base).
@@ -113,6 +135,9 @@ export function applyAction(state, playerId, action, ctx) {
   }
   if (action.type !== 'tick' || state.result || ctx.tick <= state.tick) return state;
   state.tick = ctx.tick;
+  for (const camp of state.camps) {
+    if (camp.hp <= 0 && ctx.tick >= camp.respawnAt) { camp.hp = camp.maxHP; camp.respawnAt = 0; }
+  }
   for (const p of Object.values(state.players)) {
     if (p.downed && ctx.tick - p.downTick >= config.respawnTicks) {
       p.downed = false; p.hp = p.maxHP; p.pos = p.team === 'red' ? 10 : 90; p.dir = 0;
@@ -142,7 +167,7 @@ export function applyAction(state, playerId, action, ctx) {
       const target = nearestTarget(state, team, m.pos, config.minionRange);
       if (target && ctx.tick >= m.attackReady) {
         m.attackReady = ctx.tick + config.minionAttackCooldown;
-        damage(state, target, config.minionDamage, team);
+        damage(state, target, config.minionDamage + (state.buffs[team] || 0), team);
       } else if (!target) {
         m.pos = Math.max(0, Math.min(config.laneLength, m.pos + (team === 'red' ? 1 : -1) * config.minionSpeed));
       }
@@ -173,5 +198,7 @@ export function summarize(state) {
     towers: { red: state.towers.red.hp, blue: state.towers.blue.hp },
     bases: { red: state.bases.red.hp, blue: state.bases.blue.hp },
     minions: state.minions.filter(m => m.hp > 0).length,
+    camps: Object.fromEntries(state.camps.map(c => [c.id, c.hp])),
+    buffs: { ...state.buffs },
     players: Object.fromEntries(Object.entries(state.players).map(([id, p]) => [id, { team: p.team, hp: p.hp, pos: p.pos, downed: p.downed }])) };
 }

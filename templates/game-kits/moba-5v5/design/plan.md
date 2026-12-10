@@ -22,6 +22,10 @@ the authoritative server tick (20 Hz); clients only send move/attack intents.
 - Hero skills: `dash` surges 10 units in the facing direction (80-tick
   cooldown); `nova` damages every enemy minion and player within 8 units
   for 5 (160-tick cooldown, structures excluded).
+- Jungle: two neutral camps (60 HP at 35/65). The `jungle` action lets a
+  player clear one from attack range (sharing the attack cooldown);
+  clearing one grants that team +2 minion damage for the rest of the
+  match, and the camp respawns after 300 ticks. Minions never touch camps.
 
 ## Why idle games still end
 
