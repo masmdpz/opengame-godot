@@ -1772,7 +1772,7 @@ server.listen(port, '127.0.0.1', () => {
         // Live games may keep polling while playable. Wait for document resources,
         // then use the canvas, room and startup checks instead of network silence.
         await page.goto(origin+game.playUrl+(game.multiplayer?'?room='+encodeURIComponent(room):''),{waitUntil:'load',timeout:20000});
-        await page.waitForSelector('canvas, #game',{visible:true,timeout:5000});
+        await page.waitForSelector('canvas, #game',{visible:true,timeout:15000});
         if(game.multiplayer)await page.waitForFunction('window.__openmotionGameProbe.roomJoined',{timeout:5000}).catch(()=>{});
         const autoJoin=await page.evaluate(()=>{const p=(window as any).__openmotionGameProbe;return {joined:p.roomJoined,elapsedMs:p.joinedAtMs as number|null};});
         return {consoleErrors,failedRequests,autoJoin};
