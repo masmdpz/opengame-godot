@@ -2019,9 +2019,10 @@ test('isolated startup uses the visible start control or start hook before obser
     };
     await startGameBrowserPage(page as any);
     assert.deepEqual(order,[button?'click':'hook','wait']);
-    // The 15 s budget timed out under full-suite load right after a VM restart (OG-P2-010);
-    // the startup wait keeps a 30 s budget so a loaded VM still observes the first tick.
-    assert.equal(startupTimeout,30000);
+    // The 15 s and 30 s budgets each timed out under full-suite load right after
+    // a VM restart (OG-P2-010); the startup wait keeps a 60 s budget so a loaded
+    // VM still observes the first tick.
+    assert.equal(startupTimeout,60000);
   }
 });
 
