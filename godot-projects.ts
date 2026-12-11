@@ -178,8 +178,19 @@ async function glbContainerMatches(filePath: string, size: number): Promise<bool
   const jsonBytes = await readAssetRange(filePath, jsonLength, 20);
   if (jsonBytes.length !== jsonLength) return false;
   try {
-    const parsed = JSON.parse(jsonBytes.toString('utf8')) as { asset?: { version?: unknown } };
-    return parsed.asset?.version === '2.0';
+    const parsed = JSON.parse(jsonBytes.toString('utf8')) as {
+      asset?: { version?: unknown };
+      buffers?: Array<{ uri?: unknown }>;
+      images?: Array<{ uri?: unknown }>;
+    };
+    if (parsed.asset?.version !== '2.0') return false;
+    // Self-contained only: external buffer/image references would break
+    // when Godot imports the archive on the user's device, because the
+    // referenced files are not part of the project. Embedded (no uri)
+    // and data: URIs are fine.
+    const external = (entries?: Array<{ uri?: unknown }>) =>
+      (entries ?? []).some(entry => typeof entry?.uri === 'string' && entry.uri !== '' && !entry.uri.startsWith('data:'));
+    return !external(parsed.buffers) && !external(parsed.images);
   } catch {
     return false;
   }

@@ -2473,6 +2473,29 @@ test('Godot GLB model import instances an imported model in a structured 3D scen
     dispatchGodotTool('motion_godot_import_asset', { id: 'model-game', ...await plan.gate('import'), sourcePath: fakeGlb, targetPath: 'models/fake.glb' }, workspace),
     /signature does not match/,
   );
+  // Self-contained only: a valid GLB container that references external
+  // buffer/image files must be rejected, because those files would not
+  // be inside the exported archive for Godot to import.
+  const externalJson = Buffer.from(JSON.stringify({
+    asset: { version: '2.0' },
+    buffers: [{ byteLength: 4, uri: 'geometry.bin' }],
+    images: [{ uri: 'textures/skin.png' }],
+  }), 'utf8');
+  const externalChunk = Buffer.alloc(Math.ceil(externalJson.length / 4) * 4, 0x20);
+  externalJson.copy(externalChunk);
+  const externalHeader = Buffer.alloc(12);
+  externalHeader.write('glTF', 0, 'ascii');
+  externalHeader.writeUInt32LE(2, 4);
+  externalHeader.writeUInt32LE(12 + 8 + externalChunk.length, 8);
+  const externalJsonHeader = Buffer.alloc(8);
+  externalJsonHeader.writeUInt32LE(externalChunk.length, 0);
+  externalJsonHeader.write('JSON', 4, 'ascii');
+  const externalGlb = path.join(workspace, 'external.glb');
+  await writeFile(externalGlb, Buffer.concat([externalHeader, externalJsonHeader, externalChunk]));
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_import_asset', { id: 'model-game', ...await plan.gate('import'), sourcePath: externalGlb, targetPath: 'models/external.glb' }, workspace),
+    /signature does not match/,
+  );
   await assert.rejects(
     dispatchGodotTool('motion_godot_build_scene_3d', {
       id: 'model-game', ...await plan.gate('build'),
