@@ -1332,7 +1332,10 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       // This runs before the body is read so unauthenticated requests are
       // rejected without invoking any tool.
       const makerAuth = authorizeMakerRequest(req);
-      if (!makerAuth.ok) {
+      // Compare explicitly: `!makerAuth.ok` does not narrow the
+      // MakerAuthResult union under this non-strict tsconfig, while
+      // `ok === false` does. Runtime behavior is identical.
+      if (makerAuth.ok === false) {
         return json(res, makerAuth.status, { success: false, error: makerAuth.error, message: makerAuth.message });
       }
       const data = await input(req);
