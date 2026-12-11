@@ -71,6 +71,17 @@ test('execution mutation receipts replay identical input and reject request id r
   assert.deepEqual(replay.result, { calls: 1, content: 'first' });
   await assert.rejects(run('changed'), /REQUEST_ID_CONFLICT/);
   assert.equal(calls, 1);
+  // Reusing the requestId with identical input but a new expectedRevision
+  // (the project changed since the original run) must conflict explicitly
+  // instead of silently replaying the stale receipt.
+  await assert.rejects(store.runMutation({
+    scope: 'web:game-1:write',
+    gate: { ...gate, expectedRevision: 'b'.repeat(64) },
+    input: { content: 'first' },
+    currentRevision: async () => 'b'.repeat(64),
+    operation: async () => ({ calls: ++calls, content: 'first' }),
+  }), /REQUEST_ID_CONFLICT/);
+  assert.equal(calls, 1);
 }));
 
 test('completion evidence is persistent and bound to the exact project revision', () => temporaryWorkspace(async workspace => {

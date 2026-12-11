@@ -82,6 +82,21 @@ export function isLoopbackRequest(req: MakerAuthRequest): boolean {
   return isLoopbackSocketAddress(remoteAddress);
 }
 
+/**
+ * True when the Host header claims loopback but the socket peer is a known
+ * non-loopback address: a remote caller spoofing `Host: localhost`. Such a
+ * request must never inherit loopback trust; it may only proceed on routes
+ * that verify a credential (Bearer token / signature) themselves. When no
+ * socket information is available (unit-test doubles) this is false, matching
+ * isLoopbackRequest.
+ */
+export function hasSpoofedLoopbackHost(req: MakerAuthRequest): boolean {
+  if (!isLoopbackHost(req.headers.host)) return false;
+  const remoteAddress = req.socket?.remoteAddress;
+  if (remoteAddress === undefined) return false;
+  return !isLoopbackSocketAddress(remoteAddress);
+}
+
 function parseBearerToken(authHeader: string | string[] | undefined): string | null {
   const value = firstHeader(authHeader);
   if (typeof value !== 'string') return null;

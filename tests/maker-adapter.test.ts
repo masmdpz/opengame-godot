@@ -23,7 +23,7 @@ import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { dispatchMakerTool, MakerAdapterError, mapMakerError } from '../gateway/maker-adapter.ts';
+import { dispatchMakerTool, MakerAdapterError, MAKER_TERMINAL_RUN_TTL_MS, makerRunDeadline, mapMakerError, pruneMakerRuns } from '../gateway/maker-adapter.ts';
 import { planMakerBrief, type MakerBriefInput, type MakerExecutionPlan } from '../shared/maker-planner.ts';
 import { dispatchExecutionTool } from '../gateway/game-execution.ts';
 import { startServer } from '../server.ts';
@@ -121,6 +121,21 @@ test('Maker run with a reference image is rejected with UNSUPPORTED before execu
     }, workspace),
     'UNSUPPORTED', 400,
   );
+  // Non-string reference images are rejected too, at brief and top level.
+  for (const referenceImage of [{ url: 'x' }, 123]) {
+    await assertRejectsMaker(
+      dispatchMakerTool('motion_maker_run', {
+        brief: { ...valid2dBrief(), referenceImage }, runtime: false, approval: APPROVAL,
+      }, workspace),
+      'UNSUPPORTED', 400,
+    );
+    await assertRejectsMaker(
+      dispatchMakerTool('motion_maker_run', {
+        brief: valid2dBrief(), referenceImage, runtime: false, approval: APPROVAL,
+      }, workspace),
+      'UNSUPPORTED', 400,
+    );
+  }
   await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
 }));
 
@@ -223,8 +238,12 @@ test('Maker second run queues behind an active run instead of executing in paral
     brief: valid2dBrief('maker-second'), runtime: false, approval: APPROVAL,
   }, workspace) as any;
   assert.equal(second.job.status, 'queued');
+  // Honest progress: a queued job reports step "queued", not a step it
+  // has not started yet.
+  assert.equal(second.job.step, 'queued');
   const secondPolled = (await dispatchMakerTool('motion_maker_job_status', { runId: second.runId }, workspace) as any).job;
   assert.equal(secondPolled.status, 'queued');
+  assert.equal(secondPolled.step, 'queued');
   const firstDone = await pollJob(workspace, first.runId);
   assert.equal(firstDone.job.status, 'succeeded');
   const secondDone = await pollJob(workspace, second.runId);
@@ -413,3 +432,41 @@ test('Maker tools work over real HTTP POST /api/phase1/call with contract error 
     await running.close();
   }
 }, false));
+
+test('Maker deadline counts from execution start and queue/TTL bounds are enforced', () => temporaryWorkspace(async workspace => {
+  // The deadline is anchored at execution start, not enqueue time.
+  assert.equal(makerRunDeadline(1_000, 600_000), 601_000);
+
+  // Queue cap: with a pending limit of 2, a third run is rejected with
+  // LIMIT_EXCEEDED instead of queueing without bound.
+  const previous = process.env.OPENGAME_MAKER_MAX_PENDING_RUNS;
+  process.env.OPENGAME_MAKER_MAX_PENDING_RUNS = '2';
+  try {
+    const first = await dispatchMakerTool('motion_maker_run', {
+      brief: valid2dBrief('maker-cap-first'), runtime: false, approval: APPROVAL,
+    }, workspace) as any;
+    const second = await dispatchMakerTool('motion_maker_run', {
+      brief: valid2dBrief('maker-cap-second'), runtime: false, approval: APPROVAL,
+    }, workspace) as any;
+    assert.equal(first.job.step, 'queued');
+    await assertRejectsMaker(
+      dispatchMakerTool('motion_maker_run', {
+        brief: valid2dBrief('maker-cap-third'), runtime: false, approval: APPROVAL,
+      }, workspace),
+      'LIMIT_EXCEEDED', 429,
+    );
+    assert.equal((await pollJob(workspace, first.runId)).job.status, 'succeeded');
+    assert.equal((await pollJob(workspace, second.runId)).job.status, 'succeeded');
+
+    // Terminal records are evicted after the TTL: polling an evicted run
+    // reports NOT_FOUND instead of retaining it for the process lifetime.
+    pruneMakerRuns(Date.now() + MAKER_TERMINAL_RUN_TTL_MS + 1);
+    await assertRejectsMaker(
+      dispatchMakerTool('motion_maker_job_status', { runId: first.runId }, workspace),
+      'NOT_FOUND', 404,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.OPENGAME_MAKER_MAX_PENDING_RUNS;
+    else process.env.OPENGAME_MAKER_MAX_PENDING_RUNS = previous;
+  }
+}));

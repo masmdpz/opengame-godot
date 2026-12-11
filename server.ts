@@ -21,7 +21,7 @@ import { mapWebPublishError, resolveWebPublishTarget } from './gateway/web-publi
 import { webPublishTargetKinds, type WebPublishMode, type WebPublishTargetKind } from './shared/web-publish.ts';
 import { createAutomationHost } from './gateway/automation-host.ts';
 import { MCP_HTTP_PATH } from './shared/mcp-http.ts';
-import { authorizeMakerRequest } from './shared/maker-auth.ts';
+import { authorizeMakerRequest, hasSpoofedLoopbackHost } from './shared/maker-auth.ts';
 import { superAgentConversations } from './gateway/super-agent.ts';
 import { searchModels } from './gateway/model-catalog.ts';
 import { collectWorkspaceResources } from './gateway/super-agent-resources.ts';
@@ -514,6 +514,29 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
     const host = req.headers.host;
     if (host && !isHostAllowed(host)) return json(res, 403, { error: '只允许本地访问' });
     const rawPath = (req.url || '/').split('?', 1)[0];
+    const isBridgeDaemonRoute =
+      /^\/(?:motion|design)-api\/agent-runtimes\/bridge\/(?:register|heartbeat|stream|events|tool-call)$/.test(rawPath)
+      && typeof req.headers.authorization === 'string'
+      && /^Bearer\s+/i.test(req.headers.authorization);
+    const isTriggerWebhookRoute =
+      /^\/(?:motion|design)-api\/triggers\/[a-f0-9-]{36}\/fire$/.test(rawPath)
+      && ((typeof req.headers.authorization === 'string' && /^Bearer\s+/i.test(req.headers.authorization))
+        || typeof req.headers['x-openmotion-signature'] === 'string');
+    // A loopback Host header from a non-loopback socket is spoofed: it must
+    // not inherit local trust (Host allowlist + Origin==Host) on routes that
+    // rely on that trust. Only routes that verify a credential themselves
+    // may proceed: MCP token auth, Maker Bearer auth (phase1 call and Godot
+    // archive download), bridge daemon and trigger webhook credentials, and
+    // the editor-token project scope check below. Legitimate remote mode
+    // uses an allowed non-loopback Host (MOTION_ALLOWED_HOSTS /
+    // MOTION_PUBLIC_ORIGIN) plus Bearer, and is unaffected.
+    const isCredentialVerifiedRoute = rawPath === MCP_HTTP_PATH
+      || /^\/(?:motion|design)-api\/(?:phase1\/call|godot-archives\/[^/]+\/file)$/.test(rawPath)
+      || isBridgeDaemonRoute || isTriggerWebhookRoute
+      || req.headers['x-opendesign-project-id'] !== undefined;
+    if (hasSpoofedLoopbackHost(req) && !isCredentialVerifiedRoute) {
+      return json(res, 403, { error: 'HOST_SOCKET_MISMATCH' });
+    }
     if (rawPath === MCP_HTTP_PATH) {
       const mcpProtoHeader = Array.isArray(req.headers['x-forwarded-proto']) ? req.headers['x-forwarded-proto'][0] : req.headers['x-forwarded-proto'];
       const mcpProto = mcpProtoHeader?.split(',')[0]?.trim().toLowerCase() === 'https' && (process.env.MOTION_PUBLIC_ORIGIN || process.env.MOTION_DEPLOYMENT_MODE) ? 'https' : 'http';
@@ -525,14 +548,6 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
       });
       return;
     }
-    const isBridgeDaemonRoute =
-      /^\/(?:motion|design)-api\/agent-runtimes\/bridge\/(?:register|heartbeat|stream|events|tool-call)$/.test(rawPath)
-      && typeof req.headers.authorization === 'string'
-      && /^Bearer\s+/i.test(req.headers.authorization);
-    const isTriggerWebhookRoute =
-      /^\/(?:motion|design)-api\/triggers\/[a-f0-9-]{36}\/fire$/.test(rawPath)
-      && ((typeof req.headers.authorization === 'string' && /^Bearer\s+/i.test(req.headers.authorization))
-        || typeof req.headers['x-openmotion-signature'] === 'string');
     if (!['GET', 'HEAD'].includes(req.method || '') && !isBridgeDaemonRoute && !isTriggerWebhookRoute && (!req.headers.origin || new URL(req.headers.origin).host !== host)) {
       return json(res, 403, { error: '仅允许当前预览页面发起修改' });
     }

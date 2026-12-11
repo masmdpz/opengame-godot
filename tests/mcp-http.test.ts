@@ -352,3 +352,32 @@ test('strict MCP 2026-07-28 HTTP clients discover, read and call without a sessi
     await running.close();
   }
 }));
+
+test('MCP HTTP rejects a spoofed loopback Host from a non-loopback socket without a token', () => fixture(async store => {
+  const { Readable, Writable } = await import('node:stream');
+  const call = async (headers: Record<string, string>, remoteAddress: string) => {
+    let status = 200; let body = '';
+    const res = Object.assign(new Writable({ write(chunk, _encoding, done) { body += chunk; done(); } }),
+      { setHeader() {}, writeHead(value: number) { status = value; } });
+    const payload = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+      protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'spoof-test', version: '1.0.0' } } });
+    const req = Object.assign(Readable.from([payload]), {
+      url: MCP_HTTP_PATH, method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+      socket: { remoteAddress },
+    });
+    await handler(req as any, res as any, store, { runtimeRoot: pluginRoot });
+    return { status, body };
+  };
+  // Spoofed Host: localhost from a remote socket must not get loopback trust.
+  assert.equal((await call({ host: 'localhost:4173' }, '203.0.113.10')).status, 401);
+  // A valid Bearer token from the same remote socket still works.
+  const gateway = mcpHttpFor(store);
+  try {
+    const { token } = await gateway.tokenStore.create('remote', 'write', 'http://localhost:4173/mcp');
+    const authorized = await call({ host: 'localhost:4173', authorization: `Bearer ${token}` }, '203.0.113.10');
+    assert.equal(authorized.status, 200);
+  } finally {
+    await gateway.close();
+  }
+}, false));

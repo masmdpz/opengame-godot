@@ -2712,6 +2712,25 @@ test('Godot archive export writes a revision-bound ZIP without cache or transact
   assert.equal(replayed.archiveId, archived.archiveId);
   const project = await dispatchGodotTool('motion_godot_get_project', { id: 'archive-game' }, workspace) as any;
   assert.equal(project.revision, archived.revision);
+  // If the archived ZIP disappeared, the same request must re-export
+  // instead of replaying a dead archiveId.
+  await rm(archived.archivePath);
+  const reexported = await dispatchGodotTool('motion_godot_export_archive', { id: 'archive-game', ...gate }, workspace) as any;
+  assert.notEqual(reexported.replayed, true);
+  assert.notEqual(reexported.archiveId, archived.archiveId);
+  const reexportedBytes = await readFile(reexported.archivePath);
+  assert.equal(createHash('sha256').update(reexportedBytes).digest('hex'), reexported.sha256);
+  // After the project changes, reusing the requestId with the new
+  // expectedRevision conflicts explicitly instead of replaying stale data.
+  await dispatchGodotTool('motion_godot_write_files', {
+    id: 'archive-game', ...await plan.gate('write'),
+    files: [{ path: 'scripts/extra.gd', content: 'extends Node\n' }],
+  }, workspace);
+  const changed = await dispatchGodotTool('motion_godot_get_project', { id: 'archive-game' }, workspace) as any;
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_export_archive', { id: 'archive-game', ...gate, expectedRevision: changed.revision }, workspace),
+    /REQUEST_ID_CONFLICT/,
+  );
 }));
 
 test('Godot archive export rejects a stale revision', () => temporaryWorkspace(async workspace => {

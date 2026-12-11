@@ -744,7 +744,10 @@ function godotGate(args: Record<string, unknown>, projectId: string) {
 }
 
 function stripGodotGate(args: Record<string, unknown>) {
-  const { planId: _planId, taskId: _taskId, planRevision: _planRevision, expectedRevision: _expectedRevision, requestId: _requestId, ...rest } = args;
+  // expectedRevision deliberately stays in the fingerprinted input: a
+  // requestId replayed after the project changed (new expectedRevision)
+  // must conflict explicitly instead of returning the stale receipt.
+  const { planId: _planId, taskId: _taskId, planRevision: _planRevision, requestId: _requestId, ...rest } = args;
   return rest;
 }
 
@@ -3699,6 +3702,17 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
         gate,
         input: { operation: 'export_archive', args: stripGodotGate(args) },
         currentRevision: () => projectRevision(directory),
+        // A replayed receipt is only valid while its archive file still
+        // exists with the recorded size; otherwise re-export (after the
+        // usual authorization) instead of returning a dead archiveId.
+        replayValid: async (result: any) => {
+          if (!result || typeof result.archiveId !== 'string'
+            || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(result.archiveId)) return false;
+          const archivePath = path.join(path.resolve(workspace), 'godot-archives', 'files', result.archiveId + '.zip');
+          const info = await lstat(archivePath).catch(() => null);
+          return Boolean(info?.isFile() && !info.isSymbolicLink()
+            && (typeof result.bytes !== 'number' || info.size === result.bytes));
+        },
         operation: async () => {
           await recoverTransactions(directory);
           const files = await revisionFiles(directory);

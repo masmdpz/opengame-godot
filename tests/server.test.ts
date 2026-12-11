@@ -74,6 +74,35 @@ test('wrapper rejects cross-origin mutations and DNS rebinding hosts', () => fix
   }
 }));
 
+test('wrapper rejects a spoofed loopback Host from a non-loopback socket', () => fixture(async store => {
+  const call = async (url: string, method: string, headers: Record<string, string>, remoteAddress?: string) => {
+    let status = 200; let body = '';
+    const res = Object.assign(new Writable({ write(chunk, _encoding, done) { body += chunk; done(); } }),
+      { setHeader() {}, writeHead(value: number) { status = value; } });
+    const req = Object.assign(Readable.from([]), { url, method, headers, socket: { remoteAddress } });
+    await handler(req as unknown as IncomingMessage, res as unknown as ServerResponse, store);
+    return { status, body };
+  };
+  // Remote socket claiming Host: localhost, with a matching Origin, must
+  // not inherit local trust for reads or mutations.
+  const spoofed = { host: 'localhost:4173', origin: 'http://localhost:4173' };
+  assert.equal((await call('/api/project', 'PUT', spoofed, '203.0.113.10')).status, 403);
+  assert.equal((await call('/motion-api/project/status', 'GET', spoofed, '203.0.113.10')).status, 403);
+  assert.match((await call('/api/health', 'GET', spoofed, '203.0.113.10')).body, /HOST_SOCKET_MISMATCH/);
+  // The same request from a real loopback socket is not rejected by this check.
+  assert.notEqual((await call('/api/health', 'GET', spoofed, '127.0.0.1')).status, 403);
+  // Legitimate remote mode: an allowed non-loopback Host from a remote
+  // socket still passes the Host check (route auth still applies).
+  const previous = process.env.MOTION_ALLOWED_HOSTS;
+  process.env.MOTION_ALLOWED_HOSTS = 'remote.example';
+  try {
+    assert.notEqual((await call('/api/health', 'GET', { host: 'remote.example' }, '203.0.113.10')).status, 403);
+  } finally {
+    if (previous === undefined) delete process.env.MOTION_ALLOWED_HOSTS;
+    else process.env.MOTION_ALLOWED_HOSTS = previous;
+  }
+}));
+
 test('the listening address is loopback or a wildcard, never a specific interface', async () => {
   const { bindHost } = await import('../server.ts');
   assert.equal(bindHost({}), '127.0.0.1');

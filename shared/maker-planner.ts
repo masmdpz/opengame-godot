@@ -531,7 +531,10 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
   }
 
   // Phase 1 exclusion: a reference image is rejected outright (5.1 / 10).
-  if (typeof brief.referenceImage === 'string' && brief.referenceImage.trim()) {
+  // Any present value counts, not just a non-empty string: an object,
+  // number, or array referenceImage must not slip through as "absent".
+  if (brief.referenceImage !== undefined && brief.referenceImage !== null
+    && !(typeof brief.referenceImage === 'string' && !brief.referenceImage.trim())) {
     return unsupported('Reference images are not supported in Maker Phase 1.', {
       feature: 'referenceImage',
     });

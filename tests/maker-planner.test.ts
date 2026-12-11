@@ -218,6 +218,16 @@ test('brief with a reference image is rejected as UNSUPPORTED', () => {
   assert.equal(result.error, 'UNSUPPORTED');
   assert.equal(result.status, 400);
   assert.equal(result.details.feature, 'referenceImage');
+  // Non-string reference images (object/number/array) are also rejected,
+  // not silently treated as absent.
+  for (const referenceImage of [{ url: 'x' }, 123, ['x'], true]) {
+    const rejected = planMakerBrief({ ...valid2dBrief(), referenceImage: referenceImage as any });
+    assert.equal(rejected.success, false, JSON.stringify(referenceImage));
+    if (!rejected.success) {
+      assert.equal(rejected.error, 'UNSUPPORTED');
+      assert.equal(rejected.details.feature, 'referenceImage');
+    }
+  }
 });
 
 test('skeletal animation, OBJ/FBX models, and Godot multiplayer are UNSUPPORTED', () => {

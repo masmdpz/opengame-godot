@@ -324,12 +324,31 @@ export class GameExecutionStore {
     currentRevision: () => Promise<string>;
     operation: () => Promise<T>;
     completeTask?: boolean;
+    // Optional guard for results that reference external artifacts (for
+    // example an exported archive file). When it returns false for a
+    // completed receipt, the mutation is authorized and executed again
+    // instead of replaying a result whose artifact no longer exists.
+    replayValid?: (result: T) => Promise<boolean>;
   }): Promise<{ result: T; replayed: boolean; plan: ExecutionPlan }> {
     assertRequestId(input.gate.requestId);
-    const inputHash = canonicalFingerprint(input.input);
+    // Bind the receipt to the full approval gate, including
+    // expectedRevision, so reusing a requestId against a changed project
+    // (new expectedRevision) or a different plan/task is an explicit
+    // REQUEST_ID_CONFLICT instead of a silent stale replay.
+    const inputHash = canonicalFingerprint({
+      input: input.input,
+      gate: {
+        planId: input.gate.planId,
+        taskId: input.gate.taskId,
+        planRevision: input.gate.planRevision,
+        expectedRevision: input.gate.expectedRevision ?? null,
+        projectId: input.gate.projectId,
+        engine: input.gate.engine,
+      },
+    });
     return this.lock(async () => {
       const prior = await this.readReceipt(input.scope, input.gate.requestId, inputHash);
-      if (prior?.state === 'completed') {
+      if (prior?.state === 'completed' && (!input.replayValid || await input.replayValid(prior.result as T))) {
         return { result: prior.result as T, replayed: true, plan: await this.getPlan(input.gate.planId) };
       }
       if (prior?.state === 'pending') {

@@ -78,6 +78,31 @@ export const MAKER_RUN_DEFAULT_TIMEOUT_MS = 600_000;
 /** Minimum / maximum caller-supplied run deadline. */
 export const MAKER_RUN_MIN_TIMEOUT_MS = 30_000;
 export const MAKER_RUN_MAX_TIMEOUT_MS = 1_800_000;
+/**
+ * Queue bound: at most this many runs may be queued or running at once.
+ * One heavy run executes at a time, so an unbounded queue would let a
+ * caller pile up hours of work (and memory) with no backpressure.
+ * Operators may override with OPENGAME_MAKER_MAX_PENDING_RUNS.
+ */
+export const MAKER_MAX_PENDING_RUNS = 16;
+/**
+ * Terminal run records are evicted this long after they finish (and at
+ * most MAKER_MAX_TERMINAL_RUNS are retained), so the in-memory runs map
+ * cannot grow without bound over the server process lifetime. OASIS
+ * polls promptly and owns durable job state, so one hour is generous.
+ */
+export const MAKER_TERMINAL_RUN_TTL_MS = 60 * 60_000;
+export const MAKER_MAX_TERMINAL_RUNS = 128;
+
+/** Deadline for a run that started executing at startedAtMs. */
+export function makerRunDeadline(startedAtMs: number, timeoutMs: number): number {
+  return startedAtMs + timeoutMs;
+}
+
+function maxPendingRuns(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.OPENGAME_MAKER_MAX_PENDING_RUNS);
+  return Number.isInteger(raw) && raw >= 1 ? raw : MAKER_MAX_PENDING_RUNS;
+}
 
 /** Contract section 9 error codes the adapter can report. */
 export type MakerErrorCode =
@@ -244,10 +269,37 @@ type MakerRunRecord = {
   openGamePlanId: string | null;
   runtimeRequested: boolean;
   timeoutMs: number;
-  startedAt: number;
+  enqueuedAt: number;
+  /** Set when execution actually starts; the deadline counts from here,
+   * not from enqueue, so queue wait does not consume the run budget. */
+  startedAt: number | null;
+  finishedAt: number | null;
 };
 
 const runs = new Map<string, MakerRunRecord>();
+
+/**
+ * Evict terminal run records past their TTL (oldest first) and cap how
+ * many terminal records are retained. Queued/running records are never
+ * evicted. Exported for tests and operator tooling.
+ */
+export function pruneMakerRuns(now: number = Date.now()): void {
+  const terminal: Array<[string, MakerRunRecord]> = [];
+  for (const [runId, record] of runs) {
+    if (record.job.status !== 'succeeded' && record.job.status !== 'failed') continue;
+    if (record.finishedAt !== null && now - record.finishedAt > MAKER_TERMINAL_RUN_TTL_MS) {
+      runs.delete(runId);
+    } else {
+      terminal.push([runId, record]);
+    }
+  }
+  terminal.sort((a, b) => (a[1].finishedAt ?? 0) - (b[1].finishedAt ?? 0));
+  while (terminal.length > MAKER_MAX_TERMINAL_RUNS) {
+    const [runId] = terminal.shift()!;
+    runs.delete(runId);
+  }
+}
+
 /** Serial queue: one heavy run executes at a time (contract section 6.2). */
 let runQueue: Promise<void> = Promise.resolve();
 
@@ -362,10 +414,14 @@ async function dispatchMakerStep(
 }
 
 async function executeMakerRun(runId: string): Promise<void> {
+  pruneMakerRuns();
   const record = runs.get(runId);
   if (!record) return;
   const { job, workspace, plan } = record;
-  const deadline = record.startedAt + record.timeoutMs;
+  // The deadline counts from when execution starts, not from enqueue:
+  // time spent waiting in the serial queue must not eat the run budget.
+  record.startedAt = Date.now();
+  const deadline = makerRunDeadline(record.startedAt, record.timeoutMs);
   let openGamePlanId = record.openGamePlanId;
   let archiveId: string | undefined;
   let sha256: string | undefined;
@@ -541,6 +597,9 @@ async function executeMakerRun(runId: string): Promise<void> {
       touch(job);
     }
 
+    // Final deadline check after the last step: a run that overran its
+    // budget during the final step must report TIMEOUT, not success.
+    checkDeadline(mutationSteps.length ? stepLabel(mutationSteps[mutationSteps.length - 1]) : 'complete');
     if (plan.engine === 'godot' && (!archiveId || !sha256)) {
       throw makerFail('TOOL_FAILED', 500, 'Maker run finished without an exported Godot archive.');
     }
@@ -583,6 +642,8 @@ async function executeMakerRun(runId: string): Promise<void> {
     job.message = `Maker run failed at step ${job.step}: ${mapped.plainMessage}`;
     touch(job);
   }
+  record.finishedAt = Date.now();
+  pruneMakerRuns();
 }
 
 /**
@@ -605,7 +666,10 @@ export function startMakerRun(
   }
   const referenceImage = (input as { referenceImage?: unknown }).referenceImage
     ?? (hasBrief ? (input.brief as MakerBriefInput).referenceImage : undefined);
-  if (typeof referenceImage === 'string' && referenceImage.trim()) {
+  // Any present value counts, not just a non-empty string: an object,
+  // number, or array referenceImage must not slip through as "absent".
+  if (referenceImage !== undefined && referenceImage !== null
+    && !(typeof referenceImage === 'string' && !referenceImage.trim())) {
     throw makerFail('UNSUPPORTED', 400, 'Reference images are not supported in Maker Phase 1.', {
       feature: 'referenceImage',
     });
@@ -673,6 +737,18 @@ export function startMakerRun(
     );
   }
 
+  // Backpressure: reject instead of queueing without bound. Checked after
+  // all synchronous validation, before anything is written or queued.
+  pruneMakerRuns();
+  const pending = [...runs.values()].filter(record =>
+    record.job.status === 'queued' || record.job.status === 'running').length;
+  const maxPending = maxPendingRuns();
+  if (pending >= maxPending) {
+    throw makerFail('LIMIT_EXCEEDED', 429,
+      `Maker queue is full (${pending} runs queued or running, limit ${maxPending}); retry after a run finishes.`,
+      { limit: 'max-pending-maker-runs', actual: pending, max: maxPending });
+  }
+
   const runId = newRunId();
   const job: MakerJob = {
     id: runId,
@@ -680,7 +756,8 @@ export function startMakerRun(
     kind: 'execute',
     status: 'queued',
     progress: 0,
-    step: 'create_plan',
+    // Honest progress: a queued job has not started create_plan yet.
+    step: 'queued',
     message: 'Maker run queued; waiting for an execution slot.',
     result: null,
     error: null,
@@ -695,7 +772,9 @@ export function startMakerRun(
     openGamePlanId,
     runtimeRequested,
     timeoutMs,
-    startedAt: Date.now(),
+    enqueuedAt: Date.now(),
+    startedAt: null,
+    finishedAt: null,
   });
   const execution = async () => { await executeMakerRun(runId); };
   runQueue = runQueue.then(execution, execution);
@@ -706,6 +785,7 @@ export function getMakerJob(runId: unknown): MakerJob {
   if (typeof runId !== 'string' || !runId) {
     throw makerFail('INVALID_ARGUMENT', 400, 'runId is required.');
   }
+  pruneMakerRuns();
   const record = runs.get(runId);
   if (!record) {
     throw makerFail('NOT_FOUND', 404, `Maker job not found: ${runId}`, { runId });

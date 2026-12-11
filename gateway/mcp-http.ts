@@ -18,6 +18,7 @@ import { createMcpClientState, type McpClientState } from '../shared/mcp-templat
 import type { HostContext } from '../tracking/host.ts';
 import type { WorkspaceStore } from '../workspace.ts';
 import { allowedHosts, deploymentMode, resolvePublicOrigin } from './agent-runtimes.ts';
+import { isLoopbackRequest } from '../shared/maker-auth.ts';
 import { readSettings, writeSettings } from './settings-storage.ts';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -60,16 +61,6 @@ export type McpPhase1Invoker = (payload: {
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
-}
-
-function isLoopbackHost(hostHeader: string | undefined): boolean {
-  if (!hostHeader) return false;
-  try {
-    const hostname = new URL(`http://${hostHeader}`).hostname.toLowerCase();
-    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
-  } catch {
-    return false;
-  }
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown, headers: Record<string, string> = {}): void {
@@ -323,7 +314,9 @@ export class McpHttpGateway {
       const verified = await this.tokenStore.verify(authHeader);
       return { scope: verified.scope, tokenId: verified.id };
     }
-    if (this.isAuthRequired(env) || !isLoopbackHost(req.headers.host)) {
+    // Loopback trust requires a loopback socket peer too: a remote caller
+    // spoofing `Host: localhost` must still present a Bearer token.
+    if (this.isAuthRequired(env) || !isLoopbackRequest(req)) {
       throw new Error('MCP Bearer token required');
     }
     return { scope: 'write' };
