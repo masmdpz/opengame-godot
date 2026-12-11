@@ -1,0 +1,237 @@
+# OpenGame ↔ OASIS Maker Integration Contract (Batch 11, Phase 1)
+
+> **Status:** Phase 1 implemented and integration-tested on the OpenGame
+> side; OASIS side (GM-1..GM-5) pending. **Date:** 2026-12-11.
+> **Ownership:** Gemini owns the OASIS Android app and the OASIS Termux
+> backend. Muse owns this OpenGame repository. Neither side changes the
+> other's architecture unilaterally; mismatches are documented here and
+> coordinated before the contract changes.
+>
+> **Relationship to the other documents** (read in this order):
+> 1. This document — the two-sided integration map: who calls what, in
+>    which order, and what each side must still do.
+> 2. [`OPENGAME_MAKER_API.md`](OPENGAME_MAKER_API.md) — the wire-format
+>    contract for every OpenGame call (schemas, examples, error table,
+>    limits, measurements). It is the single source for wire details;
+>    this document references it instead of copying it.
+> 3. [`OPENGAME_OASIS_COMPATIBILITY.md`](OPENGAME_OASIS_COMPATIBILITY.md)
+>    — the pre-implementation audit (historical, HEAD `04ef613`) plus
+>    the §10 reconciliation against Gemini's decisions. Do not quote
+>    its §1–§9 as current state.
+> 4. Gemini's decisions document
+>    (`Oasis_Maker_Integration_Decisions_0_xltk.md`, 2026-12-11) — the
+>    agreed architecture. Where the real OpenGame server differs from
+>    it, §2 below and MAKER_API §11 say so explicitly.
+
+## 1. Architecture in one paragraph
+
+OASIS-orchestrated async job bridge. The OASIS backend
+(`127.0.0.1:8765`, Gemini-owned) owns the LLM planner, the durable
+job queue (`data/maker/jobs.json`, one heavy job at a time), the
+preview/approval UX, and artifact delivery to Android. OpenGame
+(port `4173`, configurable via `OPENGAME_BASE_URL`) owns plan/task
+creation under its execution gate, project generation (Godot 2D/3D,
+Web/Three.js), runtime validation, and ZIP archive production with
+SHA-256. Phase 1 flow: **Prompt → Plan → Preview (summary) →
+Explicit Approval → Execute → Runtime Validate → Deliver Godot ZIP**.
+Phase 2 (reference image + visual preview) and Phase 3 (per-game APK)
+are not started and must not be assumed by either side.
+
+## 2. Two mandatory adjustments to the decisions document
+
+These are corrections against the real server, verified in code. The
+OASIS caller must implement both; OpenGame will not change to match
+the earlier draft.
+
+### 2.1 Every OpenGame path carries the `/motion-api/` prefix
+
+1. **Actual implementation:** the server routes Maker calls only
+   under `/motion-api/` — `POST {OPENGAME_BASE_URL}/motion-api/phase1/call`
+   and `GET {OPENGAME_BASE_URL}/motion-api/godot-archives/:archiveId/file`.
+   A bare `/api/phase1/call` falls through to the Studio proxy and
+   returns 503. (MAKER_API §1.2, §11.1.)
+2. **Requested contract:** the decisions document §5.2 writes
+   `POST /api/phase1/call` without the prefix.
+3. **Impact:** an OASIS adapter built to the draft path gets 503 on
+   every call; nothing else fails, which makes it easy to misdiagnose
+   as a server outage.
+4. **Recommended solution:** OASIS builds all OpenGame URLs with the
+   `/motion-api/` prefix. No OpenGame change.
+
+### 2.2 Two different tokens must hold the same value
+
+1. **Actual implementation:** remote Maker calls authenticate with
+   `Authorization: Bearer <value of env OPENGAME_MCP_TOKEN>` on the
+   OpenGame host. Separately, the `/mcp` endpoint verifies a stored
+   SHA-256 hash of an `om_mcp_…` token. They are two credentials in
+   two stores. Loopback calls need no token. (MAKER_API §1.3, §11.2.)
+2. **Requested contract:** the decisions document speaks of one
+   Bearer `om_mcp_` token for remote access.
+3. **Impact:** configuring only one side yields 401s on the other
+   surface; the failure looks like a wrong token rather than a
+   missing second store.
+4. **Recommended solution:** set `OPENGAME_MCP_TOKEN` to the same
+   value in the OASIS backend config and the OpenGame host env, and
+   register that same value as the `/mcp` token if `/mcp` is used.
+   Remote mode additionally requires HTTPS (or a private tunnel),
+   `MOTION_ALLOWED_HOSTS`, and a matching `Origin`
+   (`MOTION_PUBLIC_ORIGIN`) — Bearer alone is not sufficient
+   (MAKER_API §1.3, §10).
+
+## 3. Topology and runtime modes — what is actually available
+
+| Mode | Runtime validation | Status |
+|---|---|---|
+| Termux local (OpenGame on the phone) | `runtime:false`, static validation only, recorded as `not_requested` — never reported as passed | **The realistic Phase 1 mode today.** Termux has no native Godot binary. |
+| Remote Linux host | `runtime:true` with a real Godot 4.7.2 binary (`OPENGAME_GODOT_BIN` must be set explicitly; a `godot` on PATH alone does not enable it) | Implemented and measured on the dev VM (median 16.1 s, cold import 15.6 s, ~703 MiB RSS; MAKER_API §9). Reachability from the phone is **not proven** — no tunnel/public URL exists yet. Do not promise this mode to users until it is demonstrated end-to-end from the device. |
+| Hugging Face Docker | — | Not available: no Space/Dockerfile has been provided. |
+
+Static validation (`runtime:false`) median is 13 ms; runtime
+validation takes seconds to minutes. Both are async from OASIS's
+point of view: start the run, poll every 2 s, job timeout ≥ 300 s
+recommended (MAKER_API §3, §9).
+
+## 4. End-to-end flow: OASIS endpoint ↔ OpenGame call
+
+Wire formats for every OpenGame call are in MAKER_API; this table is
+the sequencing contract.
+
+| Step | OASIS side (Gemini) | OpenGame call | Rules |
+|---|---|---|---|
+| 1. Plan | `POST /plan` — LLM planner produces the brief/plan; persist the job in `data/maker/jobs.json` | none yet, or `create_plan` + `get_plan` to validate before preview (MAKER_API §4–§5) | The plan and tasks must exist and validate **before** the user sees the preview. Nothing is approved at this step. |
+| 2. Preview | Summary screen from the plan | `get_plan` (read-only) if Pattern B | Preview shows what will actually execute. No project files are written before approval. |
+| 3. Approval | `POST /plan/approve` after the user's explicit tap | none | `approve_task` may only run after this tap. `approvedBy: "oasis-user"` is an attestation by the OASIS backend, not a credential — trust comes from transport auth plus OASIS discipline. **Never** use the Studio `/api/games` auto-approve path for Maker (MAKER_API §11.3). |
+| 4. Execute | `POST /run` → `202`, job queued | `motion_maker_run` (Pattern A recommended, MAKER_API §5) with the approval attestation | One heavy run at a time on the OpenGame side; further runs queue. Do not blindly retry `motion_maker_run` on network error — a retry starts a second run (no idempotency key, no cancel in Phase 1). Check the job first. |
+| 5. Poll | `GET /jobs/:jobId` every 2 s; progress bar from `progress`/`step`/`message` | `motion_maker_job_status` | Progress is step-based and monotonic 0–100, not a time estimate; the runtime-validation step is the long one. Terminal states: `succeeded` / `failed` only — there is no `cancelled` in Phase 1. |
+| 6. Deliver | `GET /artifacts/:id/file` → Android download bridge (`ACTION_CREATE_DOCUMENT`, 120 s timeout) | `GET /motion-api/godot-archives/:archiveId/file` | Verify SHA-256 three ways before telling the user the download is good: job result `sha256` == `X-Archive-Sha256` header == hash of the saved file (MAKER_API §2). A mismatch is a failed delivery, not a success with a warning. |
+
+### Job-state ownership (read carefully)
+
+OpenGame job state is **in memory only**. If the OpenGame server
+restarts, `motion_maker_job_status` returns `404 NOT_FOUND` for runs
+that were queued, running, or finished. Therefore:
+
+- The OASIS job record (`data/maker/jobs.json`) is the durable source
+  of truth for the user-visible job. OpenGame status is a live view,
+  not the record.
+- A 404 after a restart does **not** prove the run failed; it proves
+  OpenGame lost the record. OASIS should surface "status unknown —
+  check the project/archive" rather than fabricating success or
+  failure, and must not auto-retry the run (the project may already
+  exist).
+- Persisting OpenGame-side job state is a known Phase 1 limitation
+  (§7), not a hidden behavior.
+
+### Timeout semantics
+
+`timeoutMs` (30 s–1.8 M ms, default 600 s) is checked between
+execution steps, not as a hard interrupt of a step already running;
+a single runtime-validation step can legitimately run ~250 s. Set
+the OASIS-side job timeout ≥ 300 s and treat OpenGame `TIMEOUT` as
+"deadline exceeded between steps", then read the job's final state
+before deciding anything.
+
+## 5. Approval and gate invariants (both sides)
+
+- Explicit user approval is required before any project mutation.
+  There is no auto-approval anywhere on the Maker path; six
+  regression tests guard this seam.
+- Approval binds to project, engine, plan revision, and task IDs.
+  OpenGame re-verifies approval (`get_plan`) immediately before
+  mutating; missing approval fails synchronously with
+  `409 GATE_REQUIRED` and writes nothing.
+- Known gap (documented, §7): approval binds task IDs, not a hash of
+  the brief/steps shown in preview. Until a plan-content hash is
+  added, the OASIS backend must not modify the brief between preview
+  and execute.
+- Error model is shared: `GATE_REQUIRED`/`PLAN_REVISION_CONFLICT`/
+  `APPROVAL_BINDING_MISMATCH`/`REQUEST_ID_CONFLICT` (409),
+  `VALIDATION_FAILED` (422), `LIMIT_EXCEEDED` (400, named limit),
+  `UNSUPPORTED` (400), `TIMEOUT` (504), `NOT_FOUND` (404). Full table
+  and gate-code mapping: MAKER_API §7. Raw `phase1/call` errors
+  outside the Maker tools may carry internal codes; the Maker
+  adapter maps its own surface to the shared model.
+
+## 6. Limits and unsupported input (Phase 1)
+
+Pre-checked before files are written (MAKER_API §8): ≤ 200 scene
+nodes, ≤ 8 MiB per brief-declared asset, ≤ 500 files, ≤ 256 MiB
+archive. Rejected as `UNSUPPORTED`: reference image (Phase 2),
+skeletal animation, OBJ/FBX, non-self-contained GLB, Godot
+multiplayer. Note the 8 MiB figure is the Maker brief pre-check;
+other OpenGame import paths accept larger assets — do not reuse the
+Maker limit as a global OpenGame limit.
+
+## 7. Known limitations and open mismatches
+
+Honest list; none of these are silently "handled":
+
+1. **OpenGame job state is in-memory** (see §4). Restart → 404.
+   Durable state is OASIS's job. Fix candidate: persist run records
+   OpenGame-side; not scheduled in Phase 1.
+2. **Approval not bound to plan content hash** (see §5). Fix
+   candidate: canonical brief/steps hash checked at execute;
+   additive field, no route/schema break.
+3. **No cancel, no idempotency key** for `motion_maker_run`.
+   Retry = new run. OASIS must guard retries itself.
+4. **Timeout is between-steps**, not a hard interrupt (see §4).
+5. **Remote mode unproven from the phone** (see §3). Bearer auth is
+   implemented and tested; reachability is not.
+6. **On-device GDExtension load proof still open**: the debug APK
+   with the ARM64 `.so` is built, verified locally, and runs on the
+   device (screenshot evidence), but logcat proof that the extension
+   actually loads was deferred by the user. Phase 3 APK delivery
+   must not claim more than this.
+7. **Web engine runs** succeed with project creation only — no
+   archive/SHA-256 delivery in Phase 1 (`archiveId`/`sha256` empty).
+   OASIS UI must not offer a ZIP download for web runs.
+8. **Full-suite flake OG-P2-010**: the browser playtest test has
+   timed out under load in three full-suite runs (passes isolated
+   every time). Run #9 is 1,920 tests — 1,899 pass / 0 fail /
+   21 skip **counting the group-01 re-run**; the main pass had that
+   one failure. It does not affect the Maker path, but "0 fail"
+   must always carry this note.
+
+If Gemini sends a new contract that disagrees with the implemented
+behavior above, the disagreement gets a four-part entry here
+(actual implementation / requested contract / impact / recommended
+solution) and OpenGame does not change to match an unproven
+assumption.
+
+## 8. Checklist for Gemini (GM-1..GM-5) with testable done-criteria
+
+1. **GM-1** Fix the callback-arity bug in `runBackendApi`
+   (`MainActivity.java`) and `callBackendJson` (`app.js`).
+   Done when: a Maker backend call from the app returns its real
+   response body (not undefined/empty) in an on-device log.
+2. **GM-2** Async Job Manager: durable `data/maker/jobs.json`, one
+   heavy job at a time, LLM Planner `POST /plan`, `approve`,
+   `run` (202), `jobs/:jobId`, `artifacts` endpoints.
+   Done when: killing and restarting the backend mid-job preserves
+   the job record and its last known state.
+3. **GM-3** 2 s polling in the UI + binary download bridge
+   `downloadMakerArtifact` (`ACTION_CREATE_DOCUMENT`, 120 s
+   timeout). Done when: a delivered ZIP saved via the bridge hashes
+   to the job's `sha256` on-device.
+4. **GM-4** `openMakerPage` UI: engine + dimension selection,
+   Preview Summary and Explicit Approval screens, polling progress,
+   Download Godot ZIP button. Done when: no path from prompt to
+   execute skips the approval tap, and failed jobs show as failed.
+5. **GM-5** Configure `OPENGAME_BASE_URL` and `OPENGAME_MCP_TOKEN`
+   in the OASIS backend (`config/vm.env`), with the `/motion-api/`
+   prefix and the same-token-value rule from §2.
+   Done when: the full flow — prompt → plan → preview → approval →
+   execute → validate (`runtime:false` locally) → ZIP download with
+   matching SHA-256 — is demonstrated from the phone, with
+   log/screenshot evidence returned for joint verification.
+
+## 9. References
+
+- Wire contract: [`OPENGAME_MAKER_API.md`](OPENGAME_MAKER_API.md)
+  (auth §1.3, archive §2, tools §3, sequence §4, patterns §5,
+  errors §7, limits §8, runtime §9, deployment §10,
+  reconciliation §11, implementation map §12).
+- Audit history: [`OPENGAME_OASIS_COMPATIBILITY.md`](OPENGAME_OASIS_COMPATIBILITY.md) §10.
+- Godot capability status: [`godot-adapter-mvp.md`](godot-adapter-mvp.md).
+- Gemini decisions: `Oasis_Maker_Integration_Decisions_0_xltk.md`
+  (2026-12-11, held by the user; not in this repo).

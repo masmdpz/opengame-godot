@@ -1,17 +1,17 @@
 # OpenGame Maker API — Final Contract for the OASIS Backend (Batch 11, Phase 1)
 
 > **Status:** Implemented and integration-tested on the OpenGame side.
-> **Date:** 2026-12-11. **OpenGame HEAD:** `7186060` (branch
+> **Date:** 2026-12-11. **OpenGame HEAD:** `42e82a2` plus the 2026-12-11 quality-overhaul patches (branch
 > `batch5/godot-3d-foundation`).
 > **Audience:** the OASIS backend adapter (`backend/maker/modules/opengame.js`,
 > Gemini-owned). This document is the OpenGame-side contract Gemini's
 > adapter calls against. It does not change any OASIS decision; where it
-> disagrees with the Gemini decisions document it says so explicitly (§10).
+> disagrees with the Gemini decisions document it says so explicitly (§11).
 >
 > **Sources:** the Gemini decisions document
 > (`Oasis_Maker_Integration_Decisions_0_xltk.md`, 2026-12-11, cited below as
 > "contract §N"); the audit in `docs/OPENGAME_OASIS_COMPATIBILITY.md`
-> (reconciliation §10, 2026-12-11); the three Batch 11 checks, OG-8
+> (reconciliation §11, 2026-12-11); the three Batch 11 checks, OG-8
 > measurements, and the end-to-end integration evidence (all 2026-12-11, in
 > the goal workspace `hidden_files/` — see §11). Every endpoint, field, code,
 > and limit below was read from the implementation files cited in §11, not
@@ -59,7 +59,7 @@ So, in full:
 | `POST /api/phase1/call` | `POST {OPENGAME_BASE_URL}/motion-api/phase1/call` |
 | `GET /api/godot-archives/:archiveId/file` | `GET {OPENGAME_BASE_URL}/motion-api/godot-archives/:archiveId/file` |
 
-This is a **contract correction / caller adjustment** (see §10.1), not a
+This is a **contract correction / caller adjustment** (see §11.1), not a
 code bug, and it was not changed unilaterally: the server behavior is
 shared by all motion routes, and changing it would affect Studio.
 
@@ -83,12 +83,12 @@ any body is read or any file is touched.
   { "success": false, "error": "MAKER_UNAUTHORIZED", "message": ... }`.
 
 Non-GET/HEAD requests must also carry an `Origin` header whose host
-equals the `Host` header (`server.ts:512, 534`), and the `Host` must be
+equals the `Host` header (`server.ts` handler), and the `Host` must be
 on the allowlist (loopback + `MOTION_ALLOWED_HOSTS` +
 `MOTION_PUBLIC_ORIGIN` hostname). For the OASIS backend this means
 sending `Origin: <OPENGAME_BASE_URL origin>` on every `POST`.
 
-**Two different credentials — do not mix them up (§10.2).** The token
+**Two different credentials — do not mix them up (§11.2).** The token
 accepted here is the **environment variable** `OPENGAME_MCP_TOKEN`. It is
 a different credential from the `om_mcp_*` tokens minted via
 `POST /motion-api/mcp/tokens` and stored hashed in
@@ -164,7 +164,7 @@ The SHA-256 is recomputed by streaming the file (never loaded into
 memory) from the same open descriptor that is sent, so the bytes
 delivered are exactly the bytes checksummed. The OASIS backend **must**
 verify `X-Archive-Sha256` against the `sha256` returned by the run
-result (§4.3) — in the integration evidence run all three matched
+result (job result `sha256`, §3.2) — in the integration evidence run all three matched
 (`ca47802fc6ae52b341e28fcf3d2aa5e3e21bd49846e7d32b8e9329db612b946c`).
 
 Errors (JSON body, shared error model §7):
@@ -174,6 +174,7 @@ Errors (JSON body, shared error model §7):
 | 401 | `MAKER_AUTH_NOT_CONFIGURED` / `MAKER_UNAUTHORIZED` | §1.3 |
 | 400 | `INVALID_ARCHIVE_ID` | Malformed archive id |
 | 404 | `NOT_FOUND` | No such archive |
+| 500 | `ARCHIVE_UNAVAILABLE` | Archive file exists but cannot be read; retry later, do not fabricate a download |
 
 Example:
 
@@ -189,7 +190,7 @@ Registered in `shared/mcp-profiles.json` (phase1 profile) and
 `shared/maker-tools.ts`; implemented in `gateway/maker-adapter.ts`.
 Both are called through `POST /motion-api/phase1/call` with the
 `motion_*` names below. The adapter never uses the `/api/games` REST
-routes (see §10.3).
+routes (see §11.3).
 
 ### 3.1 `motion_maker_run` — start a run
 
@@ -207,12 +208,12 @@ Input (`arguments`):
 | `plan` | object | exactly one of brief/plan | Planner output (`MakerExecutionPlan`) from `planMakerBrief`: `id`, `projectId`, `engine` (`godot`\|`web`), `subtype` (`2d`\|`3d`\|`web`), `tasks`, ordered `steps`. The adapter resolves the `{openGamePlanId}` / `{projectRevision}` gate placeholders itself. |
 | `openGamePlanId` | string | no | Existing OpenGame plan id when OASIS already called `create_plan` / `approve_task` itself through `phase1/call`; the adapter then only verifies approvals with `get_plan` and never approves anything itself. Must match `plan.openGamePlanId` when both are given, or the run fails with `APPROVAL_BINDING_MISMATCH` (409). |
 | `approval` | object | required when the adapter must approve itself | Explicit approval attestation: `approved` (boolean, **must be `true`**), `approvedBy` (string, **must be `"oasis-user"`** when the adapter runs `approve_task`), `approverNote` (string, max 500). When `openGamePlanId` is supplied the attestation is not required (the adapter only verifies) — but an explicit `approved: false` is still rejected with `GATE_REQUIRED` (409). |
-| `runtime` | boolean | no | Runtime validation for the `validate_project` step. Default: `true` when `OPENGAME_GODOT_BIN` is configured on this host, else `false` (see §8). An explicit value always wins over the plan's baked flag, because the plan may have been built for a different host. |
-| `timeoutMs` | integer | no | Overall run deadline, 30,000–1,800,000 ms; default **600,000 ms (10 min)**. Exceeding it fails the run with `TIMEOUT` (504). OG-8 recommends a job timeout ≥ 300 s (§8). |
+| `runtime` | boolean | no | Runtime validation for the `validate_project` step. Default: `true` when `OPENGAME_GODOT_BIN` is configured on this host, else `false` (see §9). An explicit value always wins over the plan's baked flag, because the plan may have been built for a different host. |
+| `timeoutMs` | integer | no | Overall run deadline, 30,000–1,800,000 ms; default **600,000 ms (10 min)**. Exceeding it fails the run with `TIMEOUT` (504). OG-8 recommends a job timeout ≥ 300 s (§9). |
 
 Success response (HTTP 200, immediate — the run has only been queued).
 The `job` is the full `MakerJob` (§3.2), initially `status: "queued"`,
-`progress: 0`, `step: "create_plan"`,
+`progress: 0`, `step: "queued"`,
 `message: "Maker run queued; waiting for an execution slot."`:
 
 ```json
@@ -225,7 +226,7 @@ The `job` is the full `MakerJob` (§3.2), initially `status: "queued"`,
     "kind": "execute",
     "status": "queued",
     "progress": 0,
-    "step": "create_plan",
+    "step": "queued",
     "message": "Maker run queued; waiting for an execution slot.",
     "result": null,
     "error": null,
@@ -338,22 +339,31 @@ Field semantics:
   one 2 s poll interval, so polling may jump e.g. 0% → 85% — that is a
   polling-granularity artifact, not a skipped step; the archive contents
   prove the steps ran.
-- `step`: the active step label — `verify_approval`, `create_plan`,
+- `step`: the active step label — `queued`, `verify_approval`, `create_plan`,
   `approve_task`, or a tool/task label from the plan steps
   (`create_project`, `import_asset`, `apply_template`, `build_scene` /
   `build_scene_3d`, `write_files`, `validate_project`,
   `export_archive`, `create_game` for web).
 - `result`: present only on `succeeded`. `runtime` is the
   `validate_project` `runtime.status`: `passed` | `not_requested` |
-  `skipped` | `unavailable` | `failed` | `timed_out` (§8).
+  `skipped` | `unavailable` | `failed` | `timed_out` (§9).
   `runtimeRequested` records whether runtime validation was requested.
 - `error`: present only on `failed`, in the shared error model
   (`{ "error", "message", "details"? }`, §7).
-- Unknown `runId` → **404 `NOT_FOUND`**.
+- Unknown `runId` → **404 `NOT_FOUND`**. Run records are held **in
+  memory only**: a server restart loses them, terminal records are
+  evicted after 1 hour (at most 128 kept), and at most 16 runs may be
+  queued+running at once (further `motion_maker_run` calls fail with
+  `LIMIT_EXCEEDED`, HTTP 429, before anything is written). The OASIS
+  job record is the durable source of truth; a 404 after a restart
+  means "status unknown", not "run failed" — do not auto-retry.
+- `timeoutMs` is measured from when the run starts executing (not
+  from enqueue) and is checked between steps plus once after the
+  final step; it does not interrupt a step already running.
 
 Poll every **2 s** until a terminal status (`succeeded` / `failed`).
 Do not poll faster; do not treat a single `running` snapshot as a stall
-— runtime validation alone takes a median 16.1 s on the VM (§8).
+— runtime validation alone takes a median 16.1 s on the VM (§9).
 
 ## 4. Full tool sequence per run (with gate fields)
 
@@ -374,7 +384,7 @@ each task so the next chained task's dependency is satisfied.
 | 7 | `motion_godot_apply_template` (optional, OG-4) | One allowlisted `godot-templates/*.gd` / `*.gdshader` file (35 templates), copied byte-for-byte, recorded with SHA-256. A target holding different content is refused, not overwritten. |
 | 8 | `motion_godot_build_scene` (2D) or `motion_godot_build_scene_3d` (3D) | Structured scene from the planner output, ≤ 200 child nodes. |
 | 9 | `motion_godot_write_files` | Scripts and other text files (≤ 8 MiB per file/batch). |
-| 10 | `motion_godot_validate_project` | `runtime: true` only when a Godot binary is available on the host, else `runtime: false` (§8). |
+| 10 | `motion_godot_validate_project` | `runtime: true` only when a Godot binary is available on the host, else `runtime: false` (§9). |
 | 11 | `motion_godot_export_archive` | Returns `{ archiveId, sha256 }` (archive ≤ 256 MiB). Download via §2. |
 
 Web path (`engine: "web"`): steps 5–11 are replaced by
@@ -407,7 +417,7 @@ Godot archive route).
 credential: anyone able to call `phase1/call` can write any value.
 Trust rests on transport (§1.3: loopback or Bearer `OPENGAME_MCP_TOKEN`)
 plus the OASIS backend's obligation to call `approve_task` only after
-the user taps **Setujui & Jalankan** (contract §8). The adapter never
+the user taps **Setujui & Jalankan** (contract §9). The adapter never
 auto-approves a Maker run.
 
 ## 5. Calling patterns
@@ -522,7 +532,7 @@ Asset formats: PNG / JPEG / WebP / WAV / Ogg / **GLB only**.
 external `.bin` or texture fails). Imported-model children are not
 editable and scripts cannot attach to `ImportedModel3D`.
 
-**`UNSUPPORTED` in Phase 1** (contract §10, planner + adapter):
+**`UNSUPPORTED` in Phase 1** (planner + adapter):
 reference images (`referenceImage` non-null → 400); skeletal animation
 (`Skeleton3D`, skinning, retargeting); multi-file glTF / OBJ / FBX /
 non-GLB meshes; 2D animations & TileMap authoring; Godot multiplayer
@@ -594,7 +604,7 @@ Consequences for OASIS:
    the 13 ms VM figure is the nearest proxy, not a phone prediction.
    Re-measure on the HP before setting any Termux timeout/expectation.
    Runtime validation on the HP is impossible today (no native Godot
-   binary in Termux, §10.4) — that is why Termux mode is
+   binary in Termux, §11.4) — that is why Termux mode is
    `runtime: false`.
 
 Runtime validation does **not** prove gameplay quality, visual output,
@@ -634,7 +644,7 @@ Contract §5.2 writes `POST /api/phase1/call` and
 `/motion-api/` prefix (`server.ts:545, 569, 1332, 1240`); a bare `/api/`
 call returns 503 from the Studio fallback proxy. **Action for Gemini:**
 call the `/motion-api/…` paths, or correct contract §5.2. Recorded in
-the audit reconciliation (§10) and in the integration evidence (§5);
+the audit reconciliation (§11) and in the integration evidence (§5);
 not changed unilaterally.
 
 ### 11.2 Two different tokens (§1.3)
