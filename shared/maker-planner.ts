@@ -63,6 +63,9 @@
 
 import { createHash } from 'node:crypto';
 import { gameGenres, gameSettings, gameStyles } from './game-contract.ts';
+import { MAKER_APPROVED_BY } from './maker-tools.ts';
+
+export { MAKER_APPROVED_BY };
 
 /** Maximum child nodes per scene (2D and 3D builders). */
 export const MAKER_MAX_SCENE_NODES = 200;
@@ -96,8 +99,6 @@ export const PROJECT_REVISION_PLACEHOLDER = '{projectRevision}';
 
 /** Plan revision the planner always emits (first revision of a new plan). */
 export const MAKER_PLAN_REVISION = 1;
-/** Approval attestation recorded on every approve_task step. */
-export const MAKER_APPROVED_BY = 'oasis-user';
 
 /** 2D node types accepted by motion_godot_build_scene. */
 export const MAKER_GODOT_2D_NODE_TYPES = new Set([

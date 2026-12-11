@@ -10,7 +10,10 @@
 // step structures that the adapter validates in code (shared/maker-planner
 // limit pre-check, approval attestation, get_plan verification) instead
 // of in the transport schema.
-import { MAKER_APPROVED_BY } from './maker-planner.ts';
+/** Approval attestation recorded on every approve_task step. Defined here
+ * (browser-safe schema module) so Studio bundling never pulls the
+ * Node-only maker-planner into the browser graph. */
+export const MAKER_APPROVED_BY = 'oasis-user';
 
 const writes = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const reads = { readOnlyHint: true, openWorldHint: false };
