@@ -1441,11 +1441,13 @@
   color: var(--motion-muted);
 }
 
-.om-sa-tool-row[data-retried] .om-sa-tool-status {
+.om-sa-tool-row[data-retried] .om-sa-tool-status,
+.om-sa-tool-row[data-continued] .om-sa-tool-status {
   color: var(--motion-muted);
 }
 
-.om-sa-tool-row[data-retried] .om-sa-tool-label {
+.om-sa-tool-row[data-retried] .om-sa-tool-label,
+.om-sa-tool-row[data-continued] .om-sa-tool-label {
   color: var(--motion-muted);
   font-weight: var(--motion-weight-regular);
 }

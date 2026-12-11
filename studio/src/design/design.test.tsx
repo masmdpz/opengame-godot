@@ -627,6 +627,44 @@ describe('DesignProjectEditor', () => {
     expect(opened).toEqual([projectId]);
   });
 
+  it('shows a load error with retry instead of a false empty state, distinguishes empty search, and confirms permanent delete', async () => {
+    const list = vi.spyOn(designClient, 'listProjects')
+      .mockRejectedValueOnce(new Error('Design service unavailable'))
+      .mockResolvedValue({ projects: [mockProject] } as never);
+    vi.spyOn(designClient, 'detectEditors').mockResolvedValue({ editors: [] });
+    const deleteSpy = vi.spyOn(designClient, 'deleteProject').mockResolvedValue({ deletedId: projectId });
+    await act(async () => {
+      root.render(<I18nProvider><DesignProjectList onOpen={() => {}} /></I18nProvider>);
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Design service unavailable');
+    expect(container.textContent).not.toContain('No design projects yet');
+    const retryBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('Retry'));
+    await act(async () => { retryBtn!.click(); });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Test Prototype');
+
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zzzz');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.textContent).toContain("No results for 'zzzz'");
+    const clearBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Clear search');
+    await act(async () => { clearBtn!.click(); });
+    expect(container.textContent).toContain('Test Prototype');
+
+    const trashBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Trash');
+    await act(async () => { trashBtn!.click(); });
+    const deleteBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Delete');
+    await act(async () => { deleteBtn!.click(); });
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Delete permanently?');
+    expect(document.body.textContent).toContain('Test Prototype');
+    const confirmBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Delete permanently');
+    await act(async () => { confirmBtn!.click(); });
+    expect(deleteSpy).toHaveBeenCalledWith(projectId);
+  });
+
   it('sandboxes Presenter popup iframe and escapes title and speaker notes', () => {
     const html = buildPresenterPopupHtml(
       'Deck </title><script>alert(1)</script>',

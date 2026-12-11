@@ -656,7 +656,7 @@ it('renders Super Agent empty home, opens Resource Picker, and applies selected 
   expect(container.querySelector('.om-sa-home canvas')).toBeNull();
   expect(container.querySelector('.om-sa-home')?.textContent).not.toContain('My creations');
   expect([...container.querySelectorAll('.om-sa-starter-card strong')].map(node => node.textContent)).toEqual([
-    'Anyone can build games that earn.', 'Design Studio', 'Make a video', 'Create slides', 'Explore more',
+    'Build a playable game from a prompt', 'Design Studio', 'Make a video', 'Create slides', 'More creation tools',
   ]);
 
   // No standalone Resources entry button in the stream header
@@ -1329,7 +1329,7 @@ it('suspends active viewer iframes when inactive, uses throttled thumb previews 
     await flush();
 
     const moreBtn = [...document.querySelectorAll('button')].find(
-      b => b.textContent?.includes('Explore more'),
+      b => b.textContent?.includes('More creation tools'),
     )!;
     await act(async () => moreBtn.click());
     await flush();
@@ -1837,7 +1837,7 @@ it('opens clickable Markdown files and web links from Reasoning & Assistant in r
   expect(container.querySelector('.om-sa-deliverables')).toBeNull();
 });
 
-it('enters pure Coding mode from Explore more and renders sidebar/header intent icons', async () => {
+it('enters pure Coding mode from More creation tools and renders sidebar/header intent icons', async () => {
   const createdId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
   let capturedTurnBody: Record<string, any> | null = null;
 
@@ -5631,7 +5631,7 @@ it('submits HTML Design Website clone with Reference URL, attached template, and
   expect(container.querySelector('.om-sa-user-bubble')?.textContent).toBe('Rebuild pricing comparison section');
 });
 
-it('preserves legacy website/deck/image requested modes, Explore more shortcuts, and design-template handoffs inside Design Studio', async () => {
+it('preserves legacy website/deck/image requested modes, More creation tools shortcuts, and design-template handoffs inside Design Studio', async () => {
   setupDesignStudioMocks();
   const flushMore = async () => {
     await flush();
@@ -5698,7 +5698,7 @@ it('preserves legacy website/deck/image requested modes, Explore more shortcuts,
   expect(getComposerEditor(container).textContent).toContain('Customize 3D Shader Stage');
 });
 
-it('opens Design Studio Image design from Explore more -> Generate image', async () => {
+it('opens Design Studio Image design from More creation tools -> Generate image', async () => {
   setupDesignStudioMocks();
   const flushMore = async () => {
     await flush();
@@ -7719,9 +7719,9 @@ it('keeps Motion graphics inside video creation and separates its templates from
   });
   await flushMore();
 
-  // 1) Create audio is tucked inside Explore more
+  // 1) Create audio is tucked inside More creation tools
   const moreBtn = [...container.querySelectorAll('.om-sa-starter-card')].find(
-    el => el.textContent?.includes('Explore more'),
+    el => el.textContent?.includes('More creation tools'),
   ) as HTMLButtonElement;
   await act(async () => moreBtn.click());
   await flush();
@@ -8036,7 +8036,7 @@ it('embeds Motion Studio Editor in Super Agent without remounting on revision up
   }
 });
 
-it('enters Slide deck from primary Create slides card and Document from Explore more', async () => {
+it('enters Slide deck from primary Create slides card and Document from More creation tools', async () => {
   setupDesignStudioMocks();
   const flushMore = async () => {
     await flush();
@@ -8078,7 +8078,7 @@ it('enters Slide deck from primary Create slides card and Document from Explore 
   await act(async () => container.querySelector<HTMLButtonElement>('.om-sa-chip-remove[aria-label="Clear mode"]')?.click());
   await flushMore();
 
-  // 2) Explore more -> Document -> Design Studio Document module + A4 Portrait pill + scaffold
+  // 2) More creation tools -> Document -> Design Studio Document module + A4 Portrait pill + scaffold
   const moreBtn = container.querySelector<HTMLButtonElement>('.om-sa-starter-card-more')!;
   await act(async () => moreBtn.click());
   await flushMore();

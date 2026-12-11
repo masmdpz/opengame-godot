@@ -85,7 +85,9 @@
     "Example brief": "示例简报",
     "Type @ to mention templates or skills": "输入 @ 引用模板、技能或提示词",
     "Mention template or skill": "引用模板或技能",
-    "Use Brand Kit": "应用品牌包"
+    "Use Brand Kit": "应用品牌包",
+    "No results for '{query}'": "没有“{query}”的结果",
+    "No design projects match this filter.": "没有符合此筛选条件的设计项目。"
   },
   "ja": {
     "Prototype": "プロトタイプ",
@@ -160,7 +162,9 @@
     "Example brief": "ブリーフ例",
     "Type @ to mention templates or skills": "@を入力してテンプレートやスキルを参照",
     "Mention template or skill": "テンプレート・スキルを参照",
-    "Use Brand Kit": "Brand Kit を適用"
+    "Use Brand Kit": "Brand Kit を適用",
+    "No results for '{query}'": "「{query}」の結果はありません",
+    "No design projects match this filter.": "このフィルターに一致するデザインプロジェクトはありません。"
   },
   "ko": {
     "Prototype": "프로토타입",
@@ -235,7 +239,9 @@
     "Example brief": "예시 브리프",
     "Type @ to mention templates or skills": "@를 입력해 템플릿이나 스킬을 멘션하세요",
     "Mention template or skill": "템플릿 또는 스킬 멘션",
-    "Use Brand Kit": "Brand Kit 적용"
+    "Use Brand Kit": "Brand Kit 적용",
+    "No results for '{query}'": "'{query}'에 대한 결과가 없습니다",
+    "No design projects match this filter.": "이 필터와 일치하는 디자인 프로젝트가 없습니다."
   },
   "de": {
     "Prototype": "Prototyp",
@@ -310,7 +316,9 @@
     "Example brief": "Beispiel-Briefing",
     "Type @ to mention templates or skills": "@ tippen, um Vorlagen oder Skills zu erwähnen",
     "Mention template or skill": "Vorlage oder Skill erwähnen",
-    "Use Brand Kit": "Brand Kit nutzen"
+    "Use Brand Kit": "Brand Kit nutzen",
+    "No results for '{query}'": "Keine Ergebnisse für „{query}“",
+    "No design projects match this filter.": "Keine Designprojekte entsprechen diesem Filter."
   },
   "fr": {
     "Prototype": "Prototype",
@@ -385,7 +393,9 @@
     "Example brief": "Exemple de brief",
     "Type @ to mention templates or skills": "Tapez @ pour mentionner des modèles ou compétences",
     "Mention template or skill": "Mentionner un modèle ou une compétence",
-    "Use Brand Kit": "Utiliser le Brand Kit"
+    "Use Brand Kit": "Utiliser le Brand Kit",
+    "No results for '{query}'": "Aucun résultat pour « {query} »",
+    "No design projects match this filter.": "Aucun projet de design ne correspond à ce filtre."
   },
   "ru": {
     "Prototype": "Прототип",
@@ -460,7 +470,9 @@
     "Example brief": "Пример брифа",
     "Type @ to mention templates or skills": "Введите @, чтобы упомянуть шаблоны или навыки",
     "Mention template or skill": "Упомянуть шаблон или навык",
-    "Use Brand Kit": "Применить Brand Kit"
+    "Use Brand Kit": "Применить Brand Kit",
+    "No results for '{query}'": "Нет результатов по запросу «{query}»",
+    "No design projects match this filter.": "Нет дизайн-проектов, соответствующих этому фильтру."
   },
   "es": {
     "Prototype": "Prototipo",
@@ -535,7 +547,9 @@
     "Example brief": "Brief de ejemplo",
     "Type @ to mention templates or skills": "Escribe @ para mencionar plantillas o habilidades",
     "Mention template or skill": "Mencionar plantilla o habilidad",
-    "Use Brand Kit": "Usar Brand Kit"
+    "Use Brand Kit": "Usar Brand Kit",
+    "No results for '{query}'": "Sin resultados para «{query}»",
+    "No design projects match this filter.": "Ningún proyecto de diseño coincide con este filtro."
   },
   "pt-BR": {
     "Prototype": "Protótipo",
@@ -610,7 +624,9 @@
     "Example brief": "Exemplo de briefing",
     "Type @ to mention templates or skills": "Digite @ para mencionar modelos ou skills",
     "Mention template or skill": "Mencionar modelo ou skill",
-    "Use Brand Kit": "Usar Brand Kit"
+    "Use Brand Kit": "Usar Brand Kit",
+    "No results for '{query}'": "Nenhum resultado para “{query}”",
+    "No design projects match this filter.": "Nenhum projeto de design corresponde a este filtro."
   },
   "it": {
     "Prototype": "Prototipo",
@@ -685,7 +701,9 @@
     "Example brief": "Esempio di brief",
     "Type @ to mention templates or skills": "Digita @ per menzionare modelli o skill",
     "Mention template or skill": "Menziona modello o skill",
-    "Use Brand Kit": "Usa Brand Kit"
+    "Use Brand Kit": "Usa Brand Kit",
+    "No results for '{query}'": "Nessun risultato per “{query}”",
+    "No design projects match this filter.": "Nessun progetto di design corrisponde a questo filtro."
   },
   "tr": {
     "Prototype": "Prototip",
@@ -760,6 +778,8 @@
     "Example brief": "Örnek özet",
     "Type @ to mention templates or skills": "Şablon veya beceri eklemek için @ yazın",
     "Mention template or skill": "Şablon veya beceri ekle",
-    "Use Brand Kit": "Brand Kit kullan"
+    "Use Brand Kit": "Brand Kit kullan",
+    "No results for '{query}'": "“{query}” için sonuç yok",
+    "No design projects match this filter.": "Bu filtreyle eşleşen tasarım projesi yok."
   }
 }

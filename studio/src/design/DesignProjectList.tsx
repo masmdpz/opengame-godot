@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Dialog } from '@base-ui/react/dialog';
 import { Popover } from '@base-ui/react/popover';
 import { Button } from 'open-design-ui/button';
 import { RemixIcon } from '../../../packages/design-system/react/RemixIcons';
@@ -32,6 +33,9 @@ export function DesignProjectList({
   const [projects, setProjects] = useState<DesignProject[]>([]);
   const [editors, setEditors] = useState<DesignEditorApp[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<DesignProject | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [query, setQuery] = useState('');
   const [filterScenario, setFilterScenario] = useState<string>(scenario ?? 'all');
   const [trashed, setTrashed] = useState(false);
@@ -45,12 +49,15 @@ export function DesignProjectList({
     try {
       const res = await designClient.listProjects({ scenario, trashed });
       if (Array.isArray(res?.projects)) setProjects(res.projects);
+      setLoadError(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('Could not load design projects'), 'error', 'feedback');
+      // Keep the failure in the reserved content area with a retry action
+      // instead of falling through to a misleading empty state.
+      setLoadError(err instanceof Error ? err.message : t('Could not load design projects'));
     } finally {
       setLoading(false);
     }
-  }, [scenario, trashed, showToast, t]);
+  }, [scenario, trashed, t]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -129,20 +136,25 @@ export function DesignProjectList({
     }
   };
 
-  const handleDelete = async (project: DesignProject) => {
+  const confirmDelete = async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
     try {
-      await designClient.deleteProject(project.id);
+      await designClient.deleteProject(pendingDelete.id);
+      setPendingDelete(null);
       showToast(t('Project permanently deleted'), 'info', 'feedback');
       await load();
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('Could not delete project'), 'error', 'feedback');
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleExport = async (project: DesignProject, format: 'zip' | 'open-design') => {
     try {
       const filename = await designClient.downloadExport(project.id, { format });
-      showToast(t('Exported {filename}', { filename }), 'info', 'feedback');
+      showToast(t('Download started: {name}', { name: filename }), 'info', 'feedback');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('Export failed'), 'error', 'feedback');
     }
@@ -228,13 +240,36 @@ export function DesignProjectList({
         </div>
       )}
 
+      {!loading && loadError && projects.length > 0 && (
+        <div className="om-design-item-card" role="alert" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <p className="om-design-muted" style={{ margin: 0 }}>{loadError}</p>
+          <Button type="button" size="sm" variant="secondary" icon={<RemixIcon name="refresh-line" size={14} />} onClick={() => void load()}>
+            {t('Retry')}
+          </Button>
+        </div>
+      )}
       {loading ? (
         <div className="om-design-muted">{t('Loading design projects…')}</div>
+      ) : loadError && projects.length === 0 ? (
+        <div className="om-design-item-card" role="alert" style={{ padding: 28, alignItems: 'center', textAlign: 'center' }}>
+          <RemixIcon name="error-warning-line" size={28} />
+          <p className="om-design-muted" style={{ margin: 0 }}>{loadError}</p>
+          <Button type="button" size="sm" variant="secondary" icon={<RemixIcon name="refresh-line" size={14} />} onClick={() => void load()}>
+            {t('Retry')}
+          </Button>
+        </div>
       ) : filtered.length === 0 ? (
         <div className="om-design-item-card" style={{ padding: 28, alignItems: 'center', textAlign: 'center' }}>
           <p className="om-design-muted" style={{ margin: 0 }}>
-            {trashed ? t('Trash is empty.') : t('No design projects yet. Create one, import an Open Design ZIP, or send a brief to your MCP Agent.')}
+            {query.trim()
+              ? t("No results for '{query}'", { query: query.trim() })
+              : projects.length > 0
+                ? t('No design projects match this filter.')
+                : trashed ? t('Trash is empty.') : t('No design projects yet. Create one, import an Open Design ZIP, or send a brief to your MCP Agent.')}
           </p>
+          {query.trim() && (
+            <Button type="button" size="sm" variant="secondary" onClick={() => setQuery('')}>{t('Clear search')}</Button>
+          )}
         </div>
       ) : (
         <div className="om-design-grid">
@@ -272,7 +307,7 @@ export function DesignProjectList({
                     {trashed ? (
                       <>
                         <Button type="button" size="sm" variant="secondary" onClick={() => void handleRestore(project)}>{t('Restore')}</Button>
-                        <Button type="button" size="sm" variant="danger" onClick={() => void handleDelete(project)}>{t('Delete')}</Button>
+                        <Button type="button" size="sm" variant="danger" onClick={() => setPendingDelete(project)}>{t('Delete')}</Button>
                       </>
                     ) : (
                       <>
@@ -316,6 +351,25 @@ export function DesignProjectList({
           })}
         </div>
       )}
+      <Dialog.Root open={Boolean(pendingDelete)} onOpenChange={open => { if (!open && !deleting) setPendingDelete(null); }}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="om-design-dialog-backdrop" />
+          <Dialog.Popup className="om-design-dialog-popup" style={{ width: 'min(420px, 92vw)' }} aria-label={t('Delete permanently?')}>
+            {pendingDelete && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <Dialog.Title style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{t('Delete permanently?')}</Dialog.Title>
+                <p className="om-design-muted" style={{ margin: 0 }}>
+                  {t('This permanently deletes “{title}” and its local files.', { title: pendingDelete.title })}
+                </p>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <Button type="button" size="sm" variant="ghost" disabled={deleting} onClick={() => setPendingDelete(null)}>{t('Cancel')}</Button>
+                  <Button type="button" size="sm" variant="danger" loading={deleting} onClick={() => void confirmDelete()}>{t('Delete permanently')}</Button>
+                </div>
+              </div>
+            )}
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
       <StudioToastViewport {...toast} />
     </div>
   );

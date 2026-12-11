@@ -428,12 +428,14 @@ describe('ExecutionTimeline creator-first progressive disclosure', () => {
     expect(prepGroups).toHaveLength(1);
     expect(prepGroups[0].textContent).toContain('21 项检查');
 
-    // Expand prep group: retried arg errors are quiet (never red), memory probe sanitized, counts localized
+    // Expand prep group: failed prep calls without a same-tool retry are labeled honestly as continued-without, memory probe sanitized, counts localized
     const prepTrigger = prepGroups[0].querySelector<HTMLButtonElement>('.om-sa-prep-group-trigger')!;
     await act(async () => prepTrigger.click());
-    expect(container.querySelectorAll('.om-sa-tool-status[data-status="failed"]')).toHaveLength(0);
-    expect(container.querySelectorAll('.om-sa-tool-row[data-retried="true"]')).toHaveLength(4);
-    expect(container.textContent).toContain('已自动调整参数重试');
+    expect(container.querySelectorAll('.om-sa-tool-status[data-status="failed"]')).toHaveLength(4);
+    expect(container.querySelectorAll('.om-sa-tool-row[data-retried="true"]')).toHaveLength(0);
+    expect(container.querySelectorAll('.om-sa-tool-row[data-continued="true"]')).toHaveLength(4);
+    expect(container.textContent).toContain('失败，已跳过并继续');
+    expect(container.textContent).not.toContain('已自动调整参数重试');
     expect(container.textContent).toContain('已检索本地上下文记忆');
     expect(container.textContent).toContain('14 项能力');
     expect(container.textContent).not.toContain('14 capability(s)');

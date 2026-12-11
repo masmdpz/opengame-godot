@@ -428,7 +428,7 @@ export function ArtifactDeliverableCard({
         `/motion-api/games/${encodeURIComponent(artifact.projectId)}/export`,
         fallback,
       );
-      onNotify?.(t('Exported {name}', { name: filename }), 'info');
+      onNotify?.(t('Download started: {name}', { name: filename }), 'info');
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Export failed'), 'error');
     } finally {
@@ -445,7 +445,7 @@ export function ArtifactDeliverableCard({
         format,
         filePath: artifact.entry ?? null,
       });
-      onNotify?.(t('Exported {name}', { name: filename }), 'info');
+      onNotify?.(t('Download started: {name}', { name: filename }), 'info');
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Export failed'), 'error');
     } finally {
@@ -458,7 +458,7 @@ export function ArtifactDeliverableCard({
     setExportBusy(true);
     try {
       const filename = await triggerFetchDownload(url, fallbackName);
-      onNotify?.(t('Downloaded {name}', { name: filename }), 'info');
+      onNotify?.(t('Download started: {name}', { name: filename }), 'info');
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Download failed'), 'error');
     } finally {
@@ -901,7 +901,7 @@ export function SupportingAssetRow({
     try {
       const ext = artifact.kind === 'asset-video' ? 'mp4' : artifact.kind === 'asset-audio' ? 'mp3' : 'png';
       const filename = await triggerFetchDownload(mediaDownloadUrl, `${safeFilenameSlug(artifact.title, artifact.id)}.${ext}`);
-      onNotify?.(t('Downloaded {name}', { name: filename }), 'info');
+      onNotify?.(t('Download started: {name}', { name: filename }), 'info');
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : t('Download failed'), 'error');
     } finally {

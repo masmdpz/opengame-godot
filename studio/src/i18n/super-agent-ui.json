@@ -1192,7 +1192,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "可直接添加支持的素材，也可让 Agent 下载所选素材。",
     "Opened game asset catalog": "已打开游戏素材库",
     "Searched game assets": "已搜索游戏素材",
-    "Downloaded game asset": "已下载游戏素材"
+    "Downloaded game asset": "已下载游戏素材",
+    "Failed, continued without it": "失败，已跳过并继续",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "用一句提示词{highlightStart}打造可玩的游戏{highlightEnd}",
+    "Describe it, review the plan, and play the result": "描述想法，查看计划，然后试玩结果",
+    "More creation tools": "更多创作工具",
+    "Research, documents, images, websites, audio, and code": "研究、文档、图片、网站、音频和代码",
+    "Download started: {name}": "已开始下载：{name}"
   },
   "ja": {
     "Game asset catalog": "ゲーム素材カタログ",
@@ -2387,7 +2393,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "対応する素材を直接追加するか、Agent にダウンロードを依頼できます。",
     "Opened game asset catalog": "ゲーム素材カタログを開きました",
     "Searched game assets": "ゲーム素材を検索しました",
-    "Downloaded game asset": "ゲーム素材をダウンロードしました"
+    "Downloaded game asset": "ゲーム素材をダウンロードしました",
+    "Failed, continued without it": "失敗しましたが、スキップして続行しました",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "プロンプトから{highlightStart}遊べるゲーム{highlightEnd}を作る",
+    "Describe it, review the plan, and play the result": "説明して、計画を確認し、結果をプレイ",
+    "More creation tools": "その他の作成ツール",
+    "Research, documents, images, websites, audio, and code": "リサーチ、ドキュメント、画像、ウェブサイト、音声、コード",
+    "Download started: {name}": "ダウンロードを開始しました：{name}"
   },
   "ko": {
     "Game asset catalog": "게임 에셋 카탈로그",
@@ -3582,7 +3594,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "지원되는 에셋을 바로 추가하거나 Agent에게 다운로드를 요청하세요.",
     "Opened game asset catalog": "게임 에셋 카탈로그를 열었습니다",
     "Searched game assets": "게임 에셋을 검색했습니다",
-    "Downloaded game asset": "게임 에셋을 다운로드했습니다"
+    "Downloaded game asset": "게임 에셋을 다운로드했습니다",
+    "Failed, continued without it": "실패했지만 건너뛰고 계속했습니다",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "프롬프트로 {highlightStart}플레이 가능한 게임{highlightEnd} 만들기",
+    "Describe it, review the plan, and play the result": "설명하고, 계획을 검토한 뒤, 결과를 플레이하세요",
+    "More creation tools": "더 많은 제작 도구",
+    "Research, documents, images, websites, audio, and code": "리서치, 문서, 이미지, 웹사이트, 오디오, 코드",
+    "Download started: {name}": "다운로드 시작: {name}"
   },
   "de": {
     "Game asset catalog": "Spielasset-Katalog",
@@ -4780,7 +4798,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "Unterstützte Assets direkt hinzufügen oder den Agent um den Download bitten.",
     "Opened game asset catalog": "Spielasset-Katalog geöffnet",
     "Searched game assets": "Spielassets gesucht",
-    "Downloaded game asset": "Spielasset heruntergeladen"
+    "Downloaded game asset": "Spielasset heruntergeladen",
+    "Failed, continued without it": "Fehlgeschlagen, ohne diesen Schritt fortgefahren",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "Aus einem Prompt ein {highlightStart}spielbares Spiel{highlightEnd} bauen",
+    "Describe it, review the plan, and play the result": "Beschreiben, Plan prüfen und das Ergebnis spielen",
+    "More creation tools": "Weitere Erstellungstools",
+    "Research, documents, images, websites, audio, and code": "Recherche, Dokumente, Bilder, Websites, Audio und Code",
+    "Download started: {name}": "Download gestartet: {name}"
   },
   "fr": {
     "Game asset catalog": "Catalogue de ressources de jeu",
@@ -5978,7 +6002,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "Ajoutez directement une ressource compatible ou demandez à l’Agent de la télécharger.",
     "Opened game asset catalog": "Catalogue de ressources de jeu ouvert",
     "Searched game assets": "Ressources de jeu recherchées",
-    "Downloaded game asset": "Ressource de jeu téléchargée"
+    "Downloaded game asset": "Ressource de jeu téléchargée",
+    "Failed, continued without it": "Échec, poursuite sans cette étape",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "Créez un {highlightStart}jeu jouable{highlightEnd} à partir d'un prompt",
+    "Describe it, review the plan, and play the result": "Décrivez-le, vérifiez le plan, puis jouez au résultat",
+    "More creation tools": "Plus d'outils de création",
+    "Research, documents, images, websites, audio, and code": "Recherche, documents, images, sites web, audio et code",
+    "Download started: {name}": "Téléchargement démarré : {name}"
   },
   "ru": {
     "Game asset catalog": "Каталог игровых ресурсов",
@@ -7178,7 +7208,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "Добавьте поддерживаемый ресурс напрямую или попросите Агента скачать его.",
     "Opened game asset catalog": "Каталог игровых ресурсов открыт",
     "Searched game assets": "Выполнен поиск игровых ресурсов",
-    "Downloaded game asset": "Игровой ресурс скачан"
+    "Downloaded game asset": "Игровой ресурс скачан",
+    "Failed, continued without it": "Не удалось, продолжено без этого шага",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "Создайте {highlightStart}играбельную игру{highlightEnd} по текстовому запросу",
+    "Describe it, review the plan, and play the result": "Опишите, проверьте план и играйте в результат",
+    "More creation tools": "Другие инструменты создания",
+    "Research, documents, images, websites, audio, and code": "Исследования, документы, изображения, сайты, аудио и код",
+    "Download started: {name}": "Загрузка началась: {name}"
   },
   "es": {
     "Game asset catalog": "Catálogo de recursos de juego",
@@ -8376,7 +8412,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "Añade directamente los recursos compatibles o pide al Agente que descargue un recurso.",
     "Opened game asset catalog": "Catálogo de recursos de juego abierto",
     "Searched game assets": "Recursos de juego buscados",
-    "Downloaded game asset": "Recurso de juego descargado"
+    "Downloaded game asset": "Recurso de juego descargado",
+    "Failed, continued without it": "Falló; se continuó sin este paso",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "Crea un {highlightStart}juego jugable{highlightEnd} desde un prompt",
+    "Describe it, review the plan, and play the result": "Descríbelo, revisa el plan y juega el resultado",
+    "More creation tools": "Más herramientas de creación",
+    "Research, documents, images, websites, audio, and code": "Investigación, documentos, imágenes, sitios web, audio y código",
+    "Download started: {name}": "Descarga iniciada: {name}"
   },
   "pt-BR": {
     "Game asset catalog": "Catálogo de recursos de jogos",
@@ -9574,7 +9616,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "Adicione os recursos compatíveis diretamente ou peça ao Agente para baixar um item.",
     "Opened game asset catalog": "Catálogo de recursos de jogos aberto",
     "Searched game assets": "Recursos de jogos pesquisados",
-    "Downloaded game asset": "Recurso de jogo baixado"
+    "Downloaded game asset": "Recurso de jogo baixado",
+    "Failed, continued without it": "Falhou; continuou sem esta etapa",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "Crie um {highlightStart}jogo jogável{highlightEnd} a partir de um prompt",
+    "Describe it, review the plan, and play the result": "Descreva, revise o plano e jogue o resultado",
+    "More creation tools": "Mais ferramentas de criação",
+    "Research, documents, images, websites, audio, and code": "Pesquisa, documentos, imagens, sites, áudio e código",
+    "Download started: {name}": "Download iniciado: {name}"
   },
   "it": {
     "Game asset catalog": "Catalogo delle risorse di gioco",
@@ -10772,7 +10820,13 @@
     "Add supported assets directly or ask the Agent to download an item.": "Aggiungi direttamente le risorse supportate o chiedi all’Agente di scaricare una risorsa.",
     "Opened game asset catalog": "Catalogo delle risorse di gioco aperto",
     "Searched game assets": "Ricerca delle risorse di gioco eseguita",
-    "Downloaded game asset": "Risorsa di gioco scaricata"
+    "Downloaded game asset": "Risorsa di gioco scaricata",
+    "Failed, continued without it": "Non riuscito; continuato senza questo passaggio",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "Crea un {highlightStart}gioco giocabile{highlightEnd} da un prompt",
+    "Describe it, review the plan, and play the result": "Descrivilo, rivedi il piano e gioca al risultato",
+    "More creation tools": "Altri strumenti di creazione",
+    "Research, documents, images, websites, audio, and code": "Ricerca, documenti, immagini, siti web, audio e codice",
+    "Download started: {name}": "Download avviato: {name}"
   },
   "tr": {
     "Game asset catalog": "Oyun varlığı kataloğu",
@@ -11967,6 +12021,12 @@
     "Add supported assets directly or ask the Agent to download an item.": "Desteklenen varlıkları doğrudan ekleyin veya Agent’tan bir öğeyi indirmesini isteyin.",
     "Opened game asset catalog": "Oyun varlığı kataloğu açıldı",
     "Searched game assets": "Oyun varlıkları arandı",
-    "Downloaded game asset": "Oyun varlığı indirildi"
+    "Downloaded game asset": "Oyun varlığı indirildi",
+    "Failed, continued without it": "Başarısız oldu, bu adım olmadan devam edildi",
+    "Build a {highlightStart}playable game{highlightEnd} from a prompt": "Bir istemden {highlightStart}oynanabilir bir oyun{highlightEnd} oluşturun",
+    "Describe it, review the plan, and play the result": "Anlatın, planı inceleyin ve sonucu oynayın",
+    "More creation tools": "Diğer oluşturma araçları",
+    "Research, documents, images, websites, audio, and code": "Araştırma, belgeler, görseller, web siteleri, ses ve kod",
+    "Download started: {name}": "İndirme başlatıldı: {name}"
   }
 }

@@ -117,7 +117,7 @@ describe('ArtifactDeliverableCard', () => {
     await flush();
     expect(fetchSpy).toHaveBeenCalledWith('/motion-api/games/g-42/export');
     expect(createUrlSpy).toHaveBeenCalled();
-    expect(onNotify).toHaveBeenCalledWith('Exported voxel-musou.zip', 'info');
+    expect(onNotify).toHaveBeenCalledWith('Download started: voxel-musou.zip', 'info');
 
     act(() => root.unmount());
   });

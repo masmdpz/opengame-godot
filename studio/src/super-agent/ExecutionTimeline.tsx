@@ -736,14 +736,16 @@ function resolveConsumerLiveActivity(
 
 function ToolStepRow({
   message,
-  selfHealed = false,
+  recovery,
   suppressArtifactAction = false,
   isConsumerCreativeTurn = false,
   hideSubSecondDuration = false,
   onOpenArtifactId,
 }: {
   message: SuperAgentMessage;
-  selfHealed?: boolean;
+  // 'retried' = the same tool later completed; 'continued' = it failed and
+  // the turn moved on without it. Only 'retried' may claim a retry.
+  recovery?: 'retried' | 'continued';
   suppressArtifactAction?: boolean;
   isConsumerCreativeTurn?: boolean;
   hideSubSecondDuration?: boolean;
@@ -757,7 +759,7 @@ function ToolStepRow({
   if (!ev) return null;
   const failedValidation = isFailedGameValidation(ev);
   const rawFailed = failedValidation || ev.status === 'failed';
-  const status = rawFailed ? (selfHealed ? 'completed' : 'failed') : (ev.status ?? 'completed');
+  const status = rawFailed ? (recovery === 'retried' ? 'completed' : 'failed') : (ev.status ?? 'completed');
   const isMemoryProbe = isAgentMemoryShellCommand(ev);
   const fileOp = ev.fileOp ?? ev.files?.[0];
   const diffFiles = (ev.files ?? (fileOp ? [fileOp] : [])).filter(f => f.diffPreview);
@@ -770,14 +772,16 @@ function ToolStepRow({
   const displayDurationMs = hideSubSecondDuration && rawDurationMs !== undefined && rawDurationMs < 1000
     ? undefined
     : rawDurationMs;
-  const labelText = failedValidation && !selfHealed
+  const labelText = failedValidation && recovery !== 'retried'
     ? t('Game validation failed')
     : isMemoryProbe
       ? t('Checked workspace memory')
       : t(ev.label || message.text);
-  const detail = selfHealed
+  const detail = recovery === 'retried'
     ? t('Adjusted parameters and retried automatically')
-    : formatToolSummaryDetail(ev, t, { isConsumerCreativeTurn });
+    : recovery === 'continued'
+      ? t('Failed, continued without it')
+      : formatToolSummaryDetail(ev, t, { isConsumerCreativeTurn });
   const showExitPill = ev.exitCode !== undefined && !(isMemoryProbe && ev.exitCode === 0);
 
   const headerContent = (
@@ -787,7 +791,7 @@ function ToolStepRow({
         data-status={status}
         data-category={isMemoryProbe ? 'search' : (ev.category || 'tool')}
       >
-        <RemixIcon name={selfHealed ? 'refresh-line' : isMemoryProbe ? 'book-open-line' : categoryIcon(ev.category, status)} size={15} />
+        <RemixIcon name={recovery === 'retried' ? 'refresh-line' : isMemoryProbe ? 'book-open-line' : categoryIcon(ev.category, status)} size={15} />
       </span>
       <span className="om-sa-tool-label">{labelText}</span>
       {detail && detail !== ev.label && detail !== labelText && (
@@ -822,7 +826,7 @@ function ToolStepRow({
   );
 
   return (
-    <div className="om-sa-tool-row" data-open={isOpen || undefined} data-retried={selfHealed || undefined}>
+    <div className="om-sa-tool-row" data-open={isOpen || undefined} data-retried={recovery === 'retried' || undefined} data-continued={recovery === 'continued' || undefined}>
       <div className="om-sa-tool-head">
         {hasBody ? (
           <Button
@@ -935,12 +939,12 @@ function ProgressNoteStepRow({
 
 function PrepStepsGroupRow({
   items,
-  selfHealedIds,
+  recoveryById,
   isConsumerCreativeTurn = false,
   onOpenArtifactId,
 }: {
   items: SuperAgentMessage[];
-  selfHealedIds: ReadonlySet<string>;
+  recoveryById: ReadonlyMap<string, 'retried' | 'continued'>;
   isConsumerCreativeTurn?: boolean;
   onOpenArtifactId: (artifactId: string) => void;
 }) {
@@ -979,7 +983,7 @@ function PrepStepsGroupRow({
             <ToolStepRow
               key={item.id}
               message={item}
-              selfHealed={selfHealedIds.has(item.id)}
+              recovery={recoveryById.get(item.id)}
               suppressArtifactAction
               isConsumerCreativeTurn={isConsumerCreativeTurn}
               hideSubSecondDuration={isConsumerCreativeTurn}
@@ -1299,7 +1303,7 @@ function WorkLogSection({
           {(() => {
             const entries = turn.timelineEntries;
             const lastArtifactEntryById = new Map<string, string>();
-            const selfHealedIds = new Set<string>();
+            const recoveryById = new Map<string, 'retried' | 'continued'>();
 
             for (let i = 0; i < entries.length; i += 1) {
               const cur = entries[i];
@@ -1322,8 +1326,10 @@ function WorkLogSection({
                 );
                 const prepInternalNoise = isReadOnlyPrepTool(ev, { includeFailed: true })
                   && (isInternalArgError(ev) || hasLaterProgress);
-                if (healedSameTool || prepInternalNoise) {
-                  selfHealedIds.add(cur.id);
+                if (healedSameTool) {
+                  recoveryById.set(cur.id, 'retried');
+                } else if (prepInternalNoise) {
+                  recoveryById.set(cur.id, 'continued');
                 }
               }
             }
@@ -1331,7 +1337,7 @@ function WorkLogSection({
             const isGroupablePrepEntry = (entry: SuperAgentMessage): boolean => {
               if (entry.role !== 'tool' || !entry.toolEvent) return false;
               if (isReadOnlyPrepTool(entry.toolEvent)) return true;
-              return selfHealedIds.has(entry.id) && isReadOnlyPrepTool(entry.toolEvent, { includeFailed: true });
+              return recoveryById.has(entry.id) && isReadOnlyPrepTool(entry.toolEvent, { includeFailed: true });
             };
 
             const rendered: ReactNode[] = [];
@@ -1349,7 +1355,7 @@ function WorkLogSection({
                     <PrepStepsGroupRow
                       key={`prep:${batch[0].id}`}
                       items={batch}
-                      selfHealedIds={selfHealedIds}
+                      recoveryById={recoveryById}
                       isConsumerCreativeTurn={isConsumerCreativeTurn}
                       onOpenArtifactId={onOpenArtifactId}
                     />,
@@ -1387,7 +1393,7 @@ function WorkLogSection({
                   <ToolStepRow
                     key={item.id}
                     message={item}
-                    selfHealed={selfHealedIds.has(item.id)}
+                    recovery={recoveryById.get(item.id)}
                     suppressArtifactAction={suppressArtifactAction}
                     isConsumerCreativeTurn={isConsumerCreativeTurn}
                     onOpenArtifactId={onOpenArtifactId}
@@ -1521,7 +1527,7 @@ export function SuperAgentLiveProgressDock({
   const plan = chat?.turnActivity?.plan ?? [];
   const planTotal = plan.length;
   const planDone = plan.filter(item => item.status === 'completed').length;
-  const determinatePct = planTotal > 0 ? Math.max(8, Math.min(100, Math.round((planDone / planTotal) * 100))) : undefined;
+  const determinatePct = planTotal > 0 ? Math.min(100, Math.round((planDone / planTotal) * 100)) : undefined;
   const statusText = resolveLiveTurnStatusText(t, { chat, sending, engineLabel });
   const stepMeta = planTotal > 0
     ? t('{done}/{total} tasks', { done: planDone, total: planTotal })

@@ -30,7 +30,6 @@ function TileContent({ icon, title, description }: { icon: string; title: string
   return <CardSurface>
     <span className="om-sa-tile-top" aria-hidden="true">
       <RemixIcon name={icon} size={20} className="om-sa-tile-icon" />
-      <RemixIcon name="arrow-right-up-line" size={14} />
     </span>
     <span className="om-sa-tile-copy"><strong>{title}</strong><small>{description}</small></span>
   </CardSurface>;
@@ -140,7 +139,7 @@ export function CreationHome({ active, onEnterMode }: {
   onEnterMode: (mode: SuperAgentCreationModeId, designModule?: SuperAgentDesignModuleId, patch?: Partial<ModeComposerOptions>) => void;
 }) {
   const { t } = useI18n();
-  const [gameTitleStart, gameTitleAccent, gameTitleEnd] = t('Anyone can build {highlightStart}games that earn{highlightEnd}.')
+  const [gameTitleStart, gameTitleAccent, gameTitleEnd] = t('Build a {highlightStart}playable game{highlightEnd} from a prompt')
     .split(/\{highlightStart\}|\{highlightEnd\}/);
   const starterGridRef = useRef<HTMLDivElement>(null);
   const [moreStartersOpen, setMoreStartersOpen] = useState(false);
@@ -161,10 +160,10 @@ export function CreationHome({ active, onEnterMode }: {
       <div className="om-sa-starter-grid" ref={starterGridRef}>
         <Button type="button" variant="plain" className="om-sa-starter-card om-sa-game-feature" aria-label={t('Build a game')} onClick={() => onEnterMode('game')}>
           <CardSurface>
-            <span className="om-sa-game-label"><RemixIcon name="gamepad-line" size={20} />{t('Build a game')} <span className="om-badge" data-nav-badge="New" lang="en">New</span></span>
+            <span className="om-sa-game-label"><RemixIcon name="gamepad-line" size={20} />{t('Build a game')}</span>
             <span className="om-sa-game-copy">
               <strong>{gameTitleStart}<span className="om-sa-game-title-accent">{gameTitleAccent}</span>{gameTitleEnd}</strong>
-              <small>{t('Turn your idea into a playable game')}</small>
+              <small>{t('Describe it, review the plan, and play the result')}</small>
               <span className="om-sa-game-cta">{t('Build a game')} <RemixIcon name="arrow-right-up-line" size={16} /></span>
             </span>
           </CardSurface>
@@ -184,7 +183,7 @@ export function CreationHome({ active, onEnterMode }: {
           side="bottom"
           align="end"
           initialFocus={false}
-          aria-label={t('Explore more')}
+          aria-label={t('More creation tools')}
           className="om-agent-settings-popover om-sa-more-popover"
           trigger={
             <Button
@@ -193,7 +192,7 @@ export function CreationHome({ active, onEnterMode }: {
               className="om-sa-starter-card om-sa-starter-card-more"
               data-active={moreStartersOpen || undefined}
             >
-              <TileContent icon="apps-2-line" title={t('Explore more')} description={t('Discover more creative tools')} />
+              <TileContent icon="apps-2-line" title={t('More creation tools')} description={t('Research, documents, images, websites, audio, and code')} />
             </Button>
           }
         >
