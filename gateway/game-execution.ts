@@ -329,6 +329,12 @@ export class GameExecutionStore {
     // completed receipt, the mutation is authorized and executed again
     // instead of replaying a result whose artifact no longer exists.
     replayValid?: (result: T) => Promise<boolean>;
+    // Server-generated auto-gates (Studio HTTP user actions) derive
+    // expectedRevision from live project state, so an idempotent retry
+    // legitimately carries a different value (for example after a
+    // delete). Those callers pass false; client-supplied gates (Maker,
+    // MCP tools) keep the default full binding.
+    bindExpectedRevision?: boolean;
   }): Promise<{ result: T; replayed: boolean; plan: ExecutionPlan }> {
     assertRequestId(input.gate.requestId);
     // Bind the receipt to the full approval gate, including
@@ -341,7 +347,7 @@ export class GameExecutionStore {
         planId: input.gate.planId,
         taskId: input.gate.taskId,
         planRevision: input.gate.planRevision,
-        expectedRevision: input.gate.expectedRevision ?? null,
+        expectedRevision: input.bindExpectedRevision === false ? null : (input.gate.expectedRevision ?? null),
         projectId: input.gate.projectId,
         engine: input.gate.engine,
       },

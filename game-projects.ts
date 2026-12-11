@@ -2094,6 +2094,7 @@ export async function renameWebGameForUser(workspace: string, id: string, title:
   const { result, replayed } = await store.runMutation({
     scope: `web:${id}:rename`,
     gate,
+    bindExpectedRevision: false,
     input: { operation: 'rename', args: { id, title } },
     currentRevision: () => service.revision(id),
     operation: async () => {
@@ -2104,7 +2105,7 @@ export async function renameWebGameForUser(workspace: string, id: string, title:
   return replayed ? { ...result, replayed: true } : result;
 }
 
-export async function dispatchGameTool(name: string, args: any, workspace: string, runtimeRoot?: string) {
+export async function dispatchGameTool(name: string, args: any, workspace: string, runtimeRoot?: string, options: { bindExpectedRevision?: boolean } = {}) {
   const service = gameProjectsFor(workspace, runtimeRoot);
   const store = new GameExecutionStore(workspace);
   const operation = name.replace(/^(?:openmotion|motion)_game_/,'');
@@ -2114,6 +2115,7 @@ export async function dispatchGameTool(name: string, args: any, workspace: strin
     const { result, replayed } = await store.runMutation({
       scope: `web:${projectId}:${op}`,
       gate,
+      bindExpectedRevision: options.bindExpectedRevision,
       input,
       currentRevision: () => service.revision(projectId),
       completeTask: options.completeTask,
@@ -2268,6 +2270,7 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
         const { result, replayed } = await store.runMutation({
           scope: `web:${id}:delete`,
           gate,
+          bindExpectedRevision: false,
           input: { operation: 'delete', args: { id } },
           currentRevision: () => service.revision(id),
           completeTask: true,
@@ -2383,13 +2386,14 @@ export async function gameHttp(req: IncomingMessage, res: ServerResponse, url: U
     if (parts.length === 2 && req.method === 'POST') {
       const dispatchHttp = async (tool: string, gateAction: string, body: any, extra: any = {}) => {
         const gate = await httpWebGate(service, store, req, id, gateAction, body);
-        return dispatchGameTool(tool, { id, ...(body && typeof body === 'object' ? body : {}), ...extra, ...gateFields(gate) }, workspace, runtimeRoot);
+        return dispatchGameTool(tool, { id, ...(body && typeof body === 'object' ? body : {}), ...extra, ...gateFields(gate) }, workspace, runtimeRoot, { bindExpectedRevision: hasWebGateFields(body) });
       };
       const interactHttp = async (kind: 'play' | 'reaction' | 'favorite', body: any, value?: unknown) => {
         const gate = await httpWebGate(service, store, req, id, `interact-${kind}`, body);
         const { result, replayed } = await store.runMutation({
           scope: `web:${id}:interact_${kind}`,
           gate,
+          bindExpectedRevision: hasWebGateFields(body),
           input: { operation: `interact_${kind}`, args: { id, kind, value } },
           currentRevision: () => service.revision(id),
           operation: async () => {
