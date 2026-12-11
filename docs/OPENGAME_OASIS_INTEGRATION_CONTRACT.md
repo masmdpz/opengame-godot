@@ -235,3 +235,140 @@ assumption.
 - Godot capability status: [`godot-adapter-mvp.md`](godot-adapter-mvp.md).
 - Gemini decisions: `Oasis_Maker_Integration_Decisions_0_xltk.md`
   (2026-12-11, held by the user; not in this repo).
+
+## 10. Reconciliation against contract v1.2 and OASIS v50/v28 (2026-12-11)
+
+The user supplied Gemini's contract v1.2 plus the OASIS v50 (app) /
+v28 (backend) patches. The OpenGame side verified every claim
+against the implemented server and the shipped `opengame.js`. Route,
+prefix, archive path, and Bearer auth are correct. **The argument
+schemas in v1.2 and in `opengame.js` do not match the server, so
+the Phase 1 flow as shipped fails at `create_plan` and would fail
+again at every following step.** All fixes below are on the OASIS
+side plus this contract; no OpenGame route/schema change is needed
+or recommended. Transport validation is strict
+(`additionalProperties: false`): unknown fields are rejected, not
+ignored.
+
+### 10.1 `create_plan` / `approve_task` schemas
+
+1. **Actual:** `create_plan` requires `{action, engine, tasks,
+   requestId}` (`projectId` required for Godot, pattern
+   `^[a-z][a-z0-9_-]{0,39}$`; `title` optional); task items are
+   `{id, title, dependsOn?}` only — no `kind`, no `status`.
+   `approve_task` requires `{action, planId, taskId, planRevision,
+   projectId, engine, requestId}` plus `approvedBy: "oasis-user"`;
+   there is no `note` field (approver notes belong in
+   `approval.approverNote` on `motion_maker_run`). Approval is
+   bound to project, plan revision, engine, and task; a wrong
+   revision fails `PLAN_REVISION_CONFLICT`.
+2. **Requested (v1.2 + code):** `create_plan {engine, projectId,
+   tasks:[{id,title,kind}]}` without `requestId`;
+   `approve_task {planId, taskId, approvedBy, note}`.
+3. **Impact:** rejected by transport validation (`kind`/`note`
+   unknown); plan registration never succeeds, so the fail-closed
+   preview never appears. Security posture is correct; integration
+   is dead.
+4. **Recommended:** OASIS sends the full schemas above, keeps
+   `kind` as a local preview label only, and uses a stable
+   `requestId` per plan/task attempt (idempotent receipts).
+
+### 10.2 `motion_maker_run` / `motion_maker_job_status` shapes
+
+1. **Actual:** run accepts only `{brief XOR plan, openGamePlanId?,
+   approval?, runtime?, timeoutMs?}`; without `openGamePlanId`,
+   `approval:{approved:true, approvedBy:"oasis-user"}` is required
+   or the call fails `409 GATE_REQUIRED` before writing anything.
+   Response: `{success:true, runId, job:{id, status, progress,
+   step, message, result, error, …}}`. Job status takes `{runId}`;
+   statuses are only `queued|running|succeeded|failed`.
+2. **Requested:** v1.2 claims flat `{projectId, planId, requestId,
+   engine, subtype, prompt, summary, runtime}` and `{jobId}`
+   polling; `opengame.js` sends flat fields plus `tasks`, reads
+   `jobId`/`status` at the top level, and polls `{jobId}`.
+3. **Impact:** the run call is rejected `INVALID_ARGUMENT`; even if
+   fixed alone, OASIS would throw `INVALID_OPENGAME_RESPONSE`
+   while the OpenGame job runs unmonitored (orphan), and polling
+   would end in a false `TIMEOUT`. Retry then duplicates execution.
+4. **Recommended (Pattern A):** OASIS previews its local LLM plan,
+   and after the explicit tap sends `motion_maker_run
+   {brief:{id, projectId, engine, subtype, prompt, summary,
+   referenceImage:null, scenes/files/assets when present},
+   approval:{approved:true, approvedBy:"oasis-user",
+   approverNote}, runtime, timeoutMs}`; the adapter creates the
+   plan, records per-task approval, verifies, and executes. Read
+   `runId` + `job.*`, poll `{runId}` every 2 s. Honest consequence:
+   what executes is OpenGame's planning of the brief, not the OASIS
+   task list verbatim — the OASIS summary is the preview surface.
+   Note the brief is also where assets/scenes/files must be
+   structured; task `kind` labels alone execute nothing (see 10.4).
+
+### 10.3 Health probe
+
+1. **Actual:** there is no `GET /health` (404 JSON). Health is
+   `GET /motion-api/health` → 200 `{service, version, ready, mcp,
+   …}`. `connected/degraded/offline` semantics are OASIS-side
+   interpretation.
+2. **Requested:** probe `GET /health`, treating 200–499 except
+   401/403 as connected.
+3. **Impact:** the 404 counts as "connected" by accident — for any
+   HTTP server at that base URL, OpenGame or not; a wrong token
+   never shows degraded through this probe.
+4. **Recommended:** probe `GET /motion-api/health` and require 200
+   plus an OpenGame marker in the body (e.g. `service`/`mcp`
+   tools including the Maker tools); 401/403 = degraded, anything
+   else offline/degraded honestly.
+
+### 10.4 Task kinds and the 3D toolchain
+
+1. **Actual:** the seven Godot kinds map 1:1 to real tools
+   (`motion_godot_create_project`, `import_asset`,
+   `apply_template`, `build_scene`/`build_scene_3d`,
+   `write_files`, `validate_project`, `export_archive`) and are
+   executed from brief contents (`assets[]` with absolute
+   `sourcePath` on the OpenGame host + `targetPath`, `templateId`,
+   `scenes[]`, `files[]` with `content`). `kind` itself is a
+   planner/preview label: OpenGame does not validate or dispatch
+   on kinds sent by OASIS, and assets/files lacking path/content
+   are skipped with a warning. `web.generate_files` does not
+   exist; the web path is `web.create_game` → `motion_game_create`,
+   which scaffolds a starter and returns an agent instruction —
+   no file generation, validation, or ZIP.
+2. **Requested:** eight allowed kinds as execution units,
+   including `web.generate_files`; Sculta/Forma/Blender artifacts
+   flowing into the Godot project.
+3. **Impact:** an approved plan can "succeed" without importing or
+   writing anything if the brief lacks the data behind the kinds;
+   web preview over-promises. The 3D toolchain is not connected:
+   Sculta writes GLB files + metadata on the OASIS host, Forma is
+   QA-only, the Blender gateway is an unconfigured remote client,
+   and nothing builds `brief.assets[]`/`ImportedModel3D` nodes.
+   These are external OASIS adapters, not OpenGame capabilities.
+4. **Recommended:** make the brief (scenes/assets/files) the
+   approval surface; rename the web kind to `web.create_game`
+   ("scaffold draft") in contract and allowlist; add an explicit
+   OASIS step that, after a successful GLB export + QA, builds
+   `brief.assets=[{sourcePath, targetPath:"models/<name>.glb",
+   sizeBytes, selfContained:true}]` and an `ImportedModel3D`
+   scene node before approval, proven by one Sculta→ZIP E2E.
+   OpenGame now enforces self-contained GLB at import (external
+   buffer/image URIs rejected); Maker-path asset limit is 8 MiB.
+
+### 10.5 No fake success — verified, with three OASIS-side gaps
+
+OpenGame jobs reach `succeeded` only after approval verification,
+all mutation steps, validation, and export with `archiveId` +
+`sha256`; failures carry structured errors; replay cannot return
+stale results (receipt binding + archive existence check). The
+fail-closed logic in `opengame.js` is correct for the flat shape
+it assumes. Remaining gaps, all OASIS-side: (a) `ok:true` is
+returned even when `archiveId`/`sha256` are missing — for Godot,
+require both plus `size > 0` before success; (b) the archive proxy
+drops `X-Archive-Sha256` and performs no hash verification despite
+the contract claim — forward the header and/or verify the stream
+against the job `sha256`; (c) polling budget 300 s (including
+queue time) is shorter than the OpenGame run deadline default
+600 s (from execution start) — send `timeoutMs: 600000`
+explicitly and poll up to 720000 ms, keep `runId` for
+reconciliation within the 1-hour terminal-record TTL, and never
+retry a timed-out run as a new run without checking the old one.
