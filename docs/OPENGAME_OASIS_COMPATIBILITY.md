@@ -494,3 +494,147 @@ of measurement. All estimates assume the single-heavy-job-at-a-time VM constrain
 - Did not design the LLM planning step (which model plans a Godot game from a prompt is
   undecided — OpenGame has no prompt→game generation; the OASIS chat LLM is the likely
   planner, to be agreed with Gemini in the contract coordination step).
+
+---
+
+## 10. Reconciliation — what changed between this audit and the final Gemini contract (2026-12-11)
+
+> **Status:** Reconciliation only (Batch 11, OG-7). No code was changed in this section.
+> **Date:** 2026-12-11. **OpenGame HEAD:** `7186060` (branch
+> `batch5/godot-3d-foundation`, after OG-1/OG-2/OG-3/OG-4 landed).
+> **Contract:** `Oasis_Maker_Integration_Decisions_0_xltk.md` (Gemini, 2026-12-11).
+> **Evidence:** three Batch 11 checks, OG-8 measurements, and the end-to-end
+> integration evidence (all 2026-12-11; goal workspace `hidden_files/`).
+> The original audit (§1–§9, HEAD `04ef613`) is preserved unchanged above;
+> this section records what is now done, what the checks found, and what
+> still does not match. The final OpenGame-side contract Gemini's adapter
+> calls against is `docs/OPENGAME_MAKER_API.md`.
+
+### 10.1 Status of every OG item (OpenGame side)
+
+| # | Work | Status | Commit | Evidence |
+|---|---|---|---|---|
+| OG-1 | Archive download route `GET /api/godot-archives/:archiveId/file` | **Done** | `0a6e9ef` | `gateway/godot-archive-http.ts`; end-to-end download verified, SHA-256 `ca47802f…946c` matched header = job = ZIP bytes |
+| OG-2 | Maker adapter / orchestration + progress | **Done** | `7186060` | `gateway/maker-adapter.ts`; `motion_maker_run` / `motion_maker_job_status`; full flow 8.1 s in the evidence run |
+| OG-3 | Brief→scene planner + limit pre-check | **Done** | `3d58f5e` | `shared/maker-planner.ts`; 245-node brief rejected pre-execution with `LIMIT_EXCEEDED` |
+| OG-4 | Template tool `openmotion_godot_apply_template` | **Done** | `cb8cbd2` | `shared/godot-tools.ts:579`; 35 templates in `godot-templates/`; `health-component` applied and present in the delivered ZIP |
+| OG-5 | Godot visual preview | **Not done — Phase 2** | — | Largest open design question (§5.2 of the audit). Phase 1 ships preview-as-summary, honestly labeled |
+| OG-6 | Per-game APK pipeline | **Not done — Phase 3** | — | No per-game pipeline; workflow still dispatch-only-from-default-branch with the godot-cpp clone bug |
+| OG-7 | Docs reconciliation | **Done (this change)** | this commit | This section + `docs/OPENGAME_MAKER_API.md` + `docs/godot-adapter-mvp.md` milestones |
+| OG-8 | Validation measurements | **Done (docs only)** | — (no commit) | Static median 13 ms; runtime median 16.1 s, Godot ~703 MiB; Termux not measured directly (see §10.3) |
+
+### 10.2 Results of the three mandatory checks
+
+- **Check 1 — auth.** Confirmed: `POST /api/phase1/call` had no Bearer
+  auth before (`server.ts:1328` at `efa6813`); only spoofable Host/Origin
+  checks stood in front of it. Fixed in `9de59fa` (+ `9f8a08b` typecheck
+  fix): `shared/maker-auth.ts` enforces loopback-free / remote-Bearer
+  `OPENGAME_MCP_TOKEN` on `phase1/call` and on the OG-1 archive route.
+  `tests/maker-auth.test.ts` 6/6 pass, and fails on the pre-change code.
+- **Check 2 — gate.** Confirmed: plan + tasks are created and validated
+  by `create_plan` before any preview (`get_plan` is read-only) and
+  `approve_task` happens only after explicit approval. No auto-approve
+  hole exists on the `phase1/call` seam — mutations without a plan, with
+  an unapproved plan, or with an OASIS-style `mk_plan_…` id are all
+  rejected. No production code was changed; `tests/maker-execution-gate.test.ts`
+  (commit `0caea6c`) proves the rejections, 6/6 pass.
+- **Check 3 — deployment.** Termux HP: server yes, native Godot binary
+  no (`runtime: false` only). This VM: Godot 4.7.2 works headless
+  (`--headless --import` exit 0, `SMOKE_BOOT_OK`), but reachability from
+  the HP is **not proven** (Tailscale not connected, no listening ports,
+  no public URL). HF Docker Space: not available (no Space name, URL, or
+  Dockerfile provided). GitHub Actions: proven once for `.so`/APK build,
+  not a runtime-validation path. Realistic Phase 1 mode: local Termux
+  with `runtime: false`.
+
+### 10.3 What changed from the original audit
+
+- §3.1 "No `/api/godot/*` route exists" — now superseded for delivery:
+  the archive route exists (OG-1). The rest of the sentence still holds:
+  there is no broader Godot REST API; Godot is driven via `phase1/call`.
+- §3.1 "No API key/token on the plain HTTP API" — now false for the
+  Maker seam: remote `phase1/call` and archive calls require Bearer
+  `OPENGAME_MCP_TOKEN` (Check 1). Loopback behaviour is unchanged.
+- §3.3 "There is no MCP tool that installs or applies a template" —
+  now false: `openmotion_godot_apply_template` exists (OG-4).
+- §4 "No Godot brief→scene planner; no cost/time estimate" — the
+  planner now exists (OG-3, with limit pre-check and estimates); there
+  is still no time/cost estimate beyond the OG-8 measurements.
+- §4 "Deliver Godot project: PARTIAL (broken handoff)" — now EXISTS
+  for the ZIP handoff (OG-1 + OG-2 + evidence). The APK row is
+  unchanged (Phase 3).
+- §5.1 (30 s timeout) — closed by the async job design on both sides:
+  OASIS async jobs + polling (GM-2/GM-3) and the OpenGame adapter
+  returning `runId` immediately (OG-2); OG-8 numbers confirm the
+  decision (runtime median 16.1 s).
+- §5.1 second-order mismatch (`callBackendJson` callback arity) —
+  **confirmed at 100% by Gemini at runtime** and fixed on the OASIS
+  side (GM-1). Closed.
+- §7.1 OG-8 "no timing data exists" — now measured (OG-8): static
+  median 13 ms, runtime median 16.1 s on this VM; Termux still
+  unmeasured directly.
+- §3.2 doc-correction note stands: the audit already flagged that
+  navigation, AnimationTree, 3D audio, shaders, PBR, UI/HUD, save/load,
+  combat, inventory, quest, NPC AI, terrain, streaming, and LOD **do**
+  exist as builder fields/templates. The stale "does not author …
+  navigation … yet" sentence in the 3D-foundation section of
+  `docs/godot-adapter-mvp.md` is corrected in this change (navigation is
+  authored via `NavigationRegion3D` / `NavigationAgent3D`).
+
+### 10.4 Remaining mismatches (documented, not changed unilaterally)
+
+1. **Path prefix: contract writes `/api/…`, the server requires
+   `/motion-api/…`.** Contract §5.2 writes `POST /api/phase1/call` and
+   `GET /api/godot-archives/:archiveId/file`. The server only treats a
+   request as a motion request with the `/motion-api/` (or
+   `/design-api/`) prefix (`server.ts:545`; rewritten to `/api/` at
+   `server.ts:569`; handlers at `server.ts:1240, 1332`). A bare `/api/`
+   call falls to the Studio fallback proxy and returns 503
+   `{ "error": "编辑服务尚未就绪" }` — reproduced in the integration
+   evidence run. **Needs a contract correction or an OASIS caller
+   adjustment:** the OASIS adapter must call
+   `{OPENGAME_BASE_URL}/motion-api/phase1/call` and
+   `{OPENGAME_BASE_URL}/motion-api/godot-archives/:archiveId/file`.
+   See `docs/OPENGAME_MAKER_API.md` §1.2.
+2. **Two different tokens.** Contract §2/§5.2 requires remote Bearer
+   `om_mcp_<token>` (`OPENGAME_MCP_TOKEN`). The `phase1/call` +
+   archive routes accept only the **env var** `OPENGAME_MCP_TOKEN`;
+   the `om_mcp_*` tokens minted via `POST /motion-api/mcp/tokens`
+   (hashed in `agents/mcp-tokens.json`) are accepted only by
+   `POST /mcp`. OASIS (GM-5) and the OpenGame operator must set the
+   **same value** in both places. A future single-token decision is a
+   new coordination item.
+3. **Studio HTTP auto-approve stays.** `/api/games` still auto-approves
+   web-game requests without gate fields as
+   `approvedBy: 'studio-http-user-action'` (`game-projects.ts:2045-2065`).
+   Kept deliberately (closing it breaks Studio). The Maker adapter is
+   **forbidden** from using `/api/games` for Maker games; it uses only
+   `phase1/call`. Closing the Studio route is separate work requiring
+   a Studio behavior-change decision.
+4. **On-device APK: extension-load proof still open.** The debug APK
+   (OG-P2-002) was installed and ran on-device with the Batch 5 scene
+   rendered, no crash — but logcat proof that the GDExtension `.so`
+   loads is still open; the user deferred it on 2026-12-10 and it must
+   not be re-requested unprompted. Per-game APK delivery remains
+   Phase 3.
+5. **Remote host not proven reachable.** Contract §2 names Remote Linux
+   Host as the main mode for runtime validation, but no access path
+   from the HP to this VM (or to any HF Space) has been demonstrated.
+   Until one is, Phase 1 runs in local Termux mode with
+   `runtime: false`, and `runtime: "not_requested"` in a job result
+   must be read as "skipped", never as "passed".
+6. **OpenGame-side error codes vs contract §9.** The adapter maps the
+   OpenGame gate codes to the shared codes (`gateway/maker-adapter.ts`,
+   `mapMakerError`: `EXECUTION_GATE_REQUIRED` / `TASK_NOT_APPROVED` /
+   `PLAN_NOT_FOUND` / `DEPENDENCY_INCOMPLETE` → `GATE_REQUIRED` 409),
+   so OASIS sees the contract codes. Direct `phase1/call` callers
+   (Pattern B, `create_plan`/`approve_task` without the adapter) still
+   see the raw OpenGame codes and HTTP 400 wrapping — aligning those
+   at the source would change error strings existing tests match on,
+   and is a separate follow-up.
+7. **`approvedBy` is an attestation, not a credential.** Any caller
+   able to reach `phase1/call` can write `approvedBy: "oasis-user"`.
+   Trust rests on transport (§1.3) plus the OASIS backend's obligation
+   to call `approve_task` only after the user's explicit tap
+   (contract §8). No allowlist was added: it would not add real
+   security and could break other Studio/MCP callers.
