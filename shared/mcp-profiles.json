@@ -52,6 +52,7 @@
       "openmotion_godot_build_scene",
       "openmotion_godot_build_scene_3d",
       "openmotion_godot_import_asset",
+      "openmotion_godot_apply_template",
       "openmotion_godot_install_android_arm64_extension",
       "openmotion_godot_prepare_android_export",
       "openmotion_godot_export_archive",

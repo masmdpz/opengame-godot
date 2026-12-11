@@ -13,6 +13,7 @@ test('Godot MCP tools expose unique names and strict object schemas', () => {
     'openmotion_godot_build_scene',
     'openmotion_godot_build_scene_3d',
     'openmotion_godot_import_asset',
+    'openmotion_godot_apply_template',
     'openmotion_godot_install_android_arm64_extension',
     'openmotion_godot_prepare_android_export',
     'openmotion_godot_export_archive',
@@ -181,8 +182,21 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.match(tool.description, /does not run the Godot editor/);
 });
 
-test('Godot asset import accepts GLB models without weakening the gate', () => {
-  const tool = godotTools.find(item => item.name === 'openmotion_godot_import_asset');
+test('Godot template application only accepts allowlisted templates and the execution gate', () => {
+  const tool = godotTools.find(item => item.name === 'openmotion_godot_apply_template');
+  assert.ok(tool);
+  assert.deepEqual(tool.inputSchema.required, [
+    'template', 'planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId',
+  ]);
+  assert.deepEqual(tool.inputSchema.properties.template.enum.slice(0, 3), ['adaptive-music', 'animation-state-sync', 'audio-manager']);
+  assert.ok(tool.inputSchema.properties.template.enum.includes('player-controller-3d'));
+  assert.ok(tool.inputSchema.properties.template.enum.includes('wind-sway'));
+  assert.equal(tool.inputSchema.properties.template.enum.length, 35);
+  assert.match(tool.inputSchema.properties.targetPath.pattern, /gdshader/);
+  assert.match(tool.description, /byte-for-byte/);
+});
+
+test('Godot asset import accepts GLB models without weakening the gate', () => {  const tool = godotTools.find(item => item.name === 'openmotion_godot_import_asset');
   assert.ok(tool);
   assert.deepEqual(tool.inputSchema.required, [
     'id', 'sourcePath', 'targetPath',

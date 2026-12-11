@@ -4,8 +4,10 @@ import { constants } from 'node:fs';
 import { access, chmod, copyFile, lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { atomicJson, cloneFile, fileHash, jsonFile } from './phase1-versions.ts';
 import { GameExecutionStore } from './gateway/game-execution.ts';
+import { findGodotTemplate, godotTemplateTargetPath } from './shared/godot-templates.ts';
 import { zip } from './scripts/zip.mjs';
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -186,6 +188,17 @@ async function glbContainerMatches(filePath: string, size: number): Promise<bool
 async function assetFileMatches(kind: string, filePath: string, size: number): Promise<boolean> {
   if (kind === 'glb') return glbContainerMatches(filePath, size);
   return assetSignatureMatches(kind, await readAssetRange(filePath, 16));
+}
+
+const GODOT_TEMPLATES_DIRECTORY = path.join(fileURLToPath(new URL('./', import.meta.url)), 'godot-templates');
+
+async function readGodotTemplate(template: { file: string }): Promise<{ content: string; sha256: string }> {
+  const sourcePath = path.join(GODOT_TEMPLATES_DIRECTORY, template.file);
+  const content = await readFile(sourcePath, 'utf8').catch(() => {
+    throw new Error('GODOT_TEMPLATE_UNAVAILABLE: template file is missing from the host: ' + template.file);
+  });
+  if (!content) throw new Error('GODOT_TEMPLATE_UNAVAILABLE: template file is empty: ' + template.file);
+  return { content, sha256: createHash('sha256').update(content, 'utf8').digest('hex') };
 }
 
 async function inspectGodotAsset(sourcePath: unknown): Promise<{ path: string; size: number; kind: string; hash: string }> {
@@ -3402,6 +3415,56 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
             size: current.size,
             hash: current.hash,
             note: 'Asset copied and signature/container-checked. Godot generates import metadata when the project is opened in the editor.',
+            execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision },
+          };
+        },
+      });
+      return replayed ? { ...result, replayed: true } : result;
+    });
+  }
+
+  if (name === 'motion_godot_apply_template') {
+    // The Maker adapter passes projectId; the MCP schema also accepts the
+    // canonical Godot id. Either one identifies the project, never both.
+    const projectId = typeof args.id === 'string' ? args.id : args.projectId;
+    const directory = await projectDirectory(workspace, projectId);
+    assertProjectId(projectId);
+    const gate = godotGate(args, projectId);
+    const template = findGodotTemplate(args.template);
+    if (!template) {
+      throw new Error('GODOT_TEMPLATE_NOT_FOUND: ' + String(args.template) + ' is not an allowlisted Godot template');
+    }
+    const targetPath = args.targetPath === undefined
+      ? godotTemplateTargetPath(template)
+      : cleanRelativePath(args.targetPath);
+    if (path.posix.extname(targetPath) !== path.posix.extname(template.file)) {
+      throw new Error('Godot template targetPath extension must match the template file type');
+    }
+    const source = await readGodotTemplate(template);
+    return lockProject(directory, async () => {
+      const { result, replayed } = await store.runMutation({
+        scope: `godot:${projectId}:apply_template`,
+        gate,
+        input: { operation: 'apply_template', args: { ...stripGodotGate(args), template: template.name, targetPath, sourceHash: source.sha256 } },
+        currentRevision: () => projectRevision(directory),
+        operation: async () => {
+          const current = await readGodotTemplate(template);
+          if (current.sha256 !== source.sha256) throw new Error('Godot template changed during install: ' + template.file);
+          const existing = await readFile(path.join(directory, ...targetPath.split('/')), 'utf8').catch(() => null);
+          if (existing !== null && createHash('sha256').update(existing, 'utf8').digest('hex') !== source.sha256) {
+            throw new Error('GODOT_TEMPLATE_TARGET_EXISTS: ' + targetPath + ' already exists with different content; choose another targetPath or edit it with openmotion_godot_write_files');
+          }
+          const revision = await transact(directory, [{ path: targetPath, content: current.content }], gate.expectedRevision);
+          return {
+            id: projectId,
+            revision,
+            template: template.name,
+            file: template.file,
+            path: targetPath,
+            kind: template.kind,
+            bytes: Buffer.byteLength(current.content, 'utf8'),
+            sha256: source.sha256,
+            note: 'Template copied byte-for-byte and recorded in the project inventory. Attach it from a scene with openmotion_godot_build_scene or openmotion_godot_build_scene_3d using this path as a script or shader ExtResource.',
             execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision },
           };
         },

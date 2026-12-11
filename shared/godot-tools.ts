@@ -1,4 +1,5 @@
 import { executionGateProperties, executionGateRequired, executionCreateGateRequired } from './game-execution.ts';
+import { godotTemplateNames } from './godot-templates.ts';
 const reads = { readOnlyHint: true, openWorldHint: false };
 const writes = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const projectId = { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$' };
@@ -572,6 +573,19 @@ export const godotTools = [
       sourcePath: { type: 'string', minLength: 1, maxLength: 1024, description: 'Absolute path to the asset file on the local OpenGame host.' },
       targetPath: { type: 'string', minLength: 5, maxLength: 240, pattern: '^[A-Za-z0-9_./-]+\\.(png|jpg|jpeg|webp|wav|ogg|glb)$', description: 'Project-relative destination path; its extension must match the source asset type.' },
     }, ['id', 'sourcePath', 'targetPath', ...executionGateRequired]),
+    annotations: writes,
+  },
+  {
+    name: 'openmotion_godot_apply_template',
+    title: 'OpenMotion · Apply Godot Template',
+    description: 'Copy one allowlisted godot-templates file into a Godot project through the execution gate and journaled transaction, so a later scene build can attach it as a script or shader ExtResource. The template is copied byte-for-byte and recorded in the project inventory with its SHA-256 hash; the tool does not attach it to a scene node by itself (use openmotion_godot_build_scene or openmotion_godot_build_scene_3d with the returned path for that) and does not run the Godot editor. Re-applying the same template to the same path is idempotent; a target that already holds different content is refused instead of overwritten.',
+    inputSchema: object({
+      id: projectId,
+      projectId: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$', description: 'Alias for id: the Godot project folder ID. Supply id or projectId, not both.' },
+      ...executionGateProperties,
+      template: { type: 'string', minLength: 1, maxLength: 64, enum: godotTemplateNames, description: 'Allowlisted template name without extension, for example player-controller-3d; a trailing .gd or .gdshader suffix is also accepted.' },
+      targetPath: { type: 'string', minLength: 5, maxLength: 240, pattern: '^[A-Za-z0-9_./-]+\\.(gd|gdshader)$', description: 'Optional project-relative destination; its extension must match the template file. Defaults to scripts/<template>.gd, or shaders/<template>.gdshader for the wind-sway shader.' },
+    }, ['template', ...executionGateRequired]),
     annotations: writes,
   },
   {

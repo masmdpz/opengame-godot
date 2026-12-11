@@ -741,6 +741,8 @@ export function formatSuperAgentToolLabel(tool: string, args?: Record<string, un
       return 'Built Godot 3D scene';
     case 'openmotion_godot_import_asset':
       return 'Imported Godot asset';
+    case 'openmotion_godot_apply_template':
+      return 'Applied Godot template';
     case 'openmotion_godot_install_android_arm64_extension':
       return 'Installed Godot Android extension';
     case 'openmotion_godot_prepare_android_export':
