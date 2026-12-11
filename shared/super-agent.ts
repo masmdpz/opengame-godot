@@ -727,6 +727,10 @@ export function formatSuperAgentToolLabel(tool: string, args?: Record<string, un
       return 'Published playable game';
     case 'openmotion_execution_plan':
       return action === 'approve_task' ? 'Approved game execution task' : action === 'complete_task' ? 'Completed game execution task' : action === 'get_plan' ? 'Inspected game execution plan' : 'Created game execution plan';
+    case 'openmotion_maker_run':
+      return 'Started Maker run';
+    case 'openmotion_maker_job_status':
+      return 'Checked Maker job status';
     case 'openmotion_godot_create_project':
       return 'Created Godot project';
     case 'openmotion_godot_get_project':
@@ -1544,7 +1548,7 @@ export function inferSuperAgentIntent(
   for (const msg of chat.messages ?? []) {
     if (msg.role !== 'tool' || !msg.toolEvent) continue;
     const rawTool = msg.toolEvent.tool.replace(/^mcp_+openmotion_+/, '');
-    if (rawTool.startsWith('openmotion_game_') || rawTool.startsWith('openmotion_godot_') || rawTool === 'openmotion_execution_plan') return 'game';
+    if (rawTool.startsWith('openmotion_game_') || rawTool.startsWith('openmotion_godot_') || rawTool.startsWith('openmotion_maker_') || rawTool === 'openmotion_execution_plan') return 'game';
     if (rawTool.startsWith('openmotion_design_')) return 'website';
     if (rawTool === 'openmotion_create_project' || rawTool === 'openmotion_edit_project' || rawTool === 'openmotion_export_request') {
       return 'video';

@@ -1,6 +1,7 @@
 import { dispatchGameTool } from './game-projects.ts';
 import { dispatchGodotTool } from './godot-projects.ts';
 import { dispatchExecutionTool } from './gateway/game-execution.ts';
+import { dispatchMakerTool } from './gateway/maker-adapter.ts';
 import { ToolInputError } from './shared/tool-input-error.ts';
 import { assetImportError, toolFailureFields } from './tracking/tool-fields.ts';
 import { readProjectAssetNames } from './project-asset-names.ts';
@@ -421,6 +422,7 @@ export class Phase1Service {
   }
   async dispatch(name: string, args: any, host?: HostContext, channel: 'gui' | 'mcp' = 'mcp', mcpChannel: McpChannel = 'mcp_stdio', emitUpgradeLinkResult = true): Promise<any> {
     if (name === 'motion_execution_plan') return dispatchExecutionTool(name, args, this.store.directory);
+    if (name === 'motion_maker_run' || name === 'motion_maker_job_status') return dispatchMakerTool(name, args, this.store.directory);
     if (name.startsWith('motion_godot_')) return dispatchGodotTool(name, args, this.store.directory);
     if (name.startsWith('motion_game_')) return dispatchGameTool(name, args, this.store.directory, this.runtimeRoot);
     if (name === 'motion_design_catalog' || name === 'motion_design_project' || name === 'motion_design_edit' || name === 'motion_design_comments') {

@@ -19,6 +19,15 @@ This fork adds an initial Godot project workflow alongside the existing HTML/Thr
 
 Projects are stored under the OpenGame workspace's \`godot-projects/<id>/\` directory, separate from Hyperframes and web-game projects. The Godot tools are exposed in the phase-one MCP profile. Mutations require an approved execution-plan task bound to the project, plan revision, engine, and task, plus the current project revision from the get-project tool and a stable request ID. Multi-file writes and Android ARM64 extension installs run as journaled transactions with rollback and prepared-transaction recovery; rollback refuses to overwrite foreign changes. Validation records persistent evidence bound to the exact project revision; runtime validation uses a separate evidence kind from static validation.
 
+## OASIS Maker adapter
+
+The OASIS Maker backend is a separate process and drives OpenGame over HTTP through `POST /api/phase1/call` with two adapter tools (`gateway/maker-adapter.ts`):
+
+- `openmotion_maker_run`: starts an async run from a Maker brief (planned by `shared/maker-planner.ts`) or a supplied planner output, plus an explicit approval attestation (`approved: true`, `approvedBy: "oasis-user"`). It runs the contract sequence — `create_plan`, `approve_task` per task, `get_plan` verification, `create_project`, `import_asset`, `apply_template`, `build_scene` / `build_scene_3d`, `write_files`, `validate_project`, `export_archive` — resolving the project revision fresh before every mutation and completing each task so the next chained task's dependency is satisfied. It returns immediately with a `runId` (status `queued`); only one heavy run executes at a time and further runs stay queued.
+- `openmotion_maker_job_status`: polls one run by `runId` and returns its MakerJob (`id`, `projectId`, `kind: "execute"`, `status`, `progress` 0–100, `step`, `message`, `result` with `archiveId` and `sha256` on success, `error` in the shared error model on failure, `updatedAt`).
+
+Approval is enforced twice: without the explicit attestation the run is rejected synchronously with `GATE_REQUIRED` (409) before any plan or project is written, and after the `approve_task` calls the adapter re-reads the plan with `get_plan` and verifies every task is approved by `"oasis-user"` before any project mutation runs. When OASIS already called `create_plan` / `approve_task` itself, it passes the existing `openGamePlanId` and the adapter only verifies. The adapter never uses the `/api/games` REST routes, whose Studio HTTP auto-approve must not apply to Maker runs. Runtime validation follows the host: `runtime: true` only when `OPENGAME_GODOT_BIN` is configured (or explicitly requested), otherwise `runtime: false` and the result records `runtime: "not_requested"`. Maker errors keep their contract status and `{ success, error, message, details }` body through `POST /api/phase1/call`.
+
 ## Android / Termux shared-storage setup
 
 By default, projects live under the OpenGame workspace's \`godot-projects/\` folder. On Android, that workspace may be inside Termux's private app storage, which the Godot Android Editor cannot browse directly.

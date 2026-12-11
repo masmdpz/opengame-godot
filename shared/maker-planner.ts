@@ -751,7 +751,10 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     if (typeof brief.templateId === 'string' && brief.templateId.trim()) {
       steps.push(stepForTask('apply_template', 'motion_godot_apply_template', {
         id: brief.projectId,
-        templateId: brief.templateId.trim(),
+        // The tool's argument is `template`, not `templateId` (OG-4
+        // schema in shared/godot-tools.ts): the planner must emit steps
+        // that dispatch as-is.
+        template: brief.templateId.trim(),
       }, true));
     }
     scenes.forEach((scene, index) => {

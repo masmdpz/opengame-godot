@@ -1,0 +1,726 @@
+// Maker adapter for the OpenGame-OASIS integration (Batch 11, OG-2).
+//
+// The OASIS Maker backend is a separate process: it drives OpenGame over
+// HTTP through POST /api/phase1/call. This module is the OpenGame side of
+// the Gemini integration contract
+// (`Oasis_Maker_Integration_Decisions_0_xltk.md`): it orchestrates the
+// contract section 5.2 tool sequence for one approved Maker plan and
+// reports per-task progress that OASIS can poll (section 6.2 MakerJob).
+//
+// Sequence (every mutation carries planId/taskId/planRevision/
+// expectedRevision/requestId, resolved fresh before each step):
+//   1. motion_execution_plan create_plan
+//   2. motion_execution_plan approve_task per task (approvedBy "oasis-user")
+//   3. get_plan verification: every task approved by "oasis-user"
+//   4. motion_godot_create_project (or motion_game_create for web)
+//   5. motion_godot_import_asset (optional, per asset)
+//   6. motion_godot_apply_template (optional, OG-4)
+//   7. motion_godot_build_scene / motion_godot_build_scene_3d
+//   8. motion_godot_write_files (optional)
+//   9. motion_godot_validate_project (runtime:true only when a Godot
+//      binary is configured with OPENGAME_GODOT_BIN or explicitly
+//      requested; otherwise runtime:false and the run records that
+//      runtime validation was skipped)
+//  10. motion_godot_export_archive -> { archiveId, sha256 }
+//
+// Approval rules enforced here (contract sections 8 and 9):
+// - The adapter NEVER approves a task without an explicit approval
+//   attestation from the caller ({ approved: true, approvedBy:
+//   "oasis-user" }). Without it, motion_maker_run rejects synchronously
+//   with GATE_REQUIRED (409) before any plan or project is written.
+// - After the approve_task calls and BEFORE any project mutation, the
+//   adapter re-reads the plan with get_plan and verifies every task is
+//   approved by "oasis-user" and bound to this project, plan revision,
+//   and engine. A mismatch rejects with GATE_REQUIRED and no project
+//   mutation runs.
+// - When the caller passes an already-created openGamePlanId (OASIS
+//   called create_plan / approve_task itself through phase1/call), the
+//   adapter skips straight to the get_plan verification and never calls
+//   approve_task itself.
+// - The adapter only ever calls phase1 tools. It never uses the
+//   /api/games REST routes, whose Studio HTTP auto-approve must not
+//   apply to Maker runs (see tests/maker-execution-gate.test.ts).
+//
+// Concurrency (contract section 6.2): one heavy run executes at a time.
+// A second motion_maker_run is accepted with status "queued" and starts
+// when the active run reaches a terminal state. Runs are queued, not
+// rejected, because OASIS already serializes its own heavy jobs the same
+// way and a rejection would force it to retry the whole run.
+//
+// Async behaviour (OG-8): runtime validation alone takes a median of
+// 16.1 s on this host, so the full sequence cannot fit the 30 s WebView
+// bridge budget. motion_maker_run therefore returns immediately with a
+// runId (status "queued") and the sequence runs in the background;
+// OASIS polls motion_maker_job_status with the runId.
+//
+// Run records live in memory for the server process lifetime; the
+// contract assigns durable job state to OASIS (data/maker/jobs.json),
+// so a server restart drops in-flight OpenGame runs and OASIS re-polls
+// them as NOT_FOUND. Terminal states are reported with the shared error
+// model (contract section 9).
+import { randomBytes } from 'node:crypto';
+import { dispatchExecutionTool } from './game-execution.ts';
+import { dispatchGodotTool } from '../godot-projects.ts';
+import { dispatchGameTool } from '../game-projects.ts';
+import {
+  MAKER_APPROVED_BY,
+  OPEN_GAME_PLAN_ID_PLACEHOLDER,
+  PROJECT_REVISION_PLACEHOLDER,
+  planMakerBrief,
+  resolveMakerPlanGate,
+  type MakerBriefInput,
+  type MakerExecutionPlan,
+  type MakerExecutionStep,
+} from '../shared/maker-planner.ts';
+
+/** Default overall run deadline (10 minutes; OG-8 recommends >= 300 s). */
+export const MAKER_RUN_DEFAULT_TIMEOUT_MS = 600_000;
+/** Minimum / maximum caller-supplied run deadline. */
+export const MAKER_RUN_MIN_TIMEOUT_MS = 30_000;
+export const MAKER_RUN_MAX_TIMEOUT_MS = 1_800_000;
+
+/** Contract section 9 error codes the adapter can report. */
+export type MakerErrorCode =
+  | 'GATE_REQUIRED'
+  | 'PLAN_REVISION_CONFLICT'
+  | 'APPROVAL_BINDING_MISMATCH'
+  | 'REQUEST_ID_CONFLICT'
+  | 'VALIDATION_FAILED'
+  | 'LIMIT_EXCEEDED'
+  | 'UNSUPPORTED'
+  | 'TIMEOUT'
+  | 'NOT_FOUND'
+  | 'INVALID_ARGUMENT'
+  | 'TOOL_FAILED';
+
+/** Shared error model (contract section 9) with an HTTP status. */
+export class MakerAdapterError extends Error {
+  readonly error: MakerErrorCode;
+  readonly status: number;
+  readonly details?: Record<string, unknown>;
+
+  constructor(error: MakerErrorCode, status: number, message: string, details?: Record<string, unknown>) {
+    super(`${error}: ${message}`);
+    this.name = 'MakerAdapterError';
+    this.error = error;
+    this.status = status;
+    this.details = details;
+  }
+
+  /** The human message without the `CODE: ` prefix. */
+  get plainMessage(): string {
+    const prefix = `${this.error}: `;
+    return this.message.startsWith(prefix) ? this.message.slice(prefix.length) : this.message;
+  }
+}
+
+function makerFail(
+  error: MakerErrorCode,
+  status: number,
+  message: string,
+  details?: Record<string, unknown>,
+): MakerAdapterError {
+  return new MakerAdapterError(error, status, message, details);
+}
+
+/**
+ * Map an OpenGame error to the shared contract error model (section 9).
+ * The OpenGame code is read from ExecutionGateError.code when present,
+ * otherwise from a leading `CODE:` prefix in the message.
+ */
+export function mapMakerError(error: unknown): MakerAdapterError {
+  if (error instanceof MakerAdapterError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  const code = (error as { code?: unknown } | null)?.code;
+  const openGameCode = typeof code === 'string' && code
+    ? code
+    : (/^([A-Z][A-Z0-9_]+):/.exec(message)?.[1] ?? 'TOOL_FAILED');
+  const plain = message.replace(/^([A-Z][A-Z0-9_]+):\s*/, '');
+  switch (openGameCode) {
+    case 'EXECUTION_GATE_REQUIRED':
+    case 'TASK_NOT_APPROVED':
+    case 'PLAN_NOT_FOUND':
+    case 'DEPENDENCY_INCOMPLETE':
+      return makerFail('GATE_REQUIRED', 409, plain);
+    case 'PLAN_REVISION_CONFLICT':
+    case 'PROJECT_REVISION_CONFLICT':
+      return makerFail('PLAN_REVISION_CONFLICT', 409, plain);
+    case 'APPROVAL_BINDING_MISMATCH':
+      return makerFail('APPROVAL_BINDING_MISMATCH', 409, plain);
+    case 'REQUEST_ID_CONFLICT':
+    case 'REQUEST_STATE_UNKNOWN':
+      return makerFail('REQUEST_ID_CONFLICT', 409, plain);
+    case 'TASK_NOT_FOUND':
+    case 'GODOT_PROJECT_NOT_FOUND':
+    case 'GODOT_TEMPLATE_NOT_FOUND':
+      return makerFail('NOT_FOUND', 404, plain);
+    case 'GODOT_ARCHIVE_TOO_LARGE':
+      return makerFail('LIMIT_EXCEEDED', 400, plain, { limit: 'max-256mib-archive' });
+    case 'LIMIT_EXCEEDED':
+      return makerFail('LIMIT_EXCEEDED', 400, plain);
+    case 'UNSUPPORTED':
+      return makerFail('UNSUPPORTED', 400, plain);
+    case 'INVALID_ARGUMENT':
+      return makerFail('INVALID_ARGUMENT', 400, plain);
+    default:
+      return makerFail('TOOL_FAILED', 500, plain);
+  }
+}
+
+export type MakerJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+/** Delivery result of a succeeded run (contract sections 5.2 and 6.2). */
+export type MakerJobResult = {
+  archiveId: string;
+  sha256: string;
+  projectId: string;
+  engine: 'godot' | 'web';
+  subtype: string;
+  /** validate_project runtime.status: passed | not_requested | skipped | unavailable | failed | timed_out. */
+  runtime: string;
+  runtimeRequested: boolean;
+  openGamePlanId: string;
+};
+
+/** MakerJob (contract section 6.2) plus the plan ids for traceability. */
+export type MakerJob = {
+  id: string;
+  projectId: string;
+  kind: 'execute';
+  status: MakerJobStatus;
+  progress: number;
+  step: string;
+  message: string;
+  result: MakerJobResult | null;
+  error: { error: string; message: string; details?: Record<string, unknown> } | null;
+  updatedAt: string;
+  /** Maker plan id (mk_plan_<hex>) from the brief or planner output. */
+  planId: string;
+  /** OpenGame execution-plan id once create_plan has run, else null. */
+  openGamePlanId: string | null;
+};
+
+/** Explicit user approval attested by the OASIS backend (contract 8). */
+export type MakerRunApproval = {
+  approved: boolean;
+  approvedBy?: string;
+  approverNote?: string;
+};
+
+export type MakerRunInput = {
+  /** Structured brief; the adapter plans it with OG-3 (planMakerBrief). */
+  brief?: MakerBriefInput;
+  /** Planner output (MakerExecutionPlan); used as-is, steps included. */
+  plan?: MakerExecutionPlan;
+  /**
+   * Existing OpenGame plan id when OASIS already called create_plan /
+   * approve_task itself through phase1/call. The adapter then skips to
+   * the get_plan verification and never calls approve_task.
+   */
+  openGamePlanId?: string;
+  /**
+   * Explicit approval attestation. Required when the adapter must run
+   * create_plan / approve_task itself; without approved === true and
+   * approvedBy "oasis-user" the run is rejected with GATE_REQUIRED
+   * before anything is written.
+   */
+  approval?: MakerRunApproval;
+  /**
+   * Runtime validation flag for the validate_project step. Defaults to
+   * true when OPENGAME_GODOT_BIN is configured, else false (contract
+   * section 5.2 step 8). An explicit value always wins over the plan's
+   * baked runtime flag, because the plan may have been built for a
+   * different host.
+   */
+  runtime?: boolean;
+  /** Overall run deadline in ms (default 600000, 30000..1800000). */
+  timeoutMs?: number;
+};
+
+type MakerRunRecord = {
+  job: MakerJob;
+  workspace: string;
+  plan: MakerExecutionPlan;
+  openGamePlanId: string | null;
+  runtimeRequested: boolean;
+  timeoutMs: number;
+  startedAt: number;
+};
+
+const runs = new Map<string, MakerRunRecord>();
+/** Serial queue: one heavy run executes at a time (contract section 6.2). */
+let runQueue: Promise<void> = Promise.resolve();
+
+function newRunId(): string {
+  return `mk_job_${randomBytes(6).toString('hex')}`;
+}
+
+function touch(job: MakerJob): void {
+  job.updatedAt = new Date().toISOString();
+}
+
+/**
+ * Runtime validation is requested only when a Godot binary is configured
+ * on this host (contract section 5.2 step 8). Passing runtime:true with
+ * no binary would make validate_project fail with
+ * GODOT_BINARY_UNAVAILABLE, so the adapter decides here instead of
+ * leaving it to the validate step.
+ */
+export function isGodotRuntimeAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.OPENGAME_GODOT_BIN?.trim());
+}
+
+function stepLabel(step: MakerExecutionStep): string {
+  if (step.tool === 'motion_execution_plan') return step.action ?? 'execution_plan';
+  return step.taskId ?? step.tool;
+}
+
+function stepMessage(step: MakerExecutionStep): string {
+  const args = step.args;
+  switch (step.tool) {
+    case 'motion_execution_plan':
+      return step.action === 'create_plan'
+        ? 'Creating execution plan…'
+        : `Recording approval for task ${step.taskId}…`;
+    case 'motion_godot_create_project':
+      return 'Creating Godot project…';
+    case 'motion_godot_import_asset':
+      return `Importing asset ${String(args.targetPath ?? '')}…`;
+    case 'motion_godot_apply_template':
+      return `Applying template ${String(args.templateId ?? args.template ?? '')}…`;
+    case 'motion_godot_build_scene':
+    case 'motion_godot_build_scene_3d':
+      return `Building scene ${String(args.scenePath ?? '')}…`;
+    case 'motion_godot_write_files':
+      return 'Writing project files…';
+    case 'motion_godot_validate_project':
+      return 'Validating Godot project…';
+    case 'motion_godot_export_archive':
+      return 'Exporting Godot project archive…';
+    case 'motion_game_create':
+      return 'Creating web game…';
+    default:
+      return `Running ${stepLabel(step)}…`;
+  }
+}
+
+/**
+ * Verify, from a freshly read plan, that every planned task is approved
+ * by "oasis-user" and bound to this project, plan revision, and engine.
+ * This runs after approve_task and BEFORE any project mutation.
+ */
+function verifyPlanApproval(stored: any, plan: MakerExecutionPlan): void {
+  if (stored.projectId !== plan.projectId || stored.engine !== plan.engine) {
+    throw makerFail(
+      'APPROVAL_BINDING_MISMATCH', 409,
+      `Execution plan is bound to project ${stored.projectId} (${stored.engine}), not ${plan.projectId} (${plan.engine}).`,
+    );
+  }
+  if (stored.revision !== plan.planRevision) {
+    throw makerFail(
+      'PLAN_REVISION_CONFLICT', 409,
+      `Execution plan revision is ${stored.revision}, expected ${plan.planRevision}.`,
+    );
+  }
+  const storedTasks = new Map<string, any>((stored.tasks ?? []).map((task: any) => [task.id, task]));
+  for (const task of plan.tasks) {
+    const storedTask = storedTasks.get(task.id);
+    const approval = storedTask?.approval;
+    const approved = storedTask
+      && (storedTask.status === 'approved' || storedTask.status === 'completed')
+      && approval
+      && approval.approvedBy === MAKER_APPROVED_BY
+      && approval.projectId === plan.projectId
+      && approval.planRevision === plan.planRevision
+      && approval.engine === plan.engine
+      && approval.taskId === task.id;
+    if (!approved) {
+      throw makerFail(
+        'GATE_REQUIRED', 409,
+        `Task ${task.id} has no explicit approval by "${MAKER_APPROVED_BY}"; refusing to execute.`,
+        { taskId: task.id, planId: plan.id },
+      );
+    }
+  }
+}
+
+async function dispatchMakerStep(
+  step: MakerExecutionStep,
+  workspace: string,
+  runtimeRoot?: string,
+): Promise<any> {
+  if (step.tool === 'motion_execution_plan') return dispatchExecutionTool(step.tool, step.args, workspace);
+  if (step.tool === 'motion_godot_apply_template' && step.args.template === undefined
+    && typeof step.args.templateId === 'string') {
+    // Tolerate pre-built plans from before the planner emitted the
+    // tool's `template` argument (OG-3 emitted `templateId`).
+    return dispatchGodotTool(step.tool, { ...step.args, template: step.args.templateId }, workspace);
+  }
+  if (step.tool.startsWith('motion_godot_')) return dispatchGodotTool(step.tool, step.args, workspace);
+  if (step.tool.startsWith('motion_game_')) return dispatchGameTool(step.tool, step.args, workspace, runtimeRoot);
+  throw makerFail('UNSUPPORTED', 400, `Maker plan step uses unsupported tool ${step.tool}.`, { tool: step.tool });
+}
+
+async function executeMakerRun(runId: string): Promise<void> {
+  const record = runs.get(runId);
+  if (!record) return;
+  const { job, workspace, plan } = record;
+  const deadline = record.startedAt + record.timeoutMs;
+  let openGamePlanId = record.openGamePlanId;
+  let archiveId: string | undefined;
+  let sha256: string | undefined;
+  let runtimeStatus = 'not_requested';
+  const totalSteps = plan.steps.length;
+  const executionPlanSteps = plan.steps.filter(step => step.tool === 'motion_execution_plan').length;
+  let doneSteps = 0;
+
+  const checkDeadline = (step: string) => {
+    if (Date.now() > deadline) {
+      throw makerFail('TIMEOUT', 504, `Maker run exceeded its ${record.timeoutMs} ms deadline at step ${step}.`, { step });
+    }
+  };
+
+  try {
+    job.status = 'running';
+    touch(job);
+
+    // --- Phase 1: plan + approvals (no project mutation yet) --------------
+    const basePlan: MakerExecutionPlan = JSON.parse(JSON.stringify(plan)) as MakerExecutionPlan;
+    if (openGamePlanId) {
+      // OASIS already created and approved the plan through phase1/call:
+      // verify it, never approve anything ourselves.
+      job.step = 'verify_approval';
+      job.message = 'Verifying all tasks are approved…';
+      touch(job);
+      const stored = await dispatchExecutionTool('motion_execution_plan', {
+        action: 'get_plan', planId: openGamePlanId, requestId: `maker-verify-${runId}`,
+      }, workspace) as any;
+      verifyPlanApproval(stored, plan);
+      // The create_plan / approve_task steps already happened (via
+      // phase1/call, before this run), so they count as done.
+      doneSteps = executionPlanSteps;
+      job.progress = Math.round((doneSteps / totalSteps) * 100);
+      touch(job);
+    } else {
+      const createStep = plan.steps.find(step => step.tool === 'motion_execution_plan' && step.action === 'create_plan');
+      if (!createStep) throw makerFail('INVALID_ARGUMENT', 400, 'Maker plan has no create_plan step.');
+      job.step = 'create_plan';
+      job.message = stepMessage(createStep);
+      touch(job);
+      const created = await dispatchMakerStep(createStep, workspace) as any;
+      openGamePlanId = created.id as string;
+      record.openGamePlanId = openGamePlanId;
+      job.openGamePlanId = openGamePlanId;
+      doneSteps += 1;
+      job.progress = Math.round((doneSteps / totalSteps) * 100);
+      touch(job);
+
+      // Approve each task, skipping tasks that are already approved (a
+      // re-run replays create_plan and must not fail on TASK_ALREADY_COMPLETED).
+      const storedBefore = await dispatchExecutionTool('motion_execution_plan', {
+        action: 'get_plan', planId: openGamePlanId, requestId: `maker-verify-${runId}`,
+      }, workspace) as any;
+      const alreadyApproved = new Map<string, any>(
+        (storedBefore.tasks ?? []).map((task: any) => [task.id, task]),
+      );
+      for (const step of plan.steps.filter(item => item.tool === 'motion_execution_plan' && item.action === 'approve_task')) {
+        checkDeadline(stepLabel(step));
+        const prior = alreadyApproved.get(step.taskId ?? '');
+        if (prior && (prior.status === 'approved' || prior.status === 'completed')
+          && prior.approval?.approvedBy === MAKER_APPROVED_BY) {
+          doneSteps += 1;
+          job.progress = Math.round((doneSteps / totalSteps) * 100);
+          continue;
+        }
+        job.step = 'approve_task';
+        job.message = stepMessage(step);
+        touch(job);
+        const resolved = resolveMakerPlanGate(basePlan, { openGamePlanId });
+        const resolvedStep = resolved.steps.find(item => item.tool === 'motion_execution_plan'
+          && item.action === 'approve_task' && item.taskId === step.taskId);
+        await dispatchMakerStep(resolvedStep ?? step, workspace);
+        doneSteps += 1;
+        job.progress = Math.round((doneSteps / totalSteps) * 100);
+        touch(job);
+      }
+
+      // Gate check BEFORE any project mutation: re-read the plan and
+      // verify every task is approved by "oasis-user".
+      job.step = 'verify_approval';
+      job.message = 'Verifying all tasks are approved…';
+      touch(job);
+      const stored = await dispatchExecutionTool('motion_execution_plan', {
+        action: 'get_plan', planId: openGamePlanId, requestId: `maker-verify-${runId}`,
+      }, workspace) as any;
+      verifyPlanApproval(stored, plan);
+    }
+
+    // --- Phase 2: project mutations, in contract section 5.2 order -------
+    const mutationSteps = plan.steps.filter(step => step.tool !== 'motion_execution_plan');
+    for (const step of mutationSteps) {
+      checkDeadline(stepLabel(step));
+      job.step = stepLabel(step);
+      job.message = stepMessage(step);
+      touch(job);
+      let args: Record<string, unknown>;
+      if (step.args.expectedRevision === undefined) {
+        // Create-gate step (create_project / motion_game_create): the
+        // project does not exist yet, so there is no revision to pin.
+        const resolved = resolveMakerPlanGate(basePlan, { openGamePlanId: openGamePlanId! });
+        args = resolved.steps.find(item => item.taskId === step.taskId && item.tool === step.tool)?.args ?? step.args;
+      } else if (step.args.expectedRevision === PROJECT_REVISION_PLACEHOLDER) {
+        // Mutation step: pin the live project revision, read fresh before
+        // every call because each mutation changes it.
+        if (plan.engine !== 'godot') {
+          throw makerFail('INVALID_ARGUMENT', 400, `Maker step ${step.tool} requires a project revision but engine is ${plan.engine}.`);
+        }
+        const project = await dispatchGodotTool('motion_godot_get_project', { id: plan.projectId }, workspace) as any;
+        const resolved = resolveMakerPlanGate(basePlan, {
+          openGamePlanId: openGamePlanId!,
+          projectRevision: project.revision as string,
+        });
+        args = resolved.steps.find(item => item.taskId === step.taskId && item.tool === step.tool)?.args ?? step.args;
+      } else {
+        // Already resolved (a pre-built plan carrying a concrete
+        // revision): use the step arguments as supplied.
+        args = step.args;
+      }
+      if (step.tool === 'motion_godot_validate_project') {
+        // The adapter owns the runtime decision (contract 5.2 step 8):
+        // the plan's baked flag may come from a different host.
+        args = { ...args, runtime: record.runtimeRequested };
+      }
+      const result = await dispatchMakerStep({ ...step, args }, workspace);
+      if (step.tool === 'motion_godot_validate_project') {
+        runtimeStatus = typeof result?.runtime?.status === 'string' ? result.runtime.status : 'not_requested';
+        if (result?.ok === false) {
+          const errors = Array.isArray(result.errors) ? result.errors : [];
+          const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+          if (runtimeStatus === 'timed_out') {
+            throw makerFail('TIMEOUT', 504, 'Godot runtime validation timed out.', {
+              errors, warnings, runtime: runtimeStatus, step: stepLabel(step),
+            });
+          }
+          throw makerFail('VALIDATION_FAILED', 422, 'Godot project validation failed.', {
+            errors, warnings, runtime: runtimeStatus, step: stepLabel(step),
+          });
+        }
+      }
+      if (step.tool === 'motion_godot_export_archive') {
+        archiveId = result?.archiveId as string | undefined;
+        sha256 = result?.sha256 as string | undefined;
+        if (!archiveId || !sha256) {
+          throw makerFail('TOOL_FAILED', 500, 'Export archive did not return an archiveId and sha256.');
+        }
+      }
+      // Record task completion so the next chained task's dependency is
+      // satisfied. The planner chains every task on the previous one, but
+      // only create_project (and validate_project, via evidence) complete
+      // their own task; the other mutations leave the task merely
+      // approved. TASK_ALREADY_COMPLETED is expected for those tools and
+      // for replays, not a failure.
+      if (step.taskId) {
+        try {
+          await dispatchExecutionTool('motion_execution_plan', {
+            action: 'complete_task',
+            engine: plan.engine,
+            planId: openGamePlanId!,
+            taskId: step.taskId,
+            planRevision: plan.planRevision,
+            projectId: plan.projectId,
+            requestId: `maker-${plan.id}-complete-${step.taskId}`,
+          }, workspace);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!/TASK_ALREADY_COMPLETED/.test(message)) throw error;
+        }
+      }
+      doneSteps += 1;
+      job.progress = Math.round((doneSteps / totalSteps) * 100);
+      job.step = stepLabel(step);
+      touch(job);
+    }
+
+    if (plan.engine === 'godot' && (!archiveId || !sha256)) {
+      throw makerFail('TOOL_FAILED', 500, 'Maker run finished without an exported Godot archive.');
+    }
+    job.status = 'succeeded';
+    job.progress = 100;
+    job.step = mutationSteps.length ? stepLabel(mutationSteps[mutationSteps.length - 1]) : 'create_plan';
+    job.message = plan.engine === 'godot'
+      ? `Maker run completed: Godot archive ${archiveId} ready.`
+      : 'Maker run completed: web game created.';
+    job.result = plan.engine === 'godot'
+      ? {
+          archiveId: archiveId!,
+          sha256: sha256!,
+          projectId: plan.projectId,
+          engine: plan.engine,
+          subtype: plan.subtype,
+          runtime: runtimeStatus,
+          runtimeRequested: record.runtimeRequested,
+          openGamePlanId: openGamePlanId!,
+        }
+      : {
+          archiveId: '',
+          sha256: '',
+          projectId: plan.projectId,
+          engine: plan.engine,
+          subtype: plan.subtype,
+          runtime: runtimeStatus,
+          runtimeRequested: record.runtimeRequested,
+          openGamePlanId: openGamePlanId!,
+        };
+    touch(job);
+  } catch (error) {
+    const mapped = mapMakerError(error);
+    job.status = 'failed';
+    job.error = {
+      error: mapped.error,
+      message: mapped.plainMessage,
+      ...(mapped.details ? { details: mapped.details } : {}),
+    };
+    job.message = `Maker run failed at step ${job.step}: ${mapped.plainMessage}`;
+    touch(job);
+  }
+}
+
+/**
+ * Start a Maker run. Synchronous pre-checks (reference image, planner
+ * limits, missing approval) reject immediately with the shared error
+ * model and write nothing; a valid run is queued and executed in the
+ * background, and the caller polls motion_maker_job_status with runId.
+ */
+export function startMakerRun(
+  workspace: string,
+  input: MakerRunInput,
+): { runId: string; job: MakerJob } {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw makerFail('INVALID_ARGUMENT', 400, 'A Maker run input object is required.');
+  }
+  const hasBrief = input.brief !== undefined && input.brief !== null;
+  const hasPlan = input.plan !== undefined && input.plan !== null;
+  if (hasBrief === hasPlan) {
+    throw makerFail('INVALID_ARGUMENT', 400, 'Exactly one of brief or plan is required to start a Maker run.');
+  }
+  const referenceImage = (input as { referenceImage?: unknown }).referenceImage
+    ?? (hasBrief ? (input.brief as MakerBriefInput).referenceImage : undefined);
+  if (typeof referenceImage === 'string' && referenceImage.trim()) {
+    throw makerFail('UNSUPPORTED', 400, 'Reference images are not supported in Maker Phase 1.', {
+      feature: 'referenceImage',
+    });
+  }
+
+  const runtimeRequested = typeof input.runtime === 'boolean'
+    ? input.runtime
+    : isGodotRuntimeAvailable();
+  const timeoutMs = input.timeoutMs === undefined ? MAKER_RUN_DEFAULT_TIMEOUT_MS : input.timeoutMs;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < MAKER_RUN_MIN_TIMEOUT_MS || timeoutMs > MAKER_RUN_MAX_TIMEOUT_MS) {
+    throw makerFail('INVALID_ARGUMENT', 400, `timeoutMs must be an integer between ${MAKER_RUN_MIN_TIMEOUT_MS} and ${MAKER_RUN_MAX_TIMEOUT_MS}.`);
+  }
+
+  let plan: MakerExecutionPlan;
+  if (hasBrief) {
+    const planned = planMakerBrief(input.brief as MakerBriefInput, { godotRuntimeAvailable: runtimeRequested });
+    if (planned.success === false) {
+      throw makerFail(
+        planned.error as MakerErrorCode,
+        planned.status,
+        planned.message,
+        planned.details as Record<string, unknown>,
+      );
+    }
+    plan = planned.plan;
+  } else {
+    plan = input.plan as MakerExecutionPlan;
+    if (typeof plan.projectId !== 'string' || !plan.projectId
+      || (plan.engine !== 'godot' && plan.engine !== 'web')
+      || !Array.isArray(plan.steps) || plan.steps.length === 0
+      || !Array.isArray(plan.tasks) || plan.tasks.length === 0) {
+      throw makerFail('INVALID_ARGUMENT', 400, 'plan must be a MakerExecutionPlan with projectId, engine, tasks, and steps.');
+    }
+  }
+
+  const suppliedPlanId = typeof input.openGamePlanId === 'string' && input.openGamePlanId
+    ? input.openGamePlanId
+    : undefined;
+  const plannedPlanId = plan.openGamePlanId !== OPEN_GAME_PLAN_ID_PLACEHOLDER ? plan.openGamePlanId : undefined;
+  const openGamePlanId = suppliedPlanId ?? plannedPlanId ?? null;
+  if (suppliedPlanId && plannedPlanId && suppliedPlanId !== plannedPlanId) {
+    throw makerFail('APPROVAL_BINDING_MISMATCH', 409, 'openGamePlanId does not match the plan openGamePlanId.', {
+      openGamePlanId: suppliedPlanId,
+      planOpenGamePlanId: plannedPlanId,
+    });
+  }
+
+  // No existing plan: the adapter must run create_plan / approve_task
+  // itself, which requires the explicit approval attestation. Without
+  // it, reject BEFORE anything is written.
+  if (!openGamePlanId) {
+    const approval = input.approval;
+    if (!approval || approval.approved !== true || approval.approvedBy !== MAKER_APPROVED_BY) {
+      throw makerFail(
+        'GATE_REQUIRED', 409,
+        'Maker execution requires explicit user approval (approved: true, approvedBy "oasis-user"); refusing to execute.',
+        { planId: plan.id, projectId: plan.projectId },
+      );
+    }
+  } else if (input.approval && input.approval.approved !== true) {
+    throw makerFail(
+      'GATE_REQUIRED', 409,
+      'Maker execution was explicitly not approved; refusing to execute.',
+      { planId: plan.id, projectId: plan.projectId },
+    );
+  }
+
+  const runId = newRunId();
+  const job: MakerJob = {
+    id: runId,
+    projectId: plan.projectId,
+    kind: 'execute',
+    status: 'queued',
+    progress: 0,
+    step: 'create_plan',
+    message: 'Maker run queued; waiting for an execution slot.',
+    result: null,
+    error: null,
+    updatedAt: new Date().toISOString(),
+    planId: plan.id,
+    openGamePlanId,
+  };
+  runs.set(runId, {
+    job,
+    workspace: workspace,
+    plan,
+    openGamePlanId,
+    runtimeRequested,
+    timeoutMs,
+    startedAt: Date.now(),
+  });
+  const execution = async () => { await executeMakerRun(runId); };
+  runQueue = runQueue.then(execution, execution);
+  return { runId, job: { ...job } };
+}
+
+export function getMakerJob(runId: unknown): MakerJob {
+  if (typeof runId !== 'string' || !runId) {
+    throw makerFail('INVALID_ARGUMENT', 400, 'runId is required.');
+  }
+  const record = runs.get(runId);
+  if (!record) {
+    throw makerFail('NOT_FOUND', 404, `Maker job not found: ${runId}`, { runId });
+  }
+  return { ...record.job };
+}
+
+/** Dispatch the Maker adapter tools exposed through POST /api/phase1/call. */
+export async function dispatchMakerTool(name: string, args: Record<string, unknown>, workspace: string) {
+  if (name === 'motion_maker_run') {
+    const { runId, job } = startMakerRun(workspace, args as unknown as MakerRunInput);
+    return { success: true, runId, job };
+  }
+  if (name === 'motion_maker_job_status') {
+    return { success: true, job: getMakerJob(args.runId) };
+  }
+  throw makerFail('INVALID_ARGUMENT', 400, `Unknown Maker tool: ${name}`);
+}

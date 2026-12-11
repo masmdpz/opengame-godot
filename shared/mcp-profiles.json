@@ -45,6 +45,8 @@
       "openmotion_game_publish",
       "openmotion_game_wechat",
       "openmotion_execution_plan",
+      "openmotion_maker_run",
+      "openmotion_maker_job_status",
       "openmotion_godot_create_project",
       "openmotion_godot_get_project",
       "openmotion_godot_read_file",

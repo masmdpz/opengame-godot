@@ -5,6 +5,7 @@ import { toolFailureFields } from './tracking/tool-fields.ts';
 import { transcriptsFor, closeTranscripts } from './gateway/transcription.ts';
 import { projectArchiveHttp } from './gateway/project-archive-http.ts';
 import { godotArchiveHttp } from './gateway/godot-archive-http.ts';
+import { MakerAdapterError } from './gateway/maker-adapter.ts';
 import { modelMetadata } from './gateway/model-metadata.ts';
 import { assetConversations } from './gateway/asset-chat.ts';
 import { agentRuntimesFor, isHostAllowed, isLocalDirectEnabled, resolvePublicOrigin } from './gateway/agent-runtimes.ts';
@@ -1349,6 +1350,19 @@ export async function handler(req: IncomingMessage, res: ServerResponse, store =
         return json(res, 200, rpcBridge ? result : visible);
       }
       catch (error) {
+        // Batch 11 (OG-2): Maker adapter errors carry the shared OASIS
+        // error model (contract section 9), so they keep their own HTTP
+        // status and { success, error, message, details } body instead of
+        // the generic 400 tool-failure shape. Other tool errors are
+        // unchanged.
+        if (error instanceof MakerAdapterError) {
+          return json(res, error.status, {
+            success: false,
+            error: error.error,
+            message: error.plainMessage,
+            ...(error.details ? { details: error.details } : {}),
+          });
+        }
         const message = error instanceof Error ? error.message : 'Tool failed';
         const { error_code, invalid_field, validation_rule } = toolFailureFields(error);
         const settingsHandoff = (error as { settingsHandoff?: unknown })?.settingsHandoff;

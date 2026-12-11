@@ -1,0 +1,415 @@
+// Batch 11 (OG-2): Maker adapter tests.
+//
+// The adapter orchestrates the Gemini contract section 5.2 sequence
+// (create_plan -> approve_task -> get_plan verification -> create_project
+// -> apply_template -> build_scene -> write_files -> validate_project ->
+// export_archive) through POST /api/phase1/call as motion_maker_run /
+// motion_maker_job_status, and reports a pollable MakerJob (section 6.2).
+//
+// These tests pin the adapter's contract behaviour:
+//   (a) a run without explicit approval is rejected with GATE_REQUIRED
+//       (409) before any plan or project is written;
+//   (b) a non-null referenceImage is rejected with UNSUPPORTED (400);
+//   (c) a valid small Godot 2D run (runtime:false) succeeds with an
+//       archiveId + sha256 matching the exported ZIP, and progress moves
+//       0 -> 100 through the contract steps;
+//   (d) OpenGame errors map to the shared contract error model;
+//   (e) polling returns the MakerJob shape, and a second run queues
+//       behind an active run instead of executing in parallel.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { dispatchMakerTool, MakerAdapterError, mapMakerError } from '../gateway/maker-adapter.ts';
+import { planMakerBrief, type MakerBriefInput, type MakerExecutionPlan } from '../shared/maker-planner.ts';
+import { dispatchExecutionTool } from '../gateway/game-execution.ts';
+import { startServer } from '../server.ts';
+import { fixture } from './fixtures.ts';
+
+async function temporaryWorkspace(run: (directory: string) => Promise<void>) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'opengame-maker-adapter-'));
+  try { await run(directory); }
+  finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+const APPROVAL = { approved: true, approvedBy: 'oasis-user', approverNote: 'Approved from the OASIS Maker UI' };
+
+function valid2dBrief(projectId = 'maker-platformer'): MakerBriefInput {
+  return {
+    id: `mk_plan_${projectId}`,
+    projectId,
+    engine: 'godot',
+    subtype: '2d',
+    prompt: 'Buat game platformer 2D sederhana dengan koin',
+    referenceImage: null,
+    summary: 'Platformer 2D: player, coin.',
+    templateId: 'health-component',
+    scenes: [
+      {
+        name: 'Main',
+        rootType: 'Node2D',
+        nodes: [
+          { name: 'Player', type: 'CharacterBody2D' },
+          { name: 'Coin', type: 'Area2D' },
+        ],
+      },
+    ],
+    files: [
+      { path: 'scripts/player.gd', content: 'extends CharacterBody2D\n' },
+    ],
+  };
+}
+
+async function pollJob(workspace: string, runId: string, timeoutMs = 30_000) {
+  const snapshots: any[] = [];
+  const deadline = Date.now() + timeoutMs;
+  let job: any;
+  do {
+    job = (await dispatchMakerTool('motion_maker_job_status', { runId }, workspace) as any).job;
+    snapshots.push({ status: job.status, progress: job.progress, step: job.step });
+    if (job.status === 'succeeded' || job.status === 'failed') return { job, snapshots };
+    await new Promise(resolve => setTimeout(resolve, 5));
+  } while (Date.now() < deadline);
+  throw new Error(`Maker job ${runId} did not finish within ${timeoutMs} ms (last status: ${job.status}, step: ${job.step})`);
+}
+
+async function assertRejectsMaker(promise: Promise<unknown>, error: string, status: number) {
+  await assert.rejects(promise, (thrown: unknown) => {
+    assert.ok(thrown instanceof MakerAdapterError, `expected MakerAdapterError, got ${thrown}`);
+    assert.equal((thrown as MakerAdapterError).error, error);
+    assert.equal((thrown as MakerAdapterError).status, status);
+    return true;
+  });
+}
+
+test('Maker run without explicit approval is rejected with GATE_REQUIRED and writes nothing', () => temporaryWorkspace(async workspace => {
+  // No approval attestation at all.
+  await assertRejectsMaker(
+    dispatchMakerTool('motion_maker_run', { brief: valid2dBrief(), runtime: false }, workspace),
+    'GATE_REQUIRED', 409,
+  );
+  // Explicitly not approved.
+  await assertRejectsMaker(
+    dispatchMakerTool('motion_maker_run', {
+      brief: valid2dBrief(), runtime: false,
+      approval: { approved: false, approvedBy: 'oasis-user' },
+    }, workspace),
+    'GATE_REQUIRED', 409,
+  );
+  // Approved by someone other than the OASIS user attestation.
+  await assertRejectsMaker(
+    dispatchMakerTool('motion_maker_run', {
+      brief: valid2dBrief(), runtime: false,
+      approval: { approved: true, approvedBy: 'someone-else' },
+    }, workspace),
+    'GATE_REQUIRED', 409,
+  );
+  // Nothing was written: no execution plan, no Godot project.
+  await assert.rejects(lstat(path.join(workspace, 'game-execution')), /ENOENT/);
+  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
+}));
+
+test('Maker run with a reference image is rejected with UNSUPPORTED before execution', () => temporaryWorkspace(async workspace => {
+  await assertRejectsMaker(
+    dispatchMakerTool('motion_maker_run', {
+      brief: { ...valid2dBrief(), referenceImage: 'data:image/png;base64,iVBORw0KGgo=' },
+      runtime: false,
+      approval: APPROVAL,
+    }, workspace),
+    'UNSUPPORTED', 400,
+  );
+  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
+}));
+
+test('Maker valid Godot 2D run succeeds with an archive whose sha256 matches the exported ZIP', () => temporaryWorkspace(async workspace => {
+  const started = await dispatchMakerTool('motion_maker_run', {
+    brief: valid2dBrief(), runtime: false, approval: APPROVAL,
+  }, workspace) as any;
+  assert.equal(started.success, true);
+  assert.match(started.runId, /^mk_job_[a-f0-9]{12}$/);
+  assert.equal(started.job.status, 'queued');
+  assert.equal(started.job.progress, 0);
+  assert.equal(started.job.kind, 'execute');
+  assert.equal(started.job.projectId, 'maker-platformer');
+
+  const { job, snapshots } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.progress, 100);
+  assert.equal(job.step, 'export_archive');
+  assert.equal(job.error, null);
+  assert.equal(job.result.projectId, 'maker-platformer');
+  assert.equal(job.result.engine, 'godot');
+  assert.equal(job.result.subtype, '2d');
+  assert.equal(job.result.runtimeRequested, false);
+  assert.equal(job.result.runtime, 'not_requested');
+  assert.match(job.result.archiveId, /^[a-f0-9-]{36}$/);
+  assert.match(job.result.sha256, /^[a-f0-9]{64}$/);
+
+  // The reported checksum matches the ZIP bytes export_archive wrote.
+  const zipBytes = await readFile(path.join(workspace, 'godot-archives', 'files', `${job.result.archiveId}.zip`));
+  assert.equal(createHash('sha256').update(zipBytes).digest('hex'), job.result.sha256);
+  assert.ok(zipBytes.length > 0);
+
+  // Progress moved 0 -> 100 through the contract steps, monotonically.
+  assert.ok(snapshots.length >= 2, `expected several polls, got ${snapshots.length}`);
+  assert.equal(snapshots[0].progress, 0);
+  assert.equal(snapshots[snapshots.length - 1].progress, 100);
+  for (let index = 1; index < snapshots.length; index++) {
+    assert.ok(snapshots[index].progress >= snapshots[index - 1].progress, 'progress must not go backwards');
+  }
+  const distinctProgress = new Set(snapshots.map(snapshot => snapshot.progress));
+  assert.ok(distinctProgress.size >= 3, `expected intermediate progress values, got ${[...distinctProgress]}`);
+  const distinctSteps = new Set(snapshots.map(snapshot => snapshot.step));
+  assert.ok(distinctSteps.size >= 2, `expected several steps, got ${[...distinctSteps]}`);
+  assert.ok(distinctSteps.has('export_archive'), 'final step must be export_archive');
+  assert.ok(
+    distinctSteps.has('create_project') || distinctSteps.has('build_scene') || distinctSteps.has('validate_project'),
+    `expected a mutation step among ${[...distinctSteps]}`,
+  );
+
+  // The project itself was created with the planned scene, template, and file.
+  const projectFiles = await readFile(path.join(workspace, 'godot-projects', 'maker-platformer', 'project.godot'), 'utf8');
+  assert.match(projectFiles, /config_version=5/);
+  const scene = await readFile(path.join(workspace, 'godot-projects', 'maker-platformer', 'scenes', 'main.tscn'), 'utf8');
+  assert.match(scene, /name="Player"/);
+  assert.match(scene, /name="Coin"/);
+  const template = await readFile(path.join(workspace, 'godot-projects', 'maker-platformer', 'scripts', 'health-component.gd'), 'utf8');
+  assert.ok(template.length > 0);
+}));
+
+test('Maker polling returns the contract MakerJob shape and NOT_FOUND for unknown runs', () => temporaryWorkspace(async workspace => {
+  const started = await dispatchMakerTool('motion_maker_run', {
+    brief: valid2dBrief(), runtime: false, approval: APPROVAL,
+  }, workspace) as any;
+  const polled = (await dispatchMakerTool('motion_maker_job_status', { runId: started.runId }, workspace) as any).job;
+  assert.equal(polled.id, started.runId);
+  assert.equal(polled.projectId, 'maker-platformer');
+  assert.equal(polled.kind, 'execute');
+  assert.ok(['queued', 'running', 'succeeded', 'failed'].includes(polled.status), polled.status);
+  assert.equal(typeof polled.progress, 'number');
+  assert.ok(polled.progress >= 0 && polled.progress <= 100);
+  assert.equal(typeof polled.step, 'string');
+  assert.equal(typeof polled.message, 'string');
+  assert.ok(polled.result === null || typeof polled.result === 'object');
+  assert.ok(polled.error === null || typeof polled.error === 'object');
+  assert.match(polled.updatedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+  await assertRejectsMaker(
+    dispatchMakerTool('motion_maker_job_status', { runId: 'mk_job_0123456789ab' }, workspace),
+    'NOT_FOUND', 404,
+  );
+
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'succeeded');
+}));
+
+test('Maker second run queues behind an active run instead of executing in parallel', () => temporaryWorkspace(async workspace => {
+  const first = await dispatchMakerTool('motion_maker_run', {
+    brief: valid2dBrief('maker-first'), runtime: false, approval: APPROVAL,
+  }, workspace) as any;
+  // Wait until the first run is actually executing, so the second run
+  // cannot slip in front of it.
+  let firstJob: any;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    firstJob = (await dispatchMakerTool('motion_maker_job_status', { runId: first.runId }, workspace) as any).job;
+    if (firstJob.status === 'running') break;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.equal(firstJob.status, 'running');
+  const second = await dispatchMakerTool('motion_maker_run', {
+    brief: valid2dBrief('maker-second'), runtime: false, approval: APPROVAL,
+  }, workspace) as any;
+  assert.equal(second.job.status, 'queued');
+  const secondPolled = (await dispatchMakerTool('motion_maker_job_status', { runId: second.runId }, workspace) as any).job;
+  assert.equal(secondPolled.status, 'queued');
+  const firstDone = await pollJob(workspace, first.runId);
+  assert.equal(firstDone.job.status, 'succeeded');
+  const secondDone = await pollJob(workspace, second.runId);
+  assert.equal(secondDone.job.status, 'succeeded');
+  assert.notEqual(secondDone.job.result.archiveId, firstDone.job.result.archiveId);
+}));
+
+test('Maker error mapping: OpenGame codes become the shared contract codes', () => {
+  assert.deepEqual(
+    { error: mapMakerError(new Error('PROJECT_REVISION_CONFLICT: project revision is abc')).error, status: mapMakerError(new Error('PROJECT_REVISION_CONFLICT: x')).status },
+    { error: 'PLAN_REVISION_CONFLICT', status: 409 },
+  );
+  assert.deepEqual(
+    { error: mapMakerError(new Error('TASK_NOT_APPROVED: task has no approval')).error, status: mapMakerError(new Error('TASK_NOT_APPROVED: x')).status },
+    { error: 'GATE_REQUIRED', status: 409 },
+  );
+  assert.deepEqual(
+    { error: mapMakerError(new Error('PLAN_NOT_FOUND: execution plan was not found')).error, status: mapMakerError(new Error('PLAN_NOT_FOUND: x')).status },
+    { error: 'GATE_REQUIRED', status: 409 },
+  );
+  assert.deepEqual(
+    { error: mapMakerError(new Error('REQUEST_ID_CONFLICT: requestId was already used')).error, status: mapMakerError(new Error('REQUEST_ID_CONFLICT: x')).status },
+    { error: 'REQUEST_ID_CONFLICT', status: 409 },
+  );
+  assert.deepEqual(
+    { error: mapMakerError(new Error('GODOT_PROJECT_NOT_FOUND: no such project')).error, status: mapMakerError(new Error('GODOT_PROJECT_NOT_FOUND: x')).status },
+    { error: 'NOT_FOUND', status: 404 },
+  );
+  assert.deepEqual(
+    mapMakerError(new Error('GODOT_ARCHIVE_TOO_LARGE: project exceeds the bounded archive limit')).details,
+    { limit: 'max-256mib-archive' },
+  );
+  assert.equal(mapMakerError(new Error('GODOT_ARCHIVE_TOO_LARGE: x')).error, 'LIMIT_EXCEEDED');
+  assert.equal(mapMakerError(new MakerAdapterError('GATE_REQUIRED', 409, 'already mapped')).error, 'GATE_REQUIRED');
+});
+
+test('Maker run against an already-created plan verifies approvals instead of approving', () => temporaryWorkspace(async workspace => {
+  // OASIS created the plan and approved its tasks through phase1/call;
+  // the adapter must verify that via get_plan and run the mutations.
+  const planned = planMakerBrief(valid2dBrief(), { godotRuntimeAvailable: false });
+  assert.equal(planned.success, true);
+  const plan = (planned as { plan: MakerExecutionPlan }).plan;
+  const created = await dispatchExecutionTool('motion_execution_plan', {
+    action: 'create_plan', engine: 'godot', projectId: plan.projectId, title: plan.title,
+    tasks: plan.tasks.map(({ id, title, dependsOn }) => ({ id, title, dependsOn })),
+    requestId: 'maker-adapter-existing-plan',
+  }, workspace) as any;
+  for (const task of plan.tasks) {
+    await dispatchExecutionTool('motion_execution_plan', {
+      action: 'approve_task', engine: 'godot', planId: created.id, taskId: task.id,
+      planRevision: created.revision, projectId: plan.projectId,
+      approvedBy: 'oasis-user', requestId: `maker-adapter-existing-approve-${task.id}`,
+    }, workspace);
+  }
+  const started = await dispatchMakerTool('motion_maker_run', {
+    plan: { ...plan, openGamePlanId: created.id }, runtime: false,
+  }, workspace) as any;
+  assert.equal(started.job.status, 'queued');
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.openGamePlanId, created.id);
+  assert.ok(job.result.archiveId);
+
+  // A plan bound to a different project fails the binding check with
+  // APPROVAL_BINDING_MISMATCH and creates no project.
+  const other = planMakerBrief(valid2dBrief('maker-other'), { godotRuntimeAvailable: false });
+  assert.equal(other.success, true);
+  const otherPlan = (other as { plan: MakerExecutionPlan }).plan;
+  const mismatched = await dispatchMakerTool('motion_maker_run', {
+    plan: { ...otherPlan, openGamePlanId: created.id }, runtime: false,
+  }, workspace) as any;
+  const failed = await pollJob(workspace, mismatched.runId);
+  assert.equal(failed.job.status, 'failed');
+  assert.equal(failed.job.error.error, 'APPROVAL_BINDING_MISMATCH');
+  assert.equal(failed.job.error.message.includes('maker-platformer'), true);
+  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-other')), /ENOENT/);
+
+  // An unknown plan id maps PLAN_NOT_FOUND to GATE_REQUIRED, with no
+  // project mutation.
+  const missing = await dispatchMakerTool('motion_maker_run', {
+    plan: { ...otherPlan, openGamePlanId: '00000000-0000-0000-0000-000000000000' }, runtime: false,
+  }, workspace) as any;
+  const missingFailed = await pollJob(workspace, missing.runId);
+  assert.equal(missingFailed.job.status, 'failed');
+  assert.equal(missingFailed.job.error.error, 'GATE_REQUIRED');
+  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-other')), /ENOENT/);
+}));
+
+test('Maker run with an unapproved existing plan fails with GATE_REQUIRED and writes no project', () => temporaryWorkspace(async workspace => {
+  const planned = planMakerBrief(valid2dBrief(), { godotRuntimeAvailable: false });
+  assert.equal(planned.success, true);
+  const plan = (planned as { plan: MakerExecutionPlan }).plan;
+  const created = await dispatchExecutionTool('motion_execution_plan', {
+    action: 'create_plan', engine: 'godot', projectId: plan.projectId, title: plan.title,
+    tasks: plan.tasks.map(({ id, title, dependsOn }) => ({ id, title, dependsOn })),
+    requestId: 'maker-adapter-unapproved-plan',
+  }, workspace) as any;
+  // No approve_task calls: the get_plan verification must refuse.
+  const started = await dispatchMakerTool('motion_maker_run', {
+    plan: { ...plan, openGamePlanId: created.id }, runtime: false,
+  }, workspace) as any;
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'failed');
+  assert.equal(job.error.error, 'GATE_REQUIRED');
+  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
+}));
+
+function postPhase1Call(port: number, body: unknown): Promise<{ status: number; body: any }> {
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/motion-api/phase1/call',
+        method: 'POST',
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          Origin: `http://127.0.0.1:${port}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+        },
+      },
+      res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => {
+          let parsed: any = null;
+          try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { parsed = null; }
+          resolve({ status: res.statusCode ?? 0, body: parsed });
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+async function pollJobHttp(port: number, runId: string, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  let last: any;
+  do {
+    last = await postPhase1Call(port, { name: 'motion_maker_job_status', arguments: { runId } });
+    assert.equal(last.status, 200);
+    if (last.body.job.status === 'succeeded' || last.body.job.status === 'failed') return last.body.job;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } while (Date.now() < deadline);
+  throw new Error(`Maker job ${runId} did not finish over HTTP within ${timeoutMs} ms`);
+}
+
+test('Maker tools work over real HTTP POST /api/phase1/call with contract error bodies', () => fixture(async store => {
+  const running = await startServer(store, 0, { editor: false });
+  try {
+    const port = (running.server.address() as { port: number }).port;
+
+    const unknown = await postPhase1Call(port, { name: 'motion_maker_job_status', arguments: { runId: 'mk_job_0123456789ab' } });
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.body.success, false);
+    assert.equal(unknown.body.error, 'NOT_FOUND');
+
+    const unapproved = await postPhase1Call(port, {
+      name: 'motion_maker_run',
+      arguments: { brief: valid2dBrief(), runtime: false },
+    });
+    assert.equal(unapproved.status, 409);
+    assert.equal(unapproved.body.success, false);
+    assert.equal(unapproved.body.error, 'GATE_REQUIRED');
+
+    const started = await postPhase1Call(port, {
+      name: 'motion_maker_run',
+      arguments: { brief: valid2dBrief(), runtime: false, approval: APPROVAL },
+    });
+    assert.equal(started.status, 200);
+    assert.equal(started.body.success, true);
+    assert.match(started.body.runId, /^mk_job_[a-f0-9]{12}$/);
+    assert.equal(started.body.job.status, 'queued');
+
+    const job = await pollJobHttp(port, started.body.runId);
+    assert.equal(job.status, 'succeeded');
+    assert.equal(job.progress, 100);
+    assert.match(job.result.archiveId, /^[a-f0-9-]{36}$/);
+    assert.match(job.result.sha256, /^[a-f0-9]{64}$/);
+    const zipBytes = await readFile(path.join(store.directory, 'godot-archives', 'files', `${job.result.archiveId}.zip`));
+    assert.equal(createHash('sha256').update(zipBytes).digest('hex'), job.result.sha256);
+  } finally {
+    await running.close();
+  }
+}, false));

@@ -1,6 +1,7 @@
 import { copyAttemptPattern, templateEntries } from './template-attribution.ts';
 import { gameTools } from './game-tools.ts';
 import { godotTools } from './godot-tools.ts';
+import { makerTools } from './maker-tools.ts';
 import { executionTools } from './game-execution.ts';
 import { ToolInputError } from './tool-input-error.ts';
 import { inlineVideoUri } from './inline-video.ts';
@@ -33,6 +34,7 @@ export const phase1Tools = [
   ...executionTools,
   ...gameTools,
   ...godotTools,
+  ...makerTools,
   ...capabilityMetaTools,
   workspaceAssetUseTool,
   assetLibraryTool,

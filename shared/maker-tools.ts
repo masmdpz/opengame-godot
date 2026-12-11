@@ -1,0 +1,81 @@
+// Public MCP schemas for the OASIS Maker adapter tools (Batch 11, OG-2).
+//
+// The OASIS Maker backend drives OpenGame through POST /api/phase1/call:
+//   openmotion_maker_run starts an async run from an approved Maker plan
+//   and returns a runId immediately; openmotion_maker_job_status polls the
+//   run and returns the MakerJob (contract section 6.2).
+//
+// The `brief` and `plan` arguments use additionalProperties: true because
+// a MakerBriefInput / MakerExecutionPlan carries nested scene, asset, and
+// step structures that the adapter validates in code (shared/maker-planner
+// limit pre-check, approval attestation, get_plan verification) instead
+// of in the transport schema.
+import { MAKER_APPROVED_BY } from './maker-planner.ts';
+
+const writes = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const reads = { readOnlyHint: true, openWorldHint: false };
+const object = (properties: Record<string, unknown>, required: string[]) => ({
+  type: 'object', properties, required, additionalProperties: false,
+});
+const projectId = { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$' };
+
+const briefSchema = {
+  type: 'object',
+  description: 'Structured Maker brief (MakerPlanDraft / GameBrief, contract section 6.1): projectId, engine, subtype, prompt, scenes, entities, assets, files, templateId, and feature flags. A non-null referenceImage is rejected with UNSUPPORTED.',
+  properties: {
+    id: { type: 'string', minLength: 1, maxLength: 100 },
+    projectId,
+    engine: { type: 'string', enum: ['godot', 'web', 'html5', 'godot-2d', 'godot-3d'] },
+    subtype: { type: 'string', enum: ['2d', '3d', 'web', 'godot', 'godot-2d', 'godot-3d', 'html5'] },
+    prompt: { type: 'string', minLength: 1, maxLength: 8000 },
+    referenceImage: { type: ['string', 'null'], description: 'Must be null in Maker Phase 1; a non-null value is rejected with UNSUPPORTED before any execution.' },
+    summary: { type: 'string', maxLength: 2000 },
+    title: { type: 'string', maxLength: 200 },
+    displayName: { type: 'string', maxLength: 80 },
+    templateId: { type: 'string', maxLength: 64 },
+  },
+  additionalProperties: true,
+};
+
+const planSchema = {
+  type: 'object',
+  description: 'Planner output (MakerExecutionPlan) from planMakerBrief: id, projectId, engine, subtype, tasks, and the ordered phase1/call steps. The adapter resolves the {openGamePlanId} and {projectRevision} gate placeholders itself.',
+  properties: {
+    id: { type: 'string', minLength: 1, maxLength: 100 },
+    projectId,
+    engine: { type: 'string', enum: ['godot', 'web'] },
+    subtype: { type: 'string', enum: ['2d', '3d', 'web'] },
+    openGamePlanId: { type: 'string', minLength: 1, maxLength: 100 },
+  },
+  additionalProperties: true,
+};
+
+export const makerTools = [
+  {
+    name: 'openmotion_maker_run',
+    title: 'OpenMotion · Run Maker Plan',
+    description: 'Start an async OASIS Maker run: plan a Maker brief (or use a supplied planner output), create the execution plan, record the explicit user approval per task (approvedBy "oasis-user"), verify every task is approved, then run the contract section 5.2 sequence (create_project, import_asset, apply_template, build_scene, write_files, validate_project, export_archive) and return the Godot archive id and SHA-256. Returns immediately with a runId; poll openmotion_maker_job_status for progress. Without an explicit approval attestation the run is rejected with GATE_REQUIRED before anything is written, and a non-null referenceImage is rejected with UNSUPPORTED. Only one heavy run executes at a time; further runs stay queued.',
+    inputSchema: object({
+      brief: briefSchema,
+      plan: planSchema,
+      openGamePlanId: { type: 'string', minLength: 1, maxLength: 100, description: 'Existing OpenGame plan id when OASIS already called create_plan and approve_task itself through phase1/call; the adapter then verifies the approvals with get_plan and never approves anything itself.' },
+      approval: object({
+        approved: { type: 'boolean', description: 'Must be true: the explicit user approval from the OASIS Maker UI.' },
+        approvedBy: { type: 'string', minLength: 1, maxLength: 120, description: `Must be "${MAKER_APPROVED_BY}" when the adapter runs approve_task itself.` },
+        approverNote: { type: 'string', maxLength: 500 },
+      }, ['approved']),
+      runtime: { type: 'boolean', description: 'Runtime validation for the validate_project step. Defaults to true when OPENGAME_GODOT_BIN is configured on this host, else false (static validation only, runtime recorded as not_requested).' },
+      timeoutMs: { type: 'integer', minimum: 30000, maximum: 1800000, description: 'Overall run deadline in milliseconds; defaults to 600000. Exceeding it fails the run with TIMEOUT.' },
+    }, []),
+    annotations: writes,
+  },
+  {
+    name: 'openmotion_maker_job_status',
+    title: 'OpenMotion · Maker Job Status',
+    description: 'Poll one Maker run by runId and return its MakerJob: id, projectId, kind "execute", status (queued, running, succeeded, failed), progress 0-100, active step, message, result with archiveId and sha256 on success, and the shared error model on failure. Unknown runIds return NOT_FOUND.',
+    inputSchema: object({
+      runId: { type: 'string', minLength: 1, maxLength: 100, description: 'Run id returned by openmotion_maker_run (mk_job_<hex>).' },
+    }, ['runId']),
+    annotations: reads,
+  },
+];
