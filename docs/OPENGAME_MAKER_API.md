@@ -457,8 +457,10 @@ adapter verifies approvals against the planned task set and executes
 mutation steps under those task ids. A plan created with unrelated
 task ids (for example OASIS-local preview/LLM tasks) plus
 `brief` + `openGamePlanId` does **not** verify: the planned tasks have
-no approvals in that plan and the run fails with `GATE_REQUIRED`
-before any mutation. OASIS-local preview tasks are not a substitute:
+no approvals in that plan and the run fails verification before any
+mutation (`APPROVAL_BINDING_MISMATCH` when the stored task set differs
+from the planned one, `GATE_REQUIRED` when planned tasks are simply
+unapproved). OASIS-local preview tasks are not a substitute:
 either use Pattern A (adapter creates and approves the planner plan
 after the attestation), or create the Pattern B plan from the planner
 output for the exact brief.
