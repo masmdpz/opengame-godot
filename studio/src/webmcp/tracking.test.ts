@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { phase1Tools } from '../../../shared/phase1-tools';
-import { buildOpenMotionWebMcpTools } from '../../../shared/webmcp-tools';
+import { buildOpenMotionWebMcpTools, WEBMCP_TOOL_NAMES } from '../../../shared/webmcp-tools';
 import { webMcpToolNames, studioEvents } from '../../../tracking/events';
 import { validProperties } from '../../../tracking/core';
 import { buildStudioTools } from './useStudioAgentTools';
@@ -75,7 +75,7 @@ describe('WebMCP registration and invocation tracking', () => {
     const original = [...buildOpenMotionWebMcpTools(vi.fn()), ...buildStudioTools({ current: {} as never })];
     expect([...webMcpToolNames].sort()).toEqual(original.map(tool => tool.name).sort());
     expect(webMcpToolNames).toHaveLength(31);
-    const exposed = phase1Tools.filter(tool => !tool.name.startsWith('openmotion_game_'));
+    const exposed = phase1Tools.filter(tool => WEBMCP_TOOL_NAMES.has(tool.name));
     expect(original.slice(0, exposed.length).map(tool => tool.inputSchema)).toEqual(exposed.map(tool => tool.inputSchema));
     const reply = { ok: true, privateResult: 'PRIVATE_CONTENT' };
     const handlers = original.map(() => vi.fn(async () => reply));

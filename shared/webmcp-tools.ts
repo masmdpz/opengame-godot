@@ -7,10 +7,48 @@ function failure(message: string, applied: boolean | 'unknown', fallback = 'WEBM
   return { isError: true, error: { code, message, applied, ...(validation?.invalid_field ? { invalid_field: validation.invalid_field, validation_rule: validation.validation_rule } : {}) } };
 }
 
+/**
+ * Tools exposed to the in-page WebMCP surface, by explicit name.
+ *
+ * Fail-closed by design: a newly registered phase1 tool is NOT exposed to
+ * page agents until its name is added here deliberately. The previous
+ * prefix-exclusion filter (game_/godot_/maker_/execution-plan) silently
+ * exposed any new tool family whose name did not match those prefixes.
+ * Game, Godot, Maker, and execution-plan tools serve the user's external
+ * Agent over MCP; they are deliberately absent from this list.
+ */
+export const WEBMCP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'openmotion_capability_discover',
+  'openmotion_capability_run',
+  'openmotion_job_manage',
+  'openmotion_asset_manage',
+  'openmotion_assets_use',
+  'openmotion_assets',
+  'openmotion_project_archive',
+  'openmotion_manage_project',
+  'openmotion_media_use',
+  'openmotion_list_templates',
+  'openmotion_get_template',
+  'openmotion_list_skills',
+  'openmotion_get_skill',
+  'openmotion_create_project',
+  'openmotion_open_preview',
+  'openmotion_import_assets',
+  'openmotion_get_project',
+  'openmotion_edit_project',
+  'openmotion_export_request',
+  'openmotion_list_versions',
+  'openmotion_restore_version',
+  'openmotion_export_cancel',
+  'openmotion_design_catalog',
+  'openmotion_design_project',
+  'openmotion_design_edit',
+  'openmotion_design_comments',
+]);
+
 /** Page registration reuses the public contract and the existing service authority. */
 export function buildOpenMotionWebMcpTools(request: (url: string, init?: RequestInit) => Promise<Response>) {
-  // Game, Godot, Maker, and execution-plan tools serve the user's external Agent over MCP; the in-page WebMCP surface does not expose them.
-  return phase1Tools.filter(tool => !tool.name.startsWith('openmotion_game_') && !tool.name.startsWith('openmotion_godot_') && !tool.name.startsWith('openmotion_maker_') && tool.name !== 'openmotion_execution_plan').map(tool => ({
+  return phase1Tools.filter(tool => WEBMCP_TOOL_NAMES.has(tool.name)).map(tool => ({
     name: tool.name,
     title: tool.title,
     description: tool.description + ' WebMCP returns the existing service result on success, or isError=true with error={code,message,applied}. After an uncertain write, read the project or original job before retrying; retain the original requestId.',

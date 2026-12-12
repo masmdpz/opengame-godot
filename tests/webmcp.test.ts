@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { phase1Tools } from '../shared/phase1-tools.ts';
-import { buildOpenMotionWebMcpTools } from '../shared/webmcp-tools.ts';
+import { buildOpenMotionWebMcpTools, WEBMCP_TOOL_NAMES } from '../shared/webmcp-tools.ts';
 import { fixture } from './fixtures.ts';
 import { transport } from './http.ts';
 import { pluginRoot } from '../hyperframes.ts';
@@ -43,8 +43,17 @@ test('all twenty-six registered domain names reuse public schemas and forward un
   const tools = buildOpenMotionWebMcpTools(async (url, init) => { calls.push({ url, init }); return Response.json(result); });
   assert.equal(tools.length, 26);
   assert.deepEqual(tools.map(tool => tool.name).sort(), Object.keys(inputs).sort());
-  // Game, Godot, Maker, and execution-plan tools are external-Agent-only and deliberately excluded from WebMCP.
-  const browserTools = phase1Tools.filter(tool => !tool.name.startsWith('openmotion_game_') && !tool.name.startsWith('openmotion_godot_') && !tool.name.startsWith('openmotion_maker_') && tool.name !== 'openmotion_execution_plan');
+  // WebMCP exposure is an explicit fail-closed allowlist: every allowlisted
+  // name must exist in the registry (a typo or rename fails here instead of
+  // silently dropping a tool), and external-Agent-only families stay out.
+  const registryNames = new Set(phase1Tools.map(tool => tool.name));
+  for (const name of WEBMCP_TOOL_NAMES) assert.ok(registryNames.has(name), `allowlisted WebMCP tool missing from registry: ${name}`);
+  for (const name of WEBMCP_TOOL_NAMES) {
+    assert.ok(!name.startsWith('openmotion_game_') && !name.startsWith('openmotion_godot_')
+      && !name.startsWith('openmotion_maker_') && name !== 'openmotion_execution_plan',
+    `external-Agent-only tool allowlisted for WebMCP: ${name}`);
+  }
+  const browserTools = phase1Tools.filter(tool => WEBMCP_TOOL_NAMES.has(tool.name));
   assert.deepEqual(tools.map(tool => tool.name), browserTools.map(tool => tool.name));
   for (const [i, tool] of tools.entries()) {
     assert.equal(tool.inputSchema, browserTools[i].inputSchema);
