@@ -19,7 +19,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -615,3 +615,147 @@ test('Maker supplied plan limits are pre-checked before queueing', () => tempora
 
   await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
 }));
+
+test('Maker prompt-only Godot 3D run exports a non-empty gameplay scaffold', () => temporaryWorkspace(async workspace => {
+  const started = await dispatchMakerTool('motion_maker_run', {
+    brief: {
+      projectId: 'moba-5v5-offline',
+      engine: 'godot',
+      subtype: '3d',
+      title: 'Moba 5v5 Offline',
+      prompt: 'Offline 5v5 MOBA with three lanes, turrets, jungle and AI heroes.',
+      tasks: [
+        { id: 't1', title: 'Build the arena and lanes' },
+        { id: 't2', title: 'Hero movement and camera' },
+      ],
+    },
+    runtime: false,
+    approval: APPROVAL,
+  }, workspace) as any;
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'succeeded', JSON.stringify(job.error));
+  assert.match(job.result.sha256, /^[a-f0-9]{64}$/);
+  const zipBytes = await readFile(path.join(workspace, 'godot-archives', 'files', `${job.result.archiveId}.zip`));
+  assert.ok(zipBytes.length > 2000, `archive is not a hollow scaffold (${zipBytes.length} bytes)`);
+  const projectDir = path.join(workspace, 'godot-projects', 'moba-5v5-offline');
+  const projectGodot = await readFile(path.join(projectDir, 'project.godot'), 'utf8');
+  assert.match(projectGodot, /run\/main_scene="res:\/\/main\.tscn"/);
+  const scene = await readFile(path.join(projectDir, 'main.tscn'), 'utf8');
+  assert.match(scene, /type="Node3D"/);
+  for (const expected of ['Ground', 'MidLane', 'AllyTurretMid', 'EnemyBase', 'Hero', 'Camera', 'Sun']) {
+    assert.match(scene, new RegExp(`name="${expected}"`), `main scene contains ${expected}`);
+  }
+  const hero = await readFile(path.join(projectDir, 'scripts', 'hero.gd'), 'utf8');
+  assert.match(hero, /move_and_slide/);
+  const cameraRig = await readFile(path.join(projectDir, 'scripts', 'camera_rig.gd'), 'utf8');
+  assert.match(cameraRig, /target_path/);
+}));
+
+/** Self-contained glTF 2.0 triangle GLB (embedded buffer, one mesh/scene). */
+function minimalGlb(): Buffer {
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+  const indices = new Uint16Array([0, 1, 2]);
+  const binary = Buffer.concat([Buffer.from(positions.buffer), Buffer.from(normals.buffer), Buffer.from(indices.buffer)]);
+  const binaryChunk = Buffer.alloc(Math.ceil(binary.length / 4) * 4);
+  binary.copy(binaryChunk);
+  const gltf = {
+    asset: { version: '2.0', generator: 'OpenGame test fixture' },
+    scene: 0,
+    scenes: [{ name: 'Scene', nodes: [0] }],
+    nodes: [{ name: 'Triangle', mesh: 0 }],
+    meshes: [{ name: 'TriangleMesh', primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2 }] }],
+    buffers: [{ byteLength: binary.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 },
+      { buffer: 0, byteOffset: 36, byteLength: 36, target: 34962 },
+      { buffer: 0, byteOffset: 72, byteLength: 6, target: 34963 },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] },
+      { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+      { bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' },
+    ],
+  };
+  const json = Buffer.from(JSON.stringify(gltf), 'utf8');
+  const jsonChunk = Buffer.alloc(Math.ceil(json.length / 4) * 4, 0x20);
+  json.copy(jsonChunk);
+  const header = Buffer.alloc(12);
+  header.write('glTF', 0, 'ascii');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + jsonChunk.length + 8 + binaryChunk.length, 8);
+  const jsonHeader = Buffer.alloc(8);
+  jsonHeader.writeUInt32LE(jsonChunk.length, 0);
+  jsonHeader.write('JSON', 4, 'ascii');
+  const binaryHeader = Buffer.alloc(8);
+  binaryHeader.writeUInt32LE(binaryChunk.length, 0);
+  binaryHeader.writeUInt32LE(0x004e4942, 4);
+  return Buffer.concat([header, jsonHeader, jsonChunk, binaryHeader, binaryChunk]);
+}
+
+test('Maker GLB brief without scenes imports, instances, and archives the model', () => temporaryWorkspace(async workspace => {
+  const glb = minimalGlb();
+  const sourcePath = path.join(workspace, 'triangle.glb');
+  await writeFile(sourcePath, glb);
+  const started = await dispatchMakerTool('motion_maker_run', {
+    brief: {
+      projectId: 'glb-arena',
+      engine: 'godot',
+      subtype: '3d',
+      title: 'GLB Arena',
+      prompt: 'A 3D arena showing my imported triangle model',
+      assets: [{
+        sourcePath,
+        targetPath: 'models/triangle.glb',
+        sizeBytes: glb.length,
+        selfContained: true,
+        sha256: createHash('sha256').update(glb).digest('hex'),
+      }],
+    },
+    runtime: false,
+    approval: APPROVAL,
+  }, workspace) as any;
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'succeeded', JSON.stringify(job.error));
+
+  // The exported ZIP lists the imported model under models/.
+  const zipBytes = await readFile(path.join(workspace, 'godot-archives', 'files', `${job.result.archiveId}.zip`));
+  assert.equal(createHash('sha256').update(zipBytes).digest('hex'), job.result.sha256);
+  assert.ok(
+    zipBytes.toString('latin1').includes('models/triangle.glb'),
+    'archive contains a models/triangle.glb entry',
+  );
+
+  // The project copy is byte-identical and the scaffold scene instances
+  // it as an ImportedModel3D PackedScene ExtResource, not an orphan file.
+  const projectDir = path.join(workspace, 'godot-projects', 'glb-arena');
+  const copied = await readFile(path.join(projectDir, 'models', 'triangle.glb'));
+  assert.deepEqual(copied, glb);
+  const scene = await readFile(path.join(projectDir, 'main.tscn'), 'utf8');
+  assert.match(scene, /\[ext_resource type="PackedScene" path="res:\/\/models\/triangle\.glb" id="[^"]+"\]/);
+  assert.match(scene, /\[node name="triangle" parent="\." instance=ExtResource\("[^"]+"\)\]/);
+}));
+
+test('Maker re-run with the same projectId allocates a fresh id instead of failing or overwriting', () => temporaryWorkspace(async workspace => {
+  const brief = valid2dBrief('mk_4180f2b2742e');
+  const first = await dispatchMakerTool('motion_maker_run', { brief, runtime: false, approval: { ...APPROVAL, contentHash: makerBriefContentHash(brief) } }, workspace) as any;
+  const firstJob = (await pollJob(workspace, first.runId)).job;
+  assert.equal(firstJob.status, 'succeeded', JSON.stringify(firstJob.error));
+  assert.equal(firstJob.result.projectId, 'mk_4180f2b2742e');
+  const marker = path.join(workspace, 'godot-projects', 'mk_4180f2b2742e', 'scripts', 'player.gd');
+  const before = await readFile(marker, 'utf8');
+
+  const second = await dispatchMakerTool('motion_maker_run', { brief, runtime: false, approval: { ...APPROVAL, contentHash: makerBriefContentHash(brief) } }, workspace) as any;
+  const secondJob = (await pollJob(workspace, second.runId)).job;
+  assert.equal(secondJob.status, 'succeeded', JSON.stringify(secondJob.error));
+  assert.notEqual(secondJob.result.projectId, 'mk_4180f2b2742e');
+  assert.match(secondJob.result.projectId, /^mk_4180f2b2742e-/);
+  assert.equal(await readFile(marker, 'utf8'), before);
+}));
+
+test('mapMakerError keeps the real detail for an existing Godot project', () => {
+  const mapped = mapMakerError(new Error('GODOT_PROJECT_EXISTS: mk_4180f2b2742e'));
+  assert.equal(mapped.error, 'PROJECT_EXISTS');
+  assert.match(mapped.plainMessage, /already exists/);
+  assert.match(mapped.plainMessage, /mk_4180f2b2742e/);
+});

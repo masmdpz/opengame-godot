@@ -121,6 +121,7 @@ export type MakerErrorCode =
   | 'UNSUPPORTED'
   | 'TIMEOUT'
   | 'NOT_FOUND'
+  | 'PROJECT_EXISTS'
   | 'INVALID_ARGUMENT'
   | 'TOOL_FAILED';
 
@@ -185,6 +186,10 @@ export function mapMakerError(error: unknown): MakerAdapterError {
     case 'GODOT_PROJECT_NOT_FOUND':
     case 'GODOT_TEMPLATE_NOT_FOUND':
       return makerFail('NOT_FOUND', 404, plain);
+    case 'GODOT_PROJECT_EXISTS':
+      return makerFail('PROJECT_EXISTS', 409,
+        `Godot project ${plain} already exists; refusing to overwrite it. Run again to allocate a fresh project id.`,
+        { projectId: plain });
     case 'GODOT_ARCHIVE_TOO_LARGE':
       return makerFail('LIMIT_EXCEEDED', 400, plain, { limit: 'max-256mib-archive' });
     case 'LIMIT_EXCEEDED':
@@ -300,6 +305,8 @@ type MakerRunRecord = {
   /** Idempotency binding: caller key + hash of the received brief/plan. */
   idempotencyKey: string | null;
   inputContentHash: string;
+  /** True when approval.contentHash bound this run to the approved input. */
+  approvalBound: boolean;
   enqueuedAt: number;
   /** Set when execution actually starts; the deadline counts from here,
    * not from enqueue, so queue wait does not consume the run budget. */
@@ -494,6 +501,56 @@ async function dispatchMakerStep(
   throw makerFail('UNSUPPORTED', 400, `Maker plan step uses unsupported tool ${step.tool}.`, { tool: step.tool });
 }
 
+
+/**
+ * A re-run of the same brief reuses the deterministic projectId, so the
+ * project directory from the first run already exists and create_project
+ * would fail (or worse, overwrite it). Allocate a fresh unique id before
+ * the execution plan and approvals are created, rewriting every step
+ * argument bound to the old id and recomputing the plan content hash.
+ * The approved brief content is unchanged; only the on-disk project
+ * directory name differs, and the result reports the allocated id.
+ */
+async function allocateUniqueGodotProjectId(
+  plan: MakerExecutionPlan, workspace: string, runId: string,
+): Promise<string | null> {
+  if (plan.engine !== 'godot') return null;
+  const exists = async (id: string): Promise<boolean> => {
+    try {
+      await dispatchGodotTool('motion_godot_get_project', { id }, workspace);
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/GODOT_PROJECT_NOT_FOUND|ENOENT|not found/i.test(message)) return false;
+      return true; // unknown state: never risk overwriting
+    }
+  };
+  if (!(await exists(plan.projectId))) return null;
+  const suffix = `-${runId.replace(/[^a-z0-9]/gi, '').slice(-6).toLowerCase()}`;
+  let candidate = `${plan.projectId.slice(0, 40 - suffix.length)}${suffix}`;
+  for (let attempt = 2; await exists(candidate); attempt += 1) {
+    const tail = `${suffix}-${attempt}`;
+    candidate = `${plan.projectId.slice(0, 40 - tail.length)}${tail}`;
+  }
+  const oldId = plan.projectId;
+  plan.projectId = candidate;
+  for (const step of plan.steps) {
+    for (const key of ['name', 'id', 'projectId'] as const) {
+      if (step.args[key] === oldId) step.args[key] = candidate;
+    }
+    // Deterministic requestIds from the first run would replay/conflict
+    // against the changed input; scope them to this allocation.
+    if (typeof step.args.requestId === 'string') step.args.requestId = `${step.args.requestId}${suffix}`;
+  }
+  plan.contentHash = makerPlanContentHash(plan);
+  for (const step of plan.steps) {
+    if (step.tool === 'motion_execution_plan' && 'contentHash' in step.args) {
+      step.args.contentHash = plan.contentHash;
+    }
+  }
+  return candidate;
+}
+
 async function executeMakerRun(runId: string): Promise<void> {
   pruneMakerRuns();
   const record = runs.get(runId);
@@ -520,6 +577,14 @@ async function executeMakerRun(runId: string): Promise<void> {
   try {
     job.status = 'running';
     touch(job);
+    if (!openGamePlanId && record.approvalBound) {
+      const allocated = await allocateUniqueGodotProjectId(plan, workspace, runId);
+      if (allocated) {
+        job.projectId = allocated;
+        job.message = `Project id already existed; allocated fresh project ${allocated}.`;
+        touch(job);
+      }
+    }
 
     // --- Phase 1: plan + approvals (no project mutation yet) --------------
     const basePlan: MakerExecutionPlan = JSON.parse(JSON.stringify(plan)) as MakerExecutionPlan;
@@ -919,6 +984,7 @@ export function startMakerRun(
     timeoutMs,
     idempotencyKey,
     inputContentHash,
+    approvalBound: approvalContentHash !== undefined,
     enqueuedAt: Date.now(),
     startedAt: null,
     finishedAt: null,
