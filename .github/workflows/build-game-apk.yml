@@ -1,0 +1,99 @@
+# Build a per-game Android debug APK from a Maker Godot project ZIP.
+# Manual dispatch only. The ZIP URL must be reachable by the runner and
+# its SHA-256 must match the input; the export preset is generated per
+# game (package name / app name / version). Debug signing: installable
+# for testing, not a Play Store release build.
+name: Build Game APK (Maker)
+
+on:
+  workflow_dispatch:
+    inputs:
+      project-zip-url:
+        description: "HTTPS URL of the Godot project ZIP"
+        required: true
+      project-sha256:
+        description: "Expected SHA-256 of the ZIP (empty to skip)"
+        required: false
+        default: ""
+      package-name:
+        description: "Android application ID"
+        required: true
+        default: "com.oasis.maker.game"
+      app-name:
+        description: "App display name"
+        required: true
+        default: "OASIS Game"
+      version-name:
+        required: false
+        default: "0.1.0"
+      version-code:
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_STATUS: "stable"
+
+jobs:
+  build-game-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Download and verify project ZIP
+        env:
+          ZIP_URL: ${{ inputs.project-zip-url }}
+          ZIP_SHA: ${{ inputs.project-sha256 }}
+        run: |
+          curl -fL "$ZIP_URL" -o game.zip
+          if [ -n "$ZIP_SHA" ]; then echo "$ZIP_SHA  game.zip" | sha256sum -c -; fi
+          mkdir -p game-src && unzip -q game.zip -d game-src
+          PROJECT_FILE="$(find game-src -name project.godot | head -1)"
+          test -n "$PROJECT_FILE" || { echo "project.godot not found in ZIP"; exit 1; }
+          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
+
+      - name: Generate per-game Android export preset
+        env:
+          PKG: ${{ inputs.package-name }}
+          APP: ${{ inputs.app-name }}
+          VNAME: ${{ inputs.version-name }}
+          VCODE: ${{ inputs.version-code }}
+        run: node scripts/prepare-game-export-preset.mjs "$PROJECT_DIR" "$PKG" "$APP" "$VNAME" "$VCODE"
+
+      - name: Set up JDK 17 and Android SDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Godot editor and export templates
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_STATUS}"
+          curl -fL "$BASE/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64.zip" -o godot.zip
+          unzip -q godot.zip && chmod +x "Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64"
+          echo "GODOT_BIN=$PWD/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64" >> "$GITHUB_ENV"
+          curl -fL "$BASE/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_export_templates.tpz" -o templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}"
+          unzip -q templates.tpz -d templates-unzip
+          cp -r templates-unzip/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}/"
+
+      - name: Export debug APK
+        run: |
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --import || true
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-debug Android "$GITHUB_WORKSPACE/game.apk"
+          ls -la game.apk && sha256sum game.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-apk
+          path: game.apk
+          if-no-files-found: error
+          retention-days: 30
