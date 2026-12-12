@@ -2105,7 +2105,7 @@ export async function renameWebGameForUser(workspace: string, id: string, title:
   return replayed ? { ...result, replayed: true } : result;
 }
 
-export async function dispatchGameTool(name: string, args: any, workspace: string, runtimeRoot?: string, options: { bindExpectedRevision?: boolean } = {}) {
+export async function dispatchGameTool(name: string, args: any, workspace: string, runtimeRoot?: string, dispatchOptions: { bindExpectedRevision?: boolean } = {}) {
   const service = gameProjectsFor(workspace, runtimeRoot);
   const store = new GameExecutionStore(workspace);
   const operation = name.replace(/^(?:openmotion|motion)_game_/,'');
@@ -2115,7 +2115,7 @@ export async function dispatchGameTool(name: string, args: any, workspace: strin
     const { result, replayed } = await store.runMutation({
       scope: `web:${projectId}:${op}`,
       gate,
-      bindExpectedRevision: options.bindExpectedRevision,
+      bindExpectedRevision: dispatchOptions.bindExpectedRevision,
       input,
       currentRevision: () => service.revision(projectId),
       completeTask: options.completeTask,
