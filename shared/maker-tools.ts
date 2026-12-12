@@ -70,6 +70,7 @@ export const makerTools = [
       }, ['approved']),
       runtime: { type: 'boolean', description: 'Runtime validation for the validate_project step. Defaults to true when OPENGAME_GODOT_BIN is configured on this host, else false (static validation only, runtime recorded as not_requested).' },
       timeoutMs: { type: 'integer', minimum: 30000, maximum: 1800000, description: 'Overall run deadline in milliseconds; defaults to 600000. Exceeding it fails the run with TIMEOUT.' },
+      idempotencyKey: { type: 'string', pattern: '^[\\w-]{1,100}$', description: 'Optional caller-chosen idempotency key. Repeating the call with the same key and identical brief/plan content returns the original runId/job instead of executing twice; the same key with different content fails with REQUEST_ID_CONFLICT. Keys are retained while the run record lives (in memory, terminal TTL 1 hour).' },
     }, []),
     annotations: writes,
   },

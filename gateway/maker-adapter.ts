@@ -72,6 +72,7 @@ import {
   makerBriefContentHash,
   makerPlanContentHash,
   planMakerBrief,
+  validateMakerPlanLimits,
   resolveMakerPlanGate,
   type MakerBriefInput,
   type MakerExecutionPlan,
@@ -279,6 +280,14 @@ export type MakerRunInput = {
   runtime?: boolean;
   /** Overall run deadline in ms (default 600000, 30000..1800000). */
   timeoutMs?: number;
+  /**
+   * Caller-chosen idempotency key (1-100 word/hyphen chars). Repeating
+   * motion_maker_run with the same key and the same brief/plan content
+   * returns the original run instead of queueing a second execution;
+   * the same key with different content is REQUEST_ID_CONFLICT. Keys
+   * live as long as the run record (in memory; terminal TTL applies).
+   */
+  idempotencyKey?: string;
 };
 
 type MakerRunRecord = {
@@ -288,6 +297,9 @@ type MakerRunRecord = {
   openGamePlanId: string | null;
   runtimeRequested: boolean;
   timeoutMs: number;
+  /** Idempotency binding: caller key + hash of the received brief/plan. */
+  idempotencyKey: string | null;
+  inputContentHash: string;
   enqueuedAt: number;
   /** Set when execution actually starts; the deadline counts from here,
    * not from enqueue, so queue wait does not consume the run budget. */
@@ -296,6 +308,16 @@ type MakerRunRecord = {
 };
 
 const runs = new Map<string, MakerRunRecord>();
+/** idempotencyKey -> runId, for as long as the run record is retained. */
+const runsByIdempotencyKey = new Map<string, string>();
+
+function evictRun(runId: string): void {
+  const record = runs.get(runId);
+  if (record?.idempotencyKey && runsByIdempotencyKey.get(record.idempotencyKey) === runId) {
+    runsByIdempotencyKey.delete(record.idempotencyKey);
+  }
+  runs.delete(runId);
+}
 
 /**
  * Evict terminal run records past their TTL (oldest first) and cap how
@@ -307,7 +329,7 @@ export function pruneMakerRuns(now: number = Date.now()): void {
   for (const [runId, record] of runs) {
     if (record.job.status !== 'succeeded' && record.job.status !== 'failed') continue;
     if (record.finishedAt !== null && now - record.finishedAt > MAKER_TERMINAL_RUN_TTL_MS) {
-      runs.delete(runId);
+      evictRun(runId);
     } else {
       terminal.push([runId, record]);
     }
@@ -315,7 +337,7 @@ export function pruneMakerRuns(now: number = Date.now()): void {
   terminal.sort((a, b) => (a[1].finishedAt ?? 0) - (b[1].finishedAt ?? 0));
   while (terminal.length > MAKER_MAX_TERMINAL_RUNS) {
     const [runId] = terminal.shift()!;
-    runs.delete(runId);
+    evictRun(runId);
   }
 }
 
@@ -762,6 +784,13 @@ export function startMakerRun(
       || !Array.isArray(plan.tasks) || plan.tasks.length === 0) {
       throw makerFail('INVALID_ARGUMENT', 400, 'plan must be a MakerExecutionPlan with projectId, engine, tasks, and steps.');
     }
+    // Supplied plans bypass the planner, so re-derive the documented
+    // Maker limits from the steps before anything is queued.
+    const limitError = validateMakerPlanLimits(plan);
+    if (limitError) {
+      throw makerFail(limitError.error, limitError.status, limitError.message,
+        limitError.details as Record<string, unknown>);
+    }
   }
 
   const suppliedPlanId = typeof input.openGamePlanId === 'string' && input.openGamePlanId
@@ -811,14 +840,14 @@ export function startMakerRun(
       { planId: plan.id, expected: plan.contentHash, actual: planContentHash },
     );
   }
+  const inputContentHash = hasBrief
+    ? makerBriefContentHash(input.brief as MakerBriefInput)
+    : planContentHash;
   const approvalContentHash = input.approval?.contentHash;
   if (approvalContentHash !== undefined) {
     if (typeof approvalContentHash !== 'string' || !/^[a-f0-9]{64}$/.test(approvalContentHash)) {
       throw makerFail('INVALID_ARGUMENT', 400, 'approval.contentHash must be a 64-character lowercase hex SHA-256.');
     }
-    const inputContentHash = hasBrief
-      ? makerBriefContentHash(input.brief as MakerBriefInput)
-      : planContentHash;
     if (approvalContentHash !== inputContentHash) {
       throw makerFail(
         'APPROVAL_BINDING_MISMATCH', 409,
@@ -828,9 +857,33 @@ export function startMakerRun(
     }
   }
 
+  // Idempotency: a retry with the same key and identical content returns
+  // the original run (queued, running, or terminal) instead of executing
+  // twice; the same key with different content is an explicit conflict.
+  // Checked before backpressure so a retry never consumes a queue slot.
+  const idempotencyKey = input.idempotencyKey ?? null;
+  if (idempotencyKey !== null
+    && (typeof idempotencyKey !== 'string' || !/^[\w-]{1,100}$/.test(idempotencyKey))) {
+    throw makerFail('INVALID_ARGUMENT', 400, 'idempotencyKey must be 1-100 word or hyphen characters.');
+  }
+  pruneMakerRuns();
+  if (idempotencyKey !== null) {
+    const existingRunId = runsByIdempotencyKey.get(idempotencyKey);
+    const existing = existingRunId ? runs.get(existingRunId) : undefined;
+    if (existing) {
+      if (existing.inputContentHash !== inputContentHash || existing.workspace !== workspace) {
+        throw makerFail(
+          'REQUEST_ID_CONFLICT', 409,
+          'idempotencyKey was already used with different brief/plan content.',
+          { idempotencyKey, runId: existingRunId },
+        );
+      }
+      return { runId: existingRunId!, job: { ...existing.job } };
+    }
+  }
+
   // Backpressure: reject instead of queueing without bound. Checked after
   // all synchronous validation, before anything is written or queued.
-  pruneMakerRuns();
   const pending = [...runs.values()].filter(record =>
     record.job.status === 'queued' || record.job.status === 'running').length;
   const maxPending = maxPendingRuns();
@@ -864,10 +917,13 @@ export function startMakerRun(
     openGamePlanId,
     runtimeRequested,
     timeoutMs,
+    idempotencyKey,
+    inputContentHash,
     enqueuedAt: Date.now(),
     startedAt: null,
     finishedAt: null,
   });
+  if (idempotencyKey !== null) runsByIdempotencyKey.set(idempotencyKey, runId);
   const execution = async () => { await executeMakerRun(runId); };
   runQueue = runQueue.then(execution, execution);
   return { runId, job: { ...job } };

@@ -210,6 +210,7 @@ Input (`arguments`):
 | `approval` | object | required when the adapter must approve itself | Explicit approval attestation: `approved` (boolean, **must be `true`**), `approvedBy` (string, **must be `"oasis-user"`** when the adapter runs `approve_task`), `approverNote` (string, max 500), `contentHash` (optional, 64-hex SHA-256 of the approved input — see "Content binding" below). When `openGamePlanId` is supplied the attestation is not required (the adapter only verifies) — but an explicit `approved: false` is still rejected with `GATE_REQUIRED` (409). |
 | `runtime` | boolean | no | Runtime validation for the `validate_project` step. Default: `true` when `OPENGAME_GODOT_BIN` is configured on this host, else `false` (see §9). An explicit value always wins over the plan's baked flag, because the plan may have been built for a different host. |
 | `timeoutMs` | integer | no | Overall run deadline, 30,000–1,800,000 ms; default **600,000 ms (10 min)**. Exceeding it fails the run with `TIMEOUT` (504). OG-8 recommends a job timeout ≥ 300 s (§9). |
+| `idempotencyKey` | string | no | Caller-chosen key (1–100 word/hyphen chars). Repeating the call with the same key and identical brief/plan content returns the original `runId`/`job` (queued, running, or terminal) instead of executing twice; the same key with different content fails synchronously with `REQUEST_ID_CONFLICT` (409). Keys live as long as the run record (in memory, terminal TTL 1 hour); after eviction or a server restart the same key starts a new run. |
 
 Success response (HTTP 200, immediate — the run has only been queued).
 The `job` is the full `MakerJob` (§3.2), initially `status: "queued"`,
@@ -368,6 +369,10 @@ Field semantics:
 - `timeoutMs` is measured from when the run starts executing (not
   from enqueue) and is checked between steps plus once after the
   final step; it does not interrupt a step already running.
+
+Retry safety: without `idempotencyKey`, repeating `motion_maker_run`
+queues a **new** run. With a stable key per OASIS job, retries after a
+lost response return the original run instead of executing twice.
 
 Poll every **2 s** until a terminal status (`succeeded` / `failed`).
 Do not poll faster; do not treat a single `running` snapshot as a stall
@@ -565,7 +570,13 @@ path. OASIS should key on the `error` code, not only on the HTTP status.
 ## 8. Hard limits
 
 Enforced by the builders and the OG-3 planner pre-check
-(`shared/maker-planner.ts`: `MAKER_MAX_*`, `MAKER_LIMITS`):
+(`shared/maker-planner.ts`: `MAKER_MAX_*`, `MAKER_LIMITS`). A supplied
+`plan` is pre-checked the same way (`validateMakerPlanLimits`): scene
+node counts, written-file sizes/count, and total inline content are
+re-derived from the steps and rejected synchronously with
+`LIMIT_EXCEEDED` before queueing. Asset byte sizes cannot be
+re-derived from steps (`sourcePath` only); the import tool and archive
+export keep their own bounds.
 
 | Limit | Value | `details.limit` |
 |---|---|---|

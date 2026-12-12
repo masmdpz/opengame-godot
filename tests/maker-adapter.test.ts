@@ -563,3 +563,55 @@ test('Maker run against a plan approved for different content fails binding', ()
   assert.equal(job.error.error, 'APPROVAL_BINDING_MISMATCH');
   await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
 }));
+
+test('Maker idempotencyKey returns the original run and conflicts on different content', () => temporaryWorkspace(async workspace => {
+  const input = {
+    brief: valid2dBrief(), runtime: false, approval: APPROVAL,
+    idempotencyKey: 'oasis-job-123',
+  };
+  const first = await dispatchMakerTool('motion_maker_run', input, workspace) as any;
+  // Retry while queued/running: same run, no second execution queued.
+  const retry = await dispatchMakerTool('motion_maker_run', input, workspace) as any;
+  assert.equal(retry.runId, first.runId);
+  const { job } = await pollJob(workspace, first.runId);
+  assert.equal(job.status, 'succeeded');
+  // Retry after completion still returns the original terminal job.
+  const afterDone = await dispatchMakerTool('motion_maker_run', input, workspace) as any;
+  assert.equal(afterDone.runId, first.runId);
+  assert.equal(afterDone.job.status, 'succeeded');
+  assert.equal(afterDone.job.result.archiveId, job.result.archiveId);
+  // Same key, different content: explicit conflict, nothing new queued.
+  await assertRejectsMaker(dispatchMakerTool('motion_maker_run', {
+    ...input,
+    brief: { ...valid2dBrief(), prompt: 'A completely different game' },
+  }, workspace), 'REQUEST_ID_CONFLICT', 409);
+  await assertRejectsMaker(dispatchMakerTool('motion_maker_run', {
+    ...input, idempotencyKey: 'bad key!',
+  }, workspace), 'INVALID_ARGUMENT', 400);
+}));
+
+test('Maker supplied plan limits are pre-checked before queueing', () => temporaryWorkspace(async workspace => {
+  const planned = planMakerBrief(valid2dBrief(), { godotRuntimeAvailable: false });
+  assert.equal(planned.success, true);
+  const base = (planned as { plan: MakerExecutionPlan }).plan;
+
+  // 245 scene nodes in a supplied plan: LIMIT_EXCEEDED, not a late failure.
+  const nodePlan = JSON.parse(JSON.stringify(base));
+  nodePlan.steps.find((step: any) => step.tool === 'motion_godot_build_scene').args.nodes =
+    Array.from({ length: 245 }, (_, i) => ({ name: `N${i}`, type: 'Sprite2D' }));
+  delete nodePlan.contentHash;
+  await assertRejectsMaker(dispatchMakerTool('motion_maker_run', {
+    plan: nodePlan, runtime: false, approval: APPROVAL,
+  }, workspace), 'LIMIT_EXCEEDED', 400);
+
+  // Oversized inline file in a supplied plan.
+  const filePlan = JSON.parse(JSON.stringify(base));
+  filePlan.steps.find((step: any) => step.tool === 'motion_godot_write_files')
+    .args.files = [{ path: 'scripts/big.gd', content: 'x'.repeat(8 * 1024 * 1024 + 1) }];
+  delete filePlan.contentHash;
+  await assertRejectsMaker(dispatchMakerTool('motion_maker_run', {
+    plan: filePlan, runtime: false, approval: APPROVAL,
+  }, workspace), 'LIMIT_EXCEEDED', 400);
+
+  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
+}));

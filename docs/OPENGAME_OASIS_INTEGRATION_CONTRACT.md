@@ -181,8 +181,11 @@ Honest list; none of these are silently "handled":
    Pattern A preview binding closes only when OASIS sends
    `approval.contentHash`. Plans/approvals recorded without a hash
    still verify on task identity alone (compatibility).
-3. **No cancel, no idempotency key** for `motion_maker_run`.
-   Retry = new run. OASIS must guard retries itself.
+3. **No cancel** for `motion_maker_run`. Idempotency key is
+   implemented: send a stable `idempotencyKey` per OASIS job and
+   retries return the original run (same content) or
+   `REQUEST_ID_CONFLICT` (different content). Without a key, retry =
+   new run.
 4. **Timeout is between-steps**, not a hard interrupt (see §4).
 5. **Remote mode unproven from the phone** (see §3). Bearer auth is
    implemented and tested; reachability is not.

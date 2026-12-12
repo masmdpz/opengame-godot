@@ -388,6 +388,65 @@ export function makerPlanContentHash(plan: MakerExecutionPlan): string {
     .digest('hex');
 }
 
+/**
+ * Limit pre-check for a caller-supplied plan. Briefs get these checks in
+ * planMakerBrief, but a supplied MakerExecutionPlan bypassed them: scene
+ * node counts, written-file sizes/count, and total inline content are
+ * re-derived from the steps here so the documented Maker limits hold on
+ * both input paths. Returns a planner error, or null when within limits.
+ * Asset byte sizes cannot be re-derived from steps (sourcePath only);
+ * the import tool and archive export keep their own bounds.
+ */
+export function validateMakerPlanLimits(plan: MakerExecutionPlan): MakerPlannerError | null {
+  const countNodes = (nodes: unknown): number => {
+    if (!Array.isArray(nodes)) return 0;
+    let total = 0;
+    for (const node of nodes) {
+      total += 1;
+      if (node && typeof node === 'object') {
+        total += countNodes((node as { children?: unknown }).children);
+      }
+    }
+    return total;
+  };
+  let fileCount = 0;
+  let inlineBytes = 0;
+  for (const step of plan.steps ?? []) {
+    if (step.tool === 'motion_godot_build_scene' || step.tool === 'motion_godot_build_scene_3d') {
+      const nodes = countNodes(step.args?.nodes);
+      if (nodes > MAKER_MAX_SCENE_NODES) {
+        return fail('LIMIT_EXCEEDED',
+          `Scene '${String(step.args?.scenePath ?? '')}' exceeds the maximum of ${MAKER_MAX_SCENE_NODES} child nodes per scene.`,
+          { limit: MAKER_LIMITS.maxNodes, actual: nodes, max: MAKER_MAX_SCENE_NODES, scenePath: step.args?.scenePath });
+      }
+    }
+    if (step.tool === 'motion_godot_write_files' && Array.isArray(step.args?.files)) {
+      for (const file of step.args.files as Array<{ path?: unknown; content?: unknown }>) {
+        fileCount += 1;
+        const bytes = typeof file?.content === 'string' ? Buffer.byteLength(file.content, 'utf8') : 0;
+        inlineBytes += bytes;
+        if (bytes > MAKER_MAX_FILE_BYTES) {
+          return fail('LIMIT_EXCEEDED',
+            `File '${String(file?.path ?? '')}' exceeds the maximum of 8 MiB per file.`,
+            { limit: MAKER_LIMITS.maxFile, actual: bytes, max: MAKER_MAX_FILE_BYTES, path: file?.path });
+        }
+      }
+    }
+    if (step.tool === 'motion_godot_import_asset') fileCount += 1;
+  }
+  if (fileCount > MAKER_MAX_PROJECT_FILES) {
+    return fail('LIMIT_EXCEEDED',
+      `Project exceeds the maximum of ${MAKER_MAX_PROJECT_FILES} files.`,
+      { limit: MAKER_LIMITS.maxFiles, actual: fileCount, max: MAKER_MAX_PROJECT_FILES });
+  }
+  if (inlineBytes > MAKER_MAX_ARCHIVE_BYTES) {
+    return fail('LIMIT_EXCEEDED',
+      'Project archive exceeds the maximum of 256 MiB.',
+      { limit: MAKER_LIMITS.maxArchive, actual: inlineBytes, max: MAKER_MAX_ARCHIVE_BYTES });
+  }
+  return null;
+}
+
 function extensionOf(value: string): string {
   const dot = value.lastIndexOf('.');
   return dot === -1 ? '' : value.slice(dot).toLowerCase();
