@@ -207,7 +207,7 @@ Input (`arguments`):
 | `brief` | object | exactly one of brief/plan | Structured Maker brief (MakerPlanDraft / GameBrief, contract §6.1): `id`, `projectId`, `engine`, `subtype`, `prompt`, `referenceImage` (must be `null` in Phase 1), `summary`, `title`, `displayName`, `templateId`, plus nested `scenes`, `entities`, `assets`, `files`, `features`. Planned by OG-3 (`shared/maker-planner.ts`) inside the adapter. |
 | `plan` | object | exactly one of brief/plan | Planner output (`MakerExecutionPlan`) from `planMakerBrief`: `id`, `projectId`, `engine` (`godot`\|`web`), `subtype` (`2d`\|`3d`\|`web`), `tasks`, ordered `steps`. The adapter resolves the `{openGamePlanId}` / `{projectRevision}` gate placeholders itself. |
 | `openGamePlanId` | string | no | Existing OpenGame plan id when OASIS already called `create_plan` / `approve_task` itself through `phase1/call`; the adapter then only verifies approvals with `get_plan` and never approves anything itself. Must match `plan.openGamePlanId` when both are given, or the run fails with `APPROVAL_BINDING_MISMATCH` (409). |
-| `approval` | object | required when the adapter must approve itself | Explicit approval attestation: `approved` (boolean, **must be `true`**), `approvedBy` (string, **must be `"oasis-user"`** when the adapter runs `approve_task`), `approverNote` (string, max 500). When `openGamePlanId` is supplied the attestation is not required (the adapter only verifies) — but an explicit `approved: false` is still rejected with `GATE_REQUIRED` (409). |
+| `approval` | object | required when the adapter must approve itself | Explicit approval attestation: `approved` (boolean, **must be `true`**), `approvedBy` (string, **must be `"oasis-user"`** when the adapter runs `approve_task`), `approverNote` (string, max 500), `contentHash` (optional, 64-hex SHA-256 of the approved input — see "Content binding" below). When `openGamePlanId` is supplied the attestation is not required (the adapter only verifies) — but an explicit `approved: false` is still rejected with `GATE_REQUIRED` (409). |
 | `runtime` | boolean | no | Runtime validation for the `validate_project` step. Default: `true` when `OPENGAME_GODOT_BIN` is configured on this host, else `false` (see §9). An explicit value always wins over the plan's baked flag, because the plan may have been built for a different host. |
 | `timeoutMs` | integer | no | Overall run deadline, 30,000–1,800,000 ms; default **600,000 ms (10 min)**. Exceeding it fails the run with `TIMEOUT` (504). OG-8 recommends a job timeout ≥ 300 s (§9). |
 
@@ -232,6 +232,7 @@ The `job` is the full `MakerJob` (§3.2), initially `status: "queued"`,
     "error": null,
     "updatedAt": "2026-12-11T00:29:55.000Z",
     "planId": "mk_plan_og11e2e",
+    "contentHash": "<64-hex sha256 of the planned execution content>",
     "openGamePlanId": null
   }
 }
@@ -253,6 +254,10 @@ before anything is written):
   (`{ "limit": "max-200-nodes", "actual": 245, "max": 200,
   "scene": "Main", "scenePath": "scenes/main.tscn" }`) — rejected by the
   OG-3 planner before any file is written.
+- Approved content changed after approval (`approval.contentHash`
+  does not match the received brief/plan, or a supplied plan's
+  `contentHash` does not match its own steps) → **409
+  `APPROVAL_BINDING_MISMATCH`**, before anything is queued or written.
 - `openGamePlanId` not matching the plan → **409
   `APPROVAL_BINDING_MISMATCH`** (also when `brief` and `plan` are both
   given, or neither: **400 `INVALID_ARGUMENT`** — "Exactly one of brief
@@ -344,6 +349,9 @@ Field semantics:
   (`create_project`, `import_asset`, `apply_template`, `build_scene` /
   `build_scene_3d`, `write_files`, `validate_project`,
   `export_archive`, `create_game` for web).
+- `contentHash`: SHA-256 of the planned execution content
+  (`makerPlanContentHash`), computed by the adapter from the plan it
+  will execute. Compare it with the previewed plan to detect drift.
 - `result`: present only on `succeeded`. `runtime` is the
   `validate_project` `runtime.status`: `passed` | `not_requested` |
   `skipped` | `unavailable` | `failed` | `timed_out` (§9).
@@ -375,10 +383,10 @@ each task so the next chained task's dependency is satisfied.
 
 | # | Call (`POST /motion-api/phase1/call`) | Gate / notes |
 |---|---|---|
-| 1 | `motion_execution_plan` `create_plan` | Validates the plan structure (engine `web`\|`godot`, 1–100 tasks, unique ids, acyclic `dependsOn`, Godot `projectId` matching `^[a-z][a-z0-9_-]{0,39}$`). Creates `game-execution/plans/<uuid>.json`, `revision: 1`, all tasks `pending`. This is the approval surface OASIS shows in Preview (summary + task list + `limitsAcknowledged`). |
+| 1 | `motion_execution_plan` `create_plan` | Validates the plan structure (engine `web`\|`godot`, 1–100 tasks, unique ids, acyclic `dependsOn`, Godot `projectId` matching `^[a-z][a-z0-9_-]{0,39}$`). Creates `game-execution/plans/<uuid>.json`, `revision: 1`, all tasks `pending`. The planner's step also carries `contentHash` (execution-content hash), stored on the plan and bound into the idempotency receipt: replaying the same `requestId` with different content is `REQUEST_ID_CONFLICT`, never a silent replay under earlier approvals. This is the approval surface OASIS shows in Preview (summary + task list + `limitsAcknowledged`). |
 | 2 | `motion_execution_plan` `get_plan` | **Read-only preview source.** Returns the validated plan without executing anything. OASIS shows this as the Preview summary; the project directory must not exist yet at this point (verified in the evidence run). |
-| 3 | `motion_execution_plan` `approve_task` (per task) | `approvedBy: "oasis-user"` — the OASIS backend attesting the explicit user tap on **Setujui & Jalankan**. Recorded verbatim, bound to project + plan revision + engine + task. |
-| 4 | `motion_execution_plan` `get_plan` (verify) | Adapter-only: re-reads the plan and verifies **every** task is approved by `"oasis-user"` before any project mutation runs. |
+| 3 | `motion_execution_plan` `approve_task` (per task) | `approvedBy: "oasis-user"` — the OASIS backend attesting the explicit user tap on **Setujui & Jalankan**. Recorded verbatim, bound to project + plan revision + engine + task + `contentHash`. When the plan carries a `contentHash`, `approve_task` must repeat it exactly or the approval is rejected with `APPROVAL_BINDING_MISMATCH`. |
+| 4 | `motion_execution_plan` `get_plan` (verify) | Adapter-only: re-reads the plan and verifies the stored task set matches the Maker plan exactly (ids, titles, dependencies), **every** task is approved by `"oasis-user"`, and any stored plan/approval `contentHash` equals the hash recomputed from the plan about to execute — all before any project mutation runs. |
 | 5 | `motion_godot_create_project` | Creates `godot-projects/<projectId>/`. |
 | 6 | `motion_godot_import_asset` (×N, optional) | One signature/container-checked asset per call (PNG/JPEG/WebP/WAV/Ogg/GLB). |
 | 7 | `motion_godot_apply_template` (optional, OG-4) | One allowlisted `godot-templates/*.gd` / `*.gdshader` file (35 templates), copied byte-for-byte, recorded with SHA-256. A target holding different content is refused, not overwritten. |
@@ -442,6 +450,47 @@ In both patterns, the Preview shown to the user comes from `get_plan`
 (step 2 above) — a validated plan, read before any approval or
 execution.
 
+**Pattern B task identity.** The `create_plan` tasks must be the
+planner's tasks for the same brief/plan (ids such as `create_project`,
+`build_scene`, `validate_project`, `export_archive`), because the
+adapter verifies approvals against the planned task set and executes
+mutation steps under those task ids. A plan created with unrelated
+task ids (for example OASIS-local preview/LLM tasks) plus
+`brief` + `openGamePlanId` does **not** verify: the planned tasks have
+no approvals in that plan and the run fails with `GATE_REQUIRED`
+before any mutation. OASIS-local preview tasks are not a substitute:
+either use Pattern A (adapter creates and approves the planner plan
+after the attestation), or create the Pattern B plan from the planner
+output for the exact brief.
+
+### Content binding (`contentHash`)
+
+Approval is bound to execution content, not only to task ids:
+
+- The planner stamps every plan with `contentHash` — SHA-256 hex over
+  `opengame-maker-plan-v1\n` + canonical JSON (keys sorted recursively)
+  of project/engine/subtype/title/summary, acknowledged limits, tasks,
+  and mutation-step arguments, excluding volatile gate fields
+  (`planId`, `expectedRevision`, `requestId`) and the host-decided
+  validate `runtime` flag. Asset steps bind source/target paths, not
+  the bytes at `sourcePath`.
+- `create_plan` / `approve_task` carry that hash into the execution
+  gate, which stores it on the plan and on each approval. Before
+  mutating, the adapter recomputes the hash from the plan it is about
+  to execute and rejects with `APPROVAL_BINDING_MISMATCH` (409) when a
+  stored hash differs. Plans and approvals recorded without a hash
+  (pre-binding callers) still verify on task identity alone.
+- `approval.contentHash` binds the attestation itself to the approved
+  input. For a brief run it is SHA-256 hex over
+  `opengame-maker-brief-v1\n` + canonical JSON of the brief **exactly
+  as previewed** (explicit-vs-absent fields matter, e.g.
+  `referenceImage: null` vs omitted — send the stored brief object
+  unchanged). For a plan run it is the plan `contentHash`. When
+  present, a changed brief/plan is rejected synchronously with
+  `APPROVAL_BINDING_MISMATCH` before anything is queued. Sending it is
+  optional for compatibility, but Pattern A preview-to-execute binding
+  only exists when OASIS sends it.
+
 ## 6. Engine / subtype mapping
 
 Contract §7, as implemented by the OG-3 planner
@@ -480,7 +529,7 @@ Codes (contract §9, as implemented in `gateway/maker-adapter.ts`
 |---|---|---|
 | `GATE_REQUIRED` | 409 | Execution before explicit approval: missing/invalid approval attestation; mutation without gate fields (`EXECUTION_GATE_REQUIRED`); unapproved task (`TASK_NOT_APPROVED`); unknown plan (`PLAN_NOT_FOUND`); unfinished dependency (`DEPENDENCY_INCOMPLETE`). On the OASIS side this is also the code for `POST /run` before `plan/approve`. |
 | `PLAN_REVISION_CONFLICT` | 409 | `expectedRevision` / `planRevision` mismatch; also `PROJECT_REVISION_CONFLICT` (project revision changed between steps). |
-| `APPROVAL_BINDING_MISMATCH` | 409 | Task/project/engine does not match the approved plan; or `openGamePlanId` does not match the plan given to the adapter. |
+| `APPROVAL_BINDING_MISMATCH` | 409 | Task/project/engine does not match the approved plan; `openGamePlanId` does not match the plan given to the adapter; or approved content (`contentHash`) does not match the brief/plan about to execute. |
 | `REQUEST_ID_CONFLICT` | 409 | Same `requestId` reused with a different payload (also `REQUEST_STATE_UNKNOWN`). |
 | `VALIDATION_FAILED` | 422 | `validate_project` failed; the validation report (errors, warnings, `runtime` status) is attached in `details`. |
 | `LIMIT_EXCEEDED` | 400 | A hard limit was violated; the limit is always named in `details` (e.g. `{ "limit": "max-200-nodes", "actual": 245, "max": 200 }`). Also `GODOT_ARCHIVE_TOO_LARGE` → `{ "limit": "max-256mib-archive" }`. |

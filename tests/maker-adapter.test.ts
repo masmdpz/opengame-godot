@@ -24,7 +24,7 @@ import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { dispatchMakerTool, MakerAdapterError, MAKER_TERMINAL_RUN_TTL_MS, makerRunDeadline, mapMakerError, pruneMakerRuns } from '../gateway/maker-adapter.ts';
-import { planMakerBrief, type MakerBriefInput, type MakerExecutionPlan } from '../shared/maker-planner.ts';
+import { makerBriefContentHash, planMakerBrief, type MakerBriefInput, type MakerExecutionPlan } from '../shared/maker-planner.ts';
 import { dispatchExecutionTool } from '../gateway/game-execution.ts';
 import { startServer } from '../server.ts';
 import { fixture } from './fixtures.ts';
@@ -469,4 +469,97 @@ test('Maker deadline counts from execution start and queue/TTL bounds are enforc
     if (previous === undefined) delete process.env.OPENGAME_MAKER_MAX_PENDING_RUNS;
     else process.env.OPENGAME_MAKER_MAX_PENDING_RUNS = previous;
   }
+}));
+
+test('Maker approval contentHash binds the run to the approved brief', () => temporaryWorkspace(async workspace => {
+  const brief = valid2dBrief();
+  // Hash of a different brief: rejected synchronously, nothing queued or written.
+  await assertRejectsMaker(dispatchMakerTool('motion_maker_run', {
+    brief, runtime: false,
+    approval: { ...APPROVAL, contentHash: makerBriefContentHash({ ...brief, prompt: 'Another game' }) },
+  }, workspace), 'APPROVAL_BINDING_MISMATCH', 409);
+  await assertRejectsMaker(dispatchMakerTool('motion_maker_run', {
+    brief, runtime: false, approval: { ...APPROVAL, contentHash: 'not-a-hash' },
+  }, workspace), 'INVALID_ARGUMENT', 400);
+  await assert.rejects(lstat(path.join(workspace, 'game-execution')), /ENOENT/);
+
+  // The exact approved brief runs, and the job exposes the execution
+  // content hash the adapter computed from the planned steps.
+  const started = await dispatchMakerTool('motion_maker_run', {
+    brief, runtime: false,
+    approval: { ...APPROVAL, contentHash: makerBriefContentHash(brief) },
+  }, workspace) as any;
+  assert.match(started.job.contentHash, /^[a-f0-9]{64}$/);
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.contentHash, started.job.contentHash);
+}));
+
+test('Maker supplied plan with tampered steps is rejected before queueing', () => temporaryWorkspace(async workspace => {
+  const planned = planMakerBrief(valid2dBrief(), { godotRuntimeAvailable: false });
+  assert.equal(planned.success, true);
+  const plan = JSON.parse(JSON.stringify((planned as { plan: MakerExecutionPlan }).plan));
+  // Change executed content but keep the original contentHash.
+  plan.steps.find((step: any) => step.tool === 'motion_godot_write_files')
+    .args.files[0].content = 'extends Node2D # tampered\n';
+  await assertRejectsMaker(dispatchMakerTool('motion_maker_run', {
+    plan, runtime: false, approval: APPROVAL,
+  }, workspace), 'APPROVAL_BINDING_MISMATCH', 409);
+  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
+}));
+
+test('Maker replay with same plan id but different content cannot reuse approvals', () => temporaryWorkspace(async workspace => {
+  const first = await dispatchMakerTool('motion_maker_run', {
+    brief: valid2dBrief(), runtime: false, approval: APPROVAL,
+  }, workspace) as any;
+  const firstJob = await pollJob(workspace, first.runId);
+  assert.equal(firstJob.job.status, 'succeeded');
+
+  // Same brief id/project/task structure, different scene content: the
+  // create_plan replay must conflict instead of executing new content
+  // under the first run's approvals.
+  const swapped = valid2dBrief();
+  swapped.scenes![0].nodes!.push({ name: 'Enemy', type: 'Area2D' });
+  const second = await dispatchMakerTool('motion_maker_run', {
+    brief: swapped, runtime: false, approval: APPROVAL,
+  }, workspace) as any;
+  const secondJob = await pollJob(workspace, second.runId);
+  assert.equal(secondJob.job.status, 'failed');
+  assert.equal(secondJob.job.error.error, 'REQUEST_ID_CONFLICT');
+}));
+
+test('Maker run against a plan approved for different content fails binding', () => temporaryWorkspace(async workspace => {
+  const planned = planMakerBrief(valid2dBrief(), { godotRuntimeAvailable: false });
+  assert.equal(planned.success, true);
+  const plan = (planned as { plan: MakerExecutionPlan }).plan;
+  // Create + approve through phase1/call WITH the content hash, as the
+  // planner steps prescribe.
+  const createStep = plan.steps.find(step => step.action === 'create_plan')!;
+  const created = await dispatchExecutionTool('motion_execution_plan', {
+    ...createStep.args, requestId: 'maker-adapter-hash-plan',
+  }, workspace) as any;
+  assert.equal(created.contentHash, plan.contentHash);
+  for (const task of plan.tasks) {
+    await dispatchExecutionTool('motion_execution_plan', {
+      action: 'approve_task', engine: 'godot', planId: created.id, taskId: task.id,
+      planRevision: created.revision, projectId: plan.projectId,
+      approvedBy: 'oasis-user', contentHash: plan.contentHash,
+      requestId: `maker-adapter-hash-approve-${task.id}`,
+    }, workspace);
+  }
+  // Same project and task set, different executed file content (with its
+  // own internally consistent hash): verification must refuse.
+  const swappedBrief = valid2dBrief();
+  swappedBrief.files![0].content = 'extends CharacterBody2D # swapped\n';
+  const swapped = planMakerBrief(swappedBrief, { godotRuntimeAvailable: false });
+  assert.equal(swapped.success, true);
+  const swappedPlan = (swapped as { plan: MakerExecutionPlan }).plan;
+  assert.notEqual(swappedPlan.contentHash, plan.contentHash);
+  const started = await dispatchMakerTool('motion_maker_run', {
+    plan: { ...swappedPlan, openGamePlanId: created.id }, runtime: false,
+  }, workspace) as any;
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'failed');
+  assert.equal(job.error.error, 'APPROVAL_BINDING_MISMATCH');
+  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
 }));

@@ -66,6 +66,7 @@ export const makerTools = [
         approved: { type: 'boolean', description: 'Must be true: the explicit user approval from the OASIS Maker UI.' },
         approvedBy: { type: 'string', minLength: 1, maxLength: 120, description: `Must be "${MAKER_APPROVED_BY}" when the adapter runs approve_task itself.` },
         approverNote: { type: 'string', maxLength: 500 },
+        contentHash: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Optional SHA-256 of the approved input: for a brief, hex SHA-256 of "opengame-maker-brief-v1\\n" + canonical JSON of the brief exactly as previewed (keys sorted recursively); for a plan, the plan contentHash. When present, a brief/plan changed after approval is rejected with APPROVAL_BINDING_MISMATCH before anything is queued.' },
       }, ['approved']),
       runtime: { type: 'boolean', description: 'Runtime validation for the validate_project step. Defaults to true when OPENGAME_GODOT_BIN is configured on this host, else false (static validation only, runtime recorded as not_requested).' },
       timeoutMs: { type: 'integer', minimum: 30000, maximum: 1800000, description: 'Overall run deadline in milliseconds; defaults to 600000. Exceeding it fails the run with TIMEOUT.' },

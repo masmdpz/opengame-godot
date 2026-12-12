@@ -259,6 +259,13 @@ export type MakerExecutionPlan = {
   /** Plan id value used in step gates; a placeholder until resolved. */
   openGamePlanId: string;
   status: 'draft';
+  /**
+   * SHA-256 over the canonical execution content (see
+   * makerPlanContentHash). Binds approval to what will actually run:
+   * the create_plan / approve_task steps carry it into the execution
+   * gate, and the adapter re-verifies it before any mutation.
+   */
+  contentHash: string;
   tasks: MakerPlanTask[];
   steps: MakerExecutionStep[];
   limitsAcknowledged: string[];
@@ -321,6 +328,64 @@ function requestIdFor(planId: string, ...parts: string[]): string {
 
 function derivePlanId(brief: MakerBriefInput): string {
   return `mk_plan_${createHash('sha256').update(stableStringify(brief)).digest('hex').slice(0, 12)}`;
+}
+
+/**
+ * Content hash of a Maker brief: SHA-256 hex over
+ * `opengame-maker-brief-v1\n` + canonical JSON of the brief exactly as
+ * received (object keys sorted recursively, `undefined` values dropped,
+ * array order preserved). The OASIS backend computes the same value over
+ * the brief it showed in Preview and sends it as `approval.contentHash`;
+ * the adapter rejects the run when the received brief hashes differently,
+ * so a brief changed between preview and execute cannot ride on the
+ * user's approval. Note the hash is sensitive to explicit-vs-absent
+ * fields (e.g. `referenceImage: null` vs omitted): send the stored brief
+ * object unchanged.
+ */
+export function makerBriefContentHash(brief: MakerBriefInput): string {
+  return createHash('sha256')
+    .update(`opengame-maker-brief-v1\n${stableStringify(brief)}`)
+    .digest('hex');
+}
+
+/**
+ * Content hash of a Maker execution plan: SHA-256 hex over
+ * `opengame-maker-plan-v1\n` + canonical JSON of the execution content —
+ * project/engine/subtype/title/summary, acknowledged limits, tasks
+ * (id/title/kind/dependsOn), and every mutation step's tool, taskId, and
+ * arguments. Volatile gate fields (`planId`, `expectedRevision`,
+ * `requestId`) and the host-decided validate `runtime` flag are excluded,
+ * as are the create_plan / approve_task steps themselves, so resolving
+ * gate placeholders never changes the hash. Asset steps bind their
+ * source/target paths, not the bytes at `sourcePath`.
+ */
+export function makerPlanContentHash(plan: MakerExecutionPlan): string {
+  const mutationSteps = (plan.steps ?? [])
+    .filter(step => step.tool !== 'motion_execution_plan')
+    .map(step => {
+      const args: Record<string, unknown> = { ...(step.args ?? {}) };
+      delete args.planId;
+      delete args.expectedRevision;
+      delete args.requestId;
+      if (step.tool === 'motion_godot_validate_project') delete args.runtime;
+      return { tool: step.tool, taskId: step.taskId ?? null, args };
+    });
+  const content = {
+    id: plan.id,
+    projectId: plan.projectId,
+    engine: plan.engine,
+    subtype: plan.subtype,
+    title: plan.title,
+    summary: plan.summary,
+    limitsAcknowledged: plan.limitsAcknowledged ?? [],
+    tasks: (plan.tasks ?? []).map(task => ({
+      id: task.id, title: task.title, kind: task.kind, dependsOn: task.dependsOn ?? [],
+    })),
+    mutationSteps,
+  };
+  return createHash('sha256')
+    .update(`opengame-maker-plan-v1\n${stableStringify(content)}`)
+    .digest('hex');
 }
 
 function extensionOf(value: string): string {
@@ -839,6 +904,8 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     planRevision: MAKER_PLAN_REVISION,
     openGamePlanId,
     status: 'draft',
+    // Filled in below, once the full plan exists to hash.
+    contentHash: '',
     tasks,
     steps,
     limitsAcknowledged,
@@ -851,6 +918,13 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     },
     warnings,
   };
+  // Bind approval to execution content: the hash rides on the
+  // create_plan / approve_task steps into the execution gate, which
+  // stores it on the plan and on each task approval.
+  plan.contentHash = makerPlanContentHash(plan);
+  for (const step of plan.steps) {
+    if (step.tool === 'motion_execution_plan') step.args.contentHash = plan.contentHash;
+  }
   return { success: true, plan };
 }
 

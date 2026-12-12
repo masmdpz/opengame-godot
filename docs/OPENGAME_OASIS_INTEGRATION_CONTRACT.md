@@ -136,14 +136,21 @@ before deciding anything.
 - Explicit user approval is required before any project mutation.
   There is no auto-approval anywhere on the Maker path; six
   regression tests guard this seam.
-- Approval binds to project, engine, plan revision, and task IDs.
-  OpenGame re-verifies approval (`get_plan`) immediately before
-  mutating; missing approval fails synchronously with
-  `409 GATE_REQUIRED` and writes nothing.
-- Known gap (documented, §7): approval binds task IDs, not a hash of
-  the brief/steps shown in preview. Until a plan-content hash is
-  added, the OASIS backend must not modify the brief between preview
-  and execute.
+- Approval binds to project, engine, plan revision, task IDs, and —
+  since the content-binding patch — the execution content hash
+  (`contentHash`, MAKER_API §5 "Content binding"). The planner stamps
+  the hash into `create_plan`/`approve_task`; the gate stores it on
+  the plan and each approval; the adapter recomputes it from the plan
+  about to execute and rejects mismatches with
+  `409 APPROVAL_BINDING_MISMATCH` before mutating. OpenGame also
+  re-verifies approval (`get_plan`) immediately before mutating;
+  missing approval fails with `409 GATE_REQUIRED` and writes nothing.
+- Preview-to-execute binding in Pattern A additionally needs OASIS to
+  send `approval.contentHash` (hash of the brief exactly as
+  previewed). Without it, the adapter can only guarantee the executed
+  content matches the brief it received, not the preview the user
+  saw; the OASIS backend must still not modify the brief between
+  preview and execute.
 - Error model is shared: `GATE_REQUIRED`/`PLAN_REVISION_CONFLICT`/
   `APPROVAL_BINDING_MISMATCH`/`REQUEST_ID_CONFLICT` (409),
   `VALIDATION_FAILED` (422), `LIMIT_EXCEEDED` (400, named limit),
@@ -169,9 +176,11 @@ Honest list; none of these are silently "handled":
 1. **OpenGame job state is in-memory** (see §4). Restart → 404.
    Durable state is OASIS's job. Fix candidate: persist run records
    OpenGame-side; not scheduled in Phase 1.
-2. **Approval not bound to plan content hash** (see §5). Fix
-   candidate: canonical brief/steps hash checked at execute;
-   additive field, no route/schema break.
+2. **Approval content binding is opt-in on the attestation** (see
+   §5). Execution-content binding is implemented OpenGame-side;
+   Pattern A preview binding closes only when OASIS sends
+   `approval.contentHash`. Plans/approvals recorded without a hash
+   still verify on task identity alone (compatibility).
 3. **No cancel, no idempotency key** for `motion_maker_run`.
    Retry = new run. OASIS must guard retries itself.
 4. **Timeout is between-steps**, not a hard interrupt (see §4).

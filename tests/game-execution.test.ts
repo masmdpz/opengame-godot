@@ -107,3 +107,59 @@ test('completion evidence is persistent and bound to the exact project revision'
     /EVIDENCE_REQUIRED/,
   );
 }));
+
+test('execution gate binds plan and approval to the supplied content hash', () => temporaryWorkspace(async workspace => {
+  const store = new GameExecutionStore(workspace);
+  const contentHash = 'c'.repeat(64);
+  const otherHash = 'd'.repeat(64);
+  const input = {
+    engine: 'godot' as const,
+    projectId: 'maker-game',
+    title: 'Maker game',
+    requestId: 'plan-hash-1',
+    contentHash,
+    tasks: [{ id: 'build', title: 'Build', dependsOn: [] }],
+  };
+  const plan = await store.createPlan(input);
+  assert.equal(plan.contentHash, contentHash);
+  assert.equal((await store.getPlan(plan.id)).contentHash, contentHash);
+
+  // Replaying the create requestId with different content is a conflict,
+  // not a silent replay of the earlier plan under its approvals.
+  await assert.rejects(store.createPlan({ ...input, contentHash: otherHash }), /REQUEST_ID_CONFLICT/);
+  assert.equal((await store.createPlan(input)).id, plan.id, 'identical replay still replays');
+
+  // Approving a hashed plan requires repeating the exact hash.
+  const approve = {
+    planId: plan.id, taskId: 'build', planRevision: plan.revision,
+    projectId: plan.projectId, engine: 'godot' as const,
+  };
+  await assert.rejects(
+    store.approveTask({ ...approve, requestId: 'approve-no-hash' }),
+    /APPROVAL_BINDING_MISMATCH/,
+  );
+  await assert.rejects(
+    store.approveTask({ ...approve, requestId: 'approve-wrong-hash', contentHash: otherHash }),
+    /APPROVAL_BINDING_MISMATCH/,
+  );
+  const approved = await store.approveTask({
+    ...approve, requestId: 'approve-hash', approvedBy: 'oasis-user', contentHash,
+  });
+  assert.equal(approved.tasks[0].approval?.contentHash, contentHash);
+
+  // Malformed hashes are rejected, and hash-less plans keep old behavior.
+  await assert.rejects(
+    store.createPlan({ ...input, requestId: 'plan-bad-hash', contentHash: 'not-a-hash' }),
+    /INVALID_ARGUMENT/,
+  );
+  const legacy = await store.createPlan({
+    engine: 'web', projectId: 'legacy-game', title: 'Legacy', requestId: 'plan-legacy',
+    tasks: [{ id: 'build', title: 'Build', dependsOn: [] }],
+  });
+  assert.equal(legacy.contentHash, undefined);
+  const legacyApproved = await store.approveTask({
+    planId: legacy.id, taskId: 'build', planRevision: legacy.revision,
+    projectId: legacy.projectId, engine: 'web', requestId: 'approve-legacy',
+  });
+  assert.equal(legacyApproved.tasks[0].status, 'approved');
+}));

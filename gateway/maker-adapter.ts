@@ -31,8 +31,11 @@
 // - After the approve_task calls and BEFORE any project mutation, the
 //   adapter re-reads the plan with get_plan and verifies every task is
 //   approved by "oasis-user" and bound to this project, plan revision,
-//   and engine. A mismatch rejects with GATE_REQUIRED and no project
-//   mutation runs.
+//   engine, and execution content (contentHash, stored on the plan and
+//   each approval by the planner's create_plan / approve_task steps).
+//   A mismatch rejects before any project mutation runs. An optional
+//   approval.contentHash additionally binds the attestation to the exact
+//   brief/plan the user approved.
 // - When the caller passes an already-created openGamePlanId (OASIS
 //   called create_plan / approve_task itself through phase1/call), the
 //   adapter skips straight to the get_plan verification and never calls
@@ -66,6 +69,8 @@ import {
   MAKER_APPROVED_BY,
   OPEN_GAME_PLAN_ID_PLACEHOLDER,
   PROJECT_REVISION_PLACEHOLDER,
+  makerBriefContentHash,
+  makerPlanContentHash,
   planMakerBrief,
   resolveMakerPlanGate,
   type MakerBriefInput,
@@ -221,6 +226,12 @@ export type MakerJob = {
   updatedAt: string;
   /** Maker plan id (mk_plan_<hex>) from the brief or planner output. */
   planId: string;
+  /**
+   * SHA-256 of the planned execution content (makerPlanContentHash),
+   * computed by the adapter from the plan it will execute. OASIS can
+   * compare it against the plan it previewed.
+   */
+  contentHash: string;
   /** OpenGame execution-plan id once create_plan has run, else null. */
   openGamePlanId: string | null;
 };
@@ -230,6 +241,14 @@ export type MakerRunApproval = {
   approved: boolean;
   approvedBy?: string;
   approverNote?: string;
+  /**
+   * Hash of the input the user approved: makerBriefContentHash(brief)
+   * for a brief run, makerPlanContentHash(plan) for a plan run. When
+   * present, the adapter recomputes it from the received input and
+   * rejects with APPROVAL_BINDING_MISMATCH before queueing when the
+   * input changed after approval.
+   */
+  contentHash?: string;
 };
 
 export type MakerRunInput = {
@@ -358,8 +377,13 @@ function stepMessage(step: MakerExecutionStep): string {
 
 /**
  * Verify, from a freshly read plan, that every planned task is approved
- * by "oasis-user" and bound to this project, plan revision, and engine.
- * This runs after approve_task and BEFORE any project mutation.
+ * by "oasis-user" and bound to this project, plan revision, engine, and
+ * execution content. The stored task set must match the planned one
+ * exactly (ids, titles, dependencies), and when the stored plan or an
+ * approval carries a contentHash it must equal the hash recomputed from
+ * the plan about to execute — approval for different content never
+ * authorizes this run. This runs after approve_task and BEFORE any
+ * project mutation.
  */
 function verifyPlanApproval(stored: any, plan: MakerExecutionPlan): void {
   if (stored.projectId !== plan.projectId || stored.engine !== plan.engine) {
@@ -374,10 +398,45 @@ function verifyPlanApproval(stored: any, plan: MakerExecutionPlan): void {
       `Execution plan revision is ${stored.revision}, expected ${plan.planRevision}.`,
     );
   }
+  const contentHash = makerPlanContentHash(plan);
+  if (typeof stored.contentHash === 'string' && stored.contentHash !== contentHash) {
+    throw makerFail(
+      'APPROVAL_BINDING_MISMATCH', 409,
+      'Execution plan was approved for different content than the plan about to execute.',
+      { planId: plan.id, expected: stored.contentHash, actual: contentHash },
+    );
+  }
   const storedTasks = new Map<string, any>((stored.tasks ?? []).map((task: any) => [task.id, task]));
+  if (storedTasks.size !== plan.tasks.length) {
+    throw makerFail(
+      'APPROVAL_BINDING_MISMATCH', 409,
+      `Execution plan has ${storedTasks.size} tasks, but the Maker plan has ${plan.tasks.length}; refusing to execute under approvals recorded for a different task set.`,
+      { planId: plan.id },
+    );
+  }
   for (const task of plan.tasks) {
     const storedTask = storedTasks.get(task.id);
+    if (storedTask) {
+      const storedDeps = [...(storedTask.dependsOn ?? [])].sort();
+      const planDeps = [...(task.dependsOn ?? [])].sort();
+      if (String(storedTask.title ?? '').trim() !== String(task.title ?? '').trim()
+        || storedDeps.length !== planDeps.length
+        || storedDeps.some((dep: string, index: number) => dep !== planDeps[index])) {
+        throw makerFail(
+          'APPROVAL_BINDING_MISMATCH', 409,
+          `Task ${task.id} in the execution plan does not match the Maker plan task that was approved.`,
+          { taskId: task.id, planId: plan.id },
+        );
+      }
+    }
     const approval = storedTask?.approval;
+    if (approval && typeof approval.contentHash === 'string' && approval.contentHash !== contentHash) {
+      throw makerFail(
+        'APPROVAL_BINDING_MISMATCH', 409,
+        `Task ${task.id} was approved for different execution content than the plan about to execute.`,
+        { taskId: task.id, planId: plan.id, expected: approval.contentHash, actual: contentHash },
+      );
+    }
     const approved = storedTask
       && (storedTask.status === 'approved' || storedTask.status === 'completed')
       && approval
@@ -737,6 +796,38 @@ export function startMakerRun(
     );
   }
 
+  // Content binding, checked synchronously before anything is queued or
+  // written. A supplied plan's declared contentHash is never trusted: it
+  // must equal the hash recomputed from the plan itself. An approval
+  // contentHash must equal the hash of the input the user approved (the
+  // brief, or the plan), so content changed after approval is rejected
+  // instead of executing under that approval.
+  const planContentHash = makerPlanContentHash(plan);
+  if (!hasBrief && typeof plan.contentHash === 'string' && plan.contentHash
+    && plan.contentHash !== planContentHash) {
+    throw makerFail(
+      'APPROVAL_BINDING_MISMATCH', 409,
+      'Supplied plan contentHash does not match the plan content; refusing to execute.',
+      { planId: plan.id, expected: plan.contentHash, actual: planContentHash },
+    );
+  }
+  const approvalContentHash = input.approval?.contentHash;
+  if (approvalContentHash !== undefined) {
+    if (typeof approvalContentHash !== 'string' || !/^[a-f0-9]{64}$/.test(approvalContentHash)) {
+      throw makerFail('INVALID_ARGUMENT', 400, 'approval.contentHash must be a 64-character lowercase hex SHA-256.');
+    }
+    const inputContentHash = hasBrief
+      ? makerBriefContentHash(input.brief as MakerBriefInput)
+      : planContentHash;
+    if (approvalContentHash !== inputContentHash) {
+      throw makerFail(
+        'APPROVAL_BINDING_MISMATCH', 409,
+        'Approved content does not match the received brief/plan; refusing to execute content the user did not approve.',
+        { planId: plan.id, expected: approvalContentHash, actual: inputContentHash },
+      );
+    }
+  }
+
   // Backpressure: reject instead of queueing without bound. Checked after
   // all synchronous validation, before anything is written or queued.
   pruneMakerRuns();
@@ -763,6 +854,7 @@ export function startMakerRun(
     error: null,
     updatedAt: new Date().toISOString(),
     planId: plan.id,
+    contentHash: planContentHash,
     openGamePlanId,
   };
   runs.set(runId, {

@@ -66,6 +66,13 @@ function assertEngine(value: unknown): asserts value is ExecutionEngine {
   if (value !== 'web' && value !== 'godot') throw new ExecutionGateError('INVALID_ARGUMENT', 'engine must be web or godot');
 }
 
+/** Optional execution-content hash: absent stays absent, present must be SHA-256 hex. */
+function assertContentHash(value: unknown): asserts value is string | undefined {
+  if (value !== undefined && (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))) {
+    throw new ExecutionGateError('INVALID_ARGUMENT', 'contentHash must be a 64-character lowercase hex SHA-256');
+  }
+}
+
 function validateTasks(raw: unknown): ExecutionTask[] {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 100) {
     throw new ExecutionGateError('INVALID_ARGUMENT', 'tasks must contain 1-100 entries');
@@ -149,9 +156,11 @@ export class GameExecutionStore {
     title?: string;
     tasks: unknown;
     requestId: string;
+    contentHash?: string;
   }): Promise<ExecutionPlan> {
     assertEngine(input.engine);
     assertRequestId(input.requestId);
+    assertContentHash(input.contentHash);
     const tasks = validateTasks(input.tasks);
     const projectId = input.projectId ?? (input.engine === 'web' ? randomUUID() : undefined);
     if (!projectId) throw new ExecutionGateError('INVALID_ARGUMENT', 'projectId is required for Godot plans');
@@ -161,7 +170,15 @@ export class GameExecutionStore {
     }
     const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 200) : `${input.engine} execution plan`;
     const scope = `plan:create:${input.engine}`;
-    const inputHash = canonicalFingerprint({ engine: input.engine, projectId: input.projectId ?? null, title, tasks });
+    // The content hash is part of the idempotency binding when supplied:
+    // replaying a create_plan requestId with different execution content
+    // is an explicit REQUEST_ID_CONFLICT, never a silent replay of the
+    // earlier plan under its approvals. Hash-less callers keep the exact
+    // pre-existing fingerprint.
+    const inputHash = canonicalFingerprint({
+      engine: input.engine, projectId: input.projectId ?? null, title, tasks,
+      ...(input.contentHash !== undefined ? { contentHash: input.contentHash } : {}),
+    });
     return this.lock(async () => {
       const prior = await this.readReceipt(scope, input.requestId, inputHash);
       if (prior?.state === 'completed') return prior.result as ExecutionPlan;
@@ -174,6 +191,7 @@ export class GameExecutionStore {
         engine: input.engine,
         title,
         revision: 1,
+        ...(input.contentHash !== undefined ? { contentHash: input.contentHash } : {}),
         tasks,
         evidence: [],
         createdAt: now,
@@ -224,8 +242,10 @@ export class GameExecutionStore {
     engine: ExecutionEngine;
     requestId: string;
     approvedBy?: string;
+    contentHash?: string;
   }): Promise<ExecutionPlan> {
     assertRequestId(input.requestId);
+    assertContentHash(input.contentHash);
     const scope = `plan:approve:${input.planId}:${input.taskId}`;
     const inputHash = canonicalFingerprint(input);
     return this.lock(async () => {
@@ -236,6 +256,12 @@ export class GameExecutionStore {
       this.assertBinding(plan, input);
       const task = this.task(plan, input.taskId);
       if (task.status === 'completed') throw new ExecutionGateError('TASK_ALREADY_COMPLETED', `task ${task.id} is already completed`);
+      // A plan created with a content hash can only be approved for that
+      // exact content: the approver must repeat the hash, so approval can
+      // never be recorded against content the approver did not name.
+      if (plan.contentHash !== undefined && input.contentHash !== plan.contentHash) {
+        throw new ExecutionGateError('APPROVAL_BINDING_MISMATCH', 'approve_task contentHash does not match the plan contentHash');
+      }
       task.status = 'approved';
       task.approval = {
         projectId: plan.projectId,
@@ -244,6 +270,7 @@ export class GameExecutionStore {
         taskId: task.id,
         approvedAt: new Date().toISOString(),
         ...(input.approvedBy ? { approvedBy: input.approvedBy.slice(0, 120) } : {}),
+        ...(input.contentHash !== undefined ? { contentHash: input.contentHash } : {}),
       };
       await this.savePlan(plan);
       await this.writeReceipt(scope, input.requestId, { inputHash, state: 'completed', result: plan, updatedAt: plan.updatedAt });
@@ -281,6 +308,10 @@ export class GameExecutionStore {
 
   private assertApproved(plan: ExecutionPlan, task: ExecutionTask) {
     const approval = task.approval;
+    if (approval && plan.contentHash !== undefined && approval.contentHash !== undefined
+      && approval.contentHash !== plan.contentHash) {
+      throw new ExecutionGateError('APPROVAL_BINDING_MISMATCH', `task ${task.id} was approved for different execution content than the plan carries`);
+    }
     if (!approval
       || approval.projectId !== plan.projectId
       || approval.planRevision !== plan.revision
@@ -490,6 +521,7 @@ export async function dispatchExecutionTool(name: string, args: Record<string, u
       title: typeof args.title === 'string' ? args.title : undefined,
       tasks: args.tasks,
       requestId: args.requestId,
+      contentHash: args.contentHash as string | undefined,
     });
   }
   if (action === 'get_plan') {
@@ -512,7 +544,11 @@ export async function dispatchExecutionTool(name: string, args: Record<string, u
       requestId: args.requestId,
     };
     return action === 'approve_task'
-      ? store.approveTask({ ...input, approvedBy: typeof args.approvedBy === 'string' ? args.approvedBy : undefined })
+      ? store.approveTask({
+        ...input,
+        approvedBy: typeof args.approvedBy === 'string' ? args.approvedBy : undefined,
+        contentHash: args.contentHash as string | undefined,
+      })
       : store.completeTask(input);
   }
   throw new ExecutionGateError('INVALID_ARGUMENT', 'action must be create_plan, get_plan, approve_task, or complete_task');

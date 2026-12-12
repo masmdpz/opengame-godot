@@ -9,6 +9,12 @@ export type ExecutionApproval = {
   taskId: string;
   approvedAt: string;
   approvedBy?: string;
+  /**
+   * Hash of the execution content this approval covers, when the caller
+   * supplied one (Maker plans always do). Must match the plan's
+   * contentHash; see makerPlanContentHash in shared/maker-planner.ts.
+   */
+  contentHash?: string;
 };
 
 export type ExecutionTask = {
@@ -43,6 +49,8 @@ export type ExecutionPlan = {
   engine: ExecutionEngine;
   title: string;
   revision: number;
+  /** Execution-content hash supplied at create_plan, when present. */
+  contentHash?: string;
   tasks: ExecutionTask[];
   evidence: CompletionEvidence[];
   createdAt: string;
@@ -84,7 +92,7 @@ export const executionTools = [
   {
     name: 'openmotion_execution_plan',
     title: 'OpenMotion · Execution Plan',
-    description: 'Create, read, approve, and complete persistent execution plans for Web and Godot game projects. Approval is bound to the exact project, plan revision, engine, and task. Mutating game and Godot tools require the returned planId, taskId, planRevision, expectedRevision, and a stable requestId.',
+    description: 'Create, read, approve, and complete persistent execution plans for Web and Godot game projects. Approval is bound to the exact project, plan revision, engine, and task, and to the execution content when contentHash is supplied at create_plan (approve_task must then repeat the same contentHash). Mutating game and Godot tools require the returned planId, taskId, planRevision, expectedRevision, and a stable requestId.',
     inputSchema: object({
       action: { enum: ['create_plan', 'get_plan', 'approve_task', 'complete_task'] },
       engine: { enum: ['web', 'godot'] },
@@ -96,6 +104,7 @@ export const executionTools = [
       planRevision: { type: 'integer', minimum: 1 },
       requestId,
       approvedBy: { type: 'string', minLength: 1, maxLength: 120 },
+      contentHash: { ...revision, description: 'SHA-256 hex of the execution content being approved. Optional at create_plan; when the plan carries one, approve_task must repeat it exactly or the approval is rejected with APPROVAL_BINDING_MISMATCH.' },
     }, ['action']),
     annotations: writes,
   },

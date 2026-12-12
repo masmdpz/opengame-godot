@@ -13,6 +13,8 @@ import path from 'node:path';
 import {
   OPEN_GAME_PLAN_ID_PLACEHOLDER,
   PROJECT_REVISION_PLACEHOLDER,
+  makerBriefContentHash,
+  makerPlanContentHash,
   planMakerBrief,
   resolveMakerPlanGate,
   type MakerBriefInput,
@@ -361,4 +363,48 @@ test('resolveMakerPlanGate substitutes the real plan id and project revision', (
   assert.equal((buildStep?.args as any).planId, 'plan-123');
   assert.equal((buildStep?.args as any).expectedRevision, revision);
   assert.equal((buildStep?.args as any).planRevision, 1);
+});
+
+test('content hashes bind approval to brief and execution content', () => {
+  const brief = valid2dBrief();
+  const result = planMakerBrief(brief);
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const plan = result.plan;
+
+  // Plan hash is stable, self-consistent, and carried on the gate steps.
+  assert.match(plan.contentHash, /^[a-f0-9]{64}$/);
+  assert.equal(makerPlanContentHash(plan), plan.contentHash);
+  for (const step of plan.steps.filter((item) => item.tool === 'motion_execution_plan')) {
+    assert.equal(step.args.contentHash, plan.contentHash, step.action);
+  }
+
+  // Resolving gate placeholders and flipping the host runtime flag must
+  // not change the hash: approval survives execution-time resolution.
+  const resolved = resolveMakerPlanGate(plan, {
+    openGamePlanId: 'plan-123', projectRevision: 'a'.repeat(64),
+  });
+  assert.equal(makerPlanContentHash(resolved), plan.contentHash);
+  const runtimeFlipped = JSON.parse(JSON.stringify(plan));
+  runtimeFlipped.steps.find((step: any) => step.tool === 'motion_godot_validate_project').args.runtime = true;
+  assert.equal(makerPlanContentHash(runtimeFlipped), plan.contentHash);
+
+  // Changing executed content changes the hash: scene nodes, file
+  // contents, and template choice are all bound.
+  const nodeChanged = JSON.parse(JSON.stringify(plan));
+  nodeChanged.steps.find((step: any) => step.tool === 'motion_godot_build_scene')
+    .args.nodes.push({ name: 'Extra', type: 'Node2D' });
+  assert.notEqual(makerPlanContentHash(nodeChanged), plan.contentHash);
+  const fileChanged = JSON.parse(JSON.stringify(plan));
+  fileChanged.steps.find((step: any) => step.tool === 'motion_godot_write_files')
+    .args.files[0].content = 'extends Node2D\n';
+  assert.notEqual(makerPlanContentHash(fileChanged), plan.contentHash);
+
+  // Brief hash: key order does not matter, content does.
+  const reordered = Object.fromEntries(Object.entries(brief).reverse()) as MakerBriefInput;
+  assert.equal(makerBriefContentHash(reordered), makerBriefContentHash(brief));
+  assert.notEqual(
+    makerBriefContentHash({ ...brief, prompt: 'A different game entirely' }),
+    makerBriefContentHash(brief),
+  );
 });
