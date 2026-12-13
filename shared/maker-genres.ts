@@ -1273,7 +1273,7 @@ func _setup_racing() -> void:
     state["rival"] = rival
     state["rival_checkpoint"] = 0
     state["rival_lap"] = 1
-    state["rival_speed"] = 14.2
+    state["rival_speed"] = 13.2
     for spot in [Vector3(0, 0, 0), Vector3(-16, 0, -14), Vector3(16, 0, 14), Vector3(18, 0, -18), Vector3(-18, 0, 18)]:
         _decor_tree(spot, 1.25)
     dialog_text = "Ikuti checkpoint CP1 sampai CP4, 3 lap!"
@@ -1346,7 +1346,7 @@ func _tick_racing(dt: float) -> void:
     to_target.y = 0.0
     var player_progress := float((lap - 1) * 4 + checkpoint)
     var rival_progress := float((int(state["rival_lap"]) - 1) * 4 + int(state["rival_checkpoint"]))
-    var rival_speed := float(state["rival_speed"]) + clampf((player_progress - rival_progress) * 0.6, -2.0, 1.4)
+    var rival_speed := float(state["rival_speed"]) + clampf((player_progress - rival_progress) * 0.5, -2.0, 1.0)
     if to_target.length() > 0.5:
         rival.position += to_target.normalized() * rival_speed * dt
         rival.rotation.y = atan2(-to_target.x, -to_target.z)
@@ -2060,7 +2060,7 @@ func _tick_sports(dt: float) -> void:
         state["kick_cooldown"] = 0.6
         var aim_z := clampf(ball.position.z + move_input.y * 5.0, -3.6, 3.6)
         if absf(move_input.y) < 0.1:
-            aim_z = 3.4 if ball.position.z <= 0.0 else -3.4
+            aim_z = 3.8 if ball.position.z <= 0.0 else -3.8
         var target := Vector3(26.0, 0.55, aim_z)
         velocity = (target - ball.position).normalized() * 34.0
         _sfx("hit")
@@ -2074,6 +2074,8 @@ func _tick_sports(dt: float) -> void:
         velocity.z = -velocity.z * 0.55
     # Goalkeeper tracks the ball and blocks close shots.
     var goalie_speed := 5.4 if ball.position.x > 8.0 else 4.0
+    if velocity.x > 12.0:
+        goalie_speed = 3.0
     goalie.position.z = move_toward(goalie.position.z, clampf(ball.position.z, -4.4, 4.4), goalie_speed * dt)
     goalie.position.x = 22.5
     if ball.position.distance_to(goalie.position + Vector3(0, 0.55, 0)) < 1.35 and velocity.x > 3.0:
