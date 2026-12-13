@@ -170,6 +170,9 @@ var q_cooldown_left := 0.0
 var e_cooldown_left := 0.0
 var respawn_left := 0.0
 var spawn_position := Vector3.ZERO
+var touch_active := false
+var touch_origin := Vector2.ZERO
+var touch_current := Vector2.ZERO
 
 func _ready() -> void:
     add_to_group("combat_units")
@@ -264,6 +267,40 @@ func _buy_item() -> void:
     max_health += 100.0
     heal(100.0)
 
+func touch_move_vector() -> Vector2:
+    if not touch_active:
+        return Vector2.ZERO
+    var drag := touch_current - touch_origin
+    if drag.length() < 12.0:
+        return Vector2.ZERO
+    return drag.normalized() * clampf(drag.length() / 90.0, 0.0, 1.0)
+
+func _unhandled_input(event: InputEvent) -> void:
+    # Virtual joystick: drag anywhere on the left half of the screen.
+    # HUD buttons on the right consume their own touches first.
+    var viewport_width := get_viewport().get_visible_rect().size.x
+    var left_limit := viewport_width * 0.55 if viewport_width > 0.0 else 100000.0
+    if event is InputEventScreenTouch:
+        var touch := event as InputEventScreenTouch
+        if touch.pressed and touch.position.x < left_limit:
+            touch_active = true
+            touch_origin = touch.position
+            touch_current = touch.position
+        elif not touch.pressed:
+            touch_active = false
+    elif event is InputEventScreenDrag and touch_active:
+        touch_current = (event as InputEventScreenDrag).position
+    elif event is InputEventMouseButton:
+        var click := event as InputEventMouseButton
+        if click.button_index == MOUSE_BUTTON_LEFT and click.pressed and click.position.x < left_limit:
+            touch_active = true
+            touch_origin = click.position
+            touch_current = click.position
+        elif click.button_index == MOUSE_BUTTON_LEFT and not click.pressed:
+            touch_active = false
+    elif event is InputEventMouseMotion and touch_active:
+        touch_current = (event as InputEventMouseMotion).position
+
 func _physics_process(delta: float) -> void:
     attack_cooldown_left = maxf(0.0, attack_cooldown_left - delta)
     q_cooldown_left = maxf(0.0, q_cooldown_left - delta)
@@ -274,6 +311,9 @@ func _physics_process(delta: float) -> void:
             _respawn()
         return
     var input_dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+    var touch_dir := touch_move_vector()
+    if touch_dir.length() > 0.12:
+        input_dir = touch_dir
     var direction := Vector3(input_dir.x, 0.0, input_dir.y)
     velocity.x = direction.x * SPEED
     velocity.z = direction.z * SPEED
@@ -835,9 +875,18 @@ func _ready() -> void:
     for unit in get_tree().get_nodes_in_group("combat_units"):
         if unit.has_signal("died"):
             unit.died.connect(_on_unit_died)
+    _wire_button("Hud/AttackButton", "_basic_attack")
+    _wire_button("Hud/SkillQButton", "_skill_q")
+    _wire_button("Hud/SkillEButton", "_skill_e")
+    _wire_button("Hud/ShopButton", "_buy_item")
     if objective_label != null:
         objective_label.text = "Objective: destroy an enemy turret, then the enemy base."
     print("Maker scaffold ready. WASD move, Space attack, Q skill, E heal, B shop.")
+
+func _wire_button(node_path: String, method: String) -> void:
+    var button = get_node_or_null(node_path)
+    if button != null and hero != null:
+        button.pressed.connect(func() -> void: hero.call(method))
 
 func _process(delta: float) -> void:
     _update_hud()
@@ -1138,4 +1187,42 @@ func _on_body_entered(body: Node2D) -> void:
     if body.is_in_group("player2d"):
         body.call("gain_coin")
         queue_free()
+`;
+
+export const SCAFFOLD_MINIMAP_GD = `extends Panel
+## Live minimap: arena lanes plus one dot per combat unit (blue ally,
+## red enemy, purple neutral, white hero; squares are turrets/bases).
+
+func _process(_delta: float) -> void:
+    queue_redraw()
+
+func _map(world_position: Vector3) -> Vector2:
+    var normalized := Vector2(
+        clampf((world_position.x + 60.0) / 120.0, 0.0, 1.0),
+        clampf((world_position.z + 60.0) / 120.0, 0.0, 1.0))
+    return normalized * size
+
+func _draw() -> void:
+    draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.09, 0.07, 0.85), true)
+    draw_rect(Rect2(Vector2.ZERO, size), Color(0.7, 0.75, 0.7, 0.9), false, 2.0)
+    var lane_color := Color(0.55, 0.5, 0.42, 0.8)
+    draw_line(_map(Vector3(-52, 0, 52)), _map(Vector3(52, 0, -52)), lane_color, 3.0)
+    draw_line(_map(Vector3(-52, 0, -52)), _map(Vector3(52, 0, -52)), lane_color, 3.0)
+    draw_line(_map(Vector3(-52, 0, 52)), _map(Vector3(52, 0, 52)), lane_color, 3.0)
+    draw_line(_map(Vector3(-52, 0, -52)), _map(Vector3(-52, 0, 52)), lane_color, 3.0)
+    draw_line(_map(Vector3(52, 0, -52)), _map(Vector3(52, 0, 52)), lane_color, 3.0)
+    for unit in get_tree().get_nodes_in_group("combat_units"):
+        if not bool(unit.call("is_alive")):
+            continue
+        var team := int(unit.get("team"))
+        var color := Color(0.3, 0.6, 1.0) if team == 0 else (Color(1.0, 0.35, 0.3) if team == 1 else Color(0.65, 0.4, 0.95))
+        var kind := String(unit.get("unit_kind"))
+        var point := _map(unit.global_position)
+        if kind == "hero":
+            draw_circle(point, 5.0, Color.WHITE)
+            draw_circle(point, 3.5, color)
+        elif kind == "turret" or kind == "base":
+            draw_rect(Rect2(point - Vector2(3, 3), Vector2(6, 6)), color, true)
+        else:
+            draw_circle(point, 3.0, color)
 `;

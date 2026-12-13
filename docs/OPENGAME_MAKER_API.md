@@ -620,7 +620,9 @@ top/mid/bottom/support/roam roles with distinct stats, lane routes,
 support healing, and retreat behaviour), a neutral jungle camp,
 turrets that acquire targets and fire projectiles, bases protected until
 one of their turrets falls, HUD (health bar, gold/level, skill cooldowns,
-objective), and a victory/defeat condition when a base is destroyed.
+objective, live minimap, and touch controls: left-half drag joystick
+plus ATTACK/Q/E/SHOP buttons for phones), and a victory/defeat
+condition when a base is destroyed.
 Minion waves (3 melee per team, plus a siege unit every third wave) are
 enabled when the prompt or preview tasks ask for a MOBA/minions; other
 3D briefs get the same core without waves. Preview tasks are mapped to

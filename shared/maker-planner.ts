@@ -68,7 +68,7 @@ import {
   detectScaffoldFeatures, mapPreviewTasks, scaffoldSystemList,
   SCAFFOLD_BASE_GD, SCAFFOLD_BOT_GD, SCAFFOLD_CAMERA_RIG_GD, SCAFFOLD_HERO_GD,
   SCAFFOLD_MAIN_GD, SCAFFOLD_MINION_GD, SCAFFOLD_TURRET_GD,
-  SCAFFOLD_2D_COIN_GD, SCAFFOLD_2D_ENEMY_GD, SCAFFOLD_2D_MAIN_GD, SCAFFOLD_2D_PLAYER_GD,
+  SCAFFOLD_2D_COIN_GD, SCAFFOLD_MINIMAP_GD, SCAFFOLD_2D_ENEMY_GD, SCAFFOLD_2D_MAIN_GD, SCAFFOLD_2D_PLAYER_GD,
 } from './maker-scaffold.ts';
 
 export { MAKER_APPROVED_BY };
@@ -871,6 +871,13 @@ function synthesizeGodotScaffold(
     { name: 'HealthLabel', type: 'Label', parent: 'Hud', position: [356, 84], size: [240, 28], text: 'HP 650/650  Lv 1' },
     { name: 'GoldLabel', type: 'Label', parent: 'Hud', position: [24, 114], size: [420, 28], text: 'Gold 300  Items 0 (B: buy 200g)' },
     { name: 'SkillLabel', type: 'Label', parent: 'Hud', position: [24, 142], size: [420, 28], text: 'Space attack  Q skill 0s  E heal 0s' },
+    { name: 'Minimap', type: 'Panel', parent: 'Hud', position: [24, 180], size: [168, 168], script: 'scripts/minimap.gd' },
+    // Touch controls for phones: drag on the left half to move (virtual
+    // joystick in hero.gd), tap these buttons to attack/use skills/shop.
+    { name: 'AttackButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-156, -156], size: [132, 132], text: 'ATTACK' },
+    { name: 'SkillQButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-276, -116], size: [104, 92], text: 'Q SKILL' },
+    { name: 'SkillEButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-156, -276], size: [104, 92], text: 'E HEAL' },
+    { name: 'ShopButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-276, -216], size: [104, 76], text: 'SHOP 200g' },
   );
   const systems = scaffoldSystemList(features);
   return {
@@ -886,9 +893,10 @@ function synthesizeGodotScaffold(
       { path: 'scripts/turret.gd', content: SCAFFOLD_TURRET_GD },
       { path: 'scripts/base.gd', content: SCAFFOLD_BASE_GD },
       { path: 'scripts/camera_rig.gd', content: SCAFFOLD_CAMERA_RIG_GD },
+      { path: 'scripts/minimap.gd', content: SCAFFOLD_MINIMAP_GD },
       {
         path: 'README-MAKER.md',
-        content: `# ${brief.title || 'Maker Game'}\n\nPlayable gameplay core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F basic attack, Q area skill, E heal, B buy an item (200 gold).\n\n## Implemented systems\n${systems.map((system) => `- ${system}`).join('\n')}\n\nThis is a playable core, not a finished game: visuals are primitive shapes and balance/AI are intentionally simple.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n`,
+        content: `# ${brief.title || 'Maker Game'}\n\nPlayable gameplay core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F basic attack, Q area skill, E heal, B buy an item (200 gold). On touch screens, drag on the left half of the screen to move and tap the ATTACK / Q SKILL / E HEAL / SHOP buttons.\n\n## Implemented systems\n${systems.map((system) => `- ${system}`).join('\n')}\n\nThis is a playable core, not a finished game: visuals are primitive shapes and balance/AI are intentionally simple.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n`,
       },
     ],
     warnings,

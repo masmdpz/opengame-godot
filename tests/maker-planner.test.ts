@@ -483,7 +483,7 @@ test('MOBA scaffold executes preview tasks as real gameplay systems', () => {
     'EnemyBotBottom', 'EnemyBotMid', 'EnemyBotRoam', 'EnemyBotSupport', 'EnemyBotTop',
   ]);
   assert.equal(byName.get('JungleMonster')?.script, 'scripts/bot.gd');
-  for (const hud of ['HealthBar', 'HealthLabel', 'GoldLabel', 'SkillLabel', 'ObjectiveLabel']) {
+  for (const hud of ['HealthBar', 'HealthLabel', 'GoldLabel', 'SkillLabel', 'ObjectiveLabel', 'Minimap', 'AttackButton', 'SkillQButton', 'SkillEButton', 'ShopButton']) {
     assert.ok(nodes.some((node) => node.name === hud && node.parent === 'Hud'), `HUD contains ${hud}`);
   }
   const write = plan.steps.find((step) => step.tool === 'motion_godot_write_files');
@@ -497,6 +497,8 @@ test('MOBA scaffold executes preview tasks as real gameplay systems', () => {
   assert.match(files.get('scripts/hero.gd') ?? '', /_buy_item/);
   assert.match(files.get('scripts/base.gd') ?? '', /is_protected/);
   assert.match(files.get('scripts/minion.gd') ?? '', /func setup/);
+  assert.match(files.get('scripts/minimap.gd') ?? '', /combat_units/);
+  assert.match(files.get('scripts/hero.gd') ?? '', /touch_move_vector/);
   // Mapped tasks are reported with their system; unmapped tasks are named
   // as not executed instead of being silently claimed.
   assert.ok(plan.warnings.some((warning) => warning.includes("'Minion wave pushes the mid lane' -> minion waves")));
