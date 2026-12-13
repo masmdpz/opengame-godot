@@ -62,9 +62,13 @@ export function detectScaffoldFeatures(brief: ScaffoldBriefLike): ScaffoldFeatur
   // multiplayer yang dinegasikan atau dalam konteks offline tidak
   // mengaktifkan scaffold LAN. Flag eksplisit brief.multiplayer menang.
   const offlineContext = /(offline|tanpa multiplayer|no multiplayer|melawan ai|ai utility)/.test(context);
-  const declaredMultiplayer = (brief.features ?? []).some((feature) =>
-    /(multiplayer|multi-player|enet)/.test(String(feature).toLowerCase())
-    && !/(tanpa|no |not |non-|offline|bot|\bai\b)/.test(String(feature).toLowerCase()));
+  const declaredItems = [
+    ...(brief.features ?? []).map((feature) => String(feature)),
+    ...(brief.tasks ?? []).map((task) => `${task.title ?? ''} ${task.kind ?? ''}`),
+  ];
+  const declaredMultiplayer = declaredItems.some((item) =>
+    /(multiplayer|multi-player|enet)/.test(item.toLowerCase())
+    && !/(tanpa|no |not |non-|offline|bot|\bai\b|lawan komputer)/.test(item.toLowerCase()));
   return {
     moba,
     skeletal: brief.skeletalAnimation === true

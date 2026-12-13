@@ -67,7 +67,8 @@ import { MAKER_APPROVED_BY } from './maker-tools.ts';
 import {
   detectScaffoldFeatures, mapPreviewTasks, scaffoldSystemList,
   SCAFFOLD_BASE_GD, SCAFFOLD_BOT_GD, SCAFFOLD_CAMERA_RIG_GD, SCAFFOLD_HERO_GD,
-  SCAFFOLD_MAIN_GD, SCAFFOLD_MINION_GD, SCAFFOLD_TURRET_GD,
+  SCAFFOLD_MAIN_GD, SCAFFOLD_MINION_GD, SCAFFOLD_NET_SESSION_GD, SCAFFOLD_TURRET_GD,
+  SCAFFOLD_UNIT_RIG_GD,
   SCAFFOLD_2D_COIN_GD, SCAFFOLD_EXPLORER_MAIN_GD, SCAFFOLD_MINIMAP_GD, SCAFFOLD_ORB_GD, SCAFFOLD_2D_ENEMY_GD, SCAFFOLD_2D_MAIN_GD, SCAFFOLD_2D_PLAYER_GD,
 } from './maker-scaffold.ts';
 
@@ -122,6 +123,7 @@ export const MAKER_GODOT_3D_NODE_TYPES = new Set([
   'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D', 'AudioStreamPlayer3D',
   'AudioStreamPlayer', 'RayCast3D', 'WorldEnvironment', 'Marker3D',
   'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
+  'Skeleton3D', 'BoneAttachment3D', 'MultiplayerSpawner', 'MultiplayerSynchronizer',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect',
   'GPUParticles3D', 'Label3D', 'Sprite3D', 'CSGBox3D', 'CSGSphere3D',
   'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D',
@@ -168,8 +170,20 @@ export type MakerAssetInput = {
   path?: string;
   /** Declared size in bytes; drives the 8 MiB and archive pre-checks. */
   sizeBytes?: number;
-  /** GLB assets must be self-contained; false is UNSUPPORTED. */
+  /**
+   * Self-contained model (GLB/glTF): false means external buffers or
+   * textures are referenced. Such an asset is skipped with an explicit
+   * plan warning instead of failing the whole brief.
+   */
   selfContained?: boolean;
+  /**
+   * Declared glTF extensions (extensionsUsed/Required). Assets declaring
+   * Draco/Meshopt/BasisU compression are skipped with a warning: the
+   * import pipeline has no verified decoder for them.
+   */
+  extensions?: string[];
+  /** Declared compression, e.g. 'draco' | 'meshopt' | 'basisu'. */
+  compression?: string;
   /**
    * Expected SHA-256 (64 hex) of the source file bytes. When given, the
    * import step carries it and the importer fails hard if the file on
@@ -200,7 +214,11 @@ export type MakerBriefInput = {
   engine?: string;
   subtype?: string;
   prompt: string;
-  /** Non-null in Phase 1 is UNSUPPORTED (contract 5.1, 10). */
+  /**
+   * Reference image (Phase 2 input). Accepted, never silently dropped:
+   * generation proceeds from the text brief and the plan warnings plus
+   * README-MAKER.md state explicitly that the image was not used yet.
+   */
   referenceImage?: string | null;
   summary?: string;
   title?: string;
@@ -307,7 +325,8 @@ const PROJECT_ID_PATTERN = /^[a-z][a-z0-9_-]{0,39}$/;
 const PLAN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,100}$/;
 const REQUEST_ID_PATTERN = /^[\w-]{1,100}$/;
 const PROJECT_REVISION_PATTERN = /^[a-f0-9]{64}$/;
-const MODEL_EXTENSIONS = new Set(['.obj', '.fbx', '.gltf']);
+const MODEL_EXTENSIONS = new Set(['.glb', '.gltf', '.obj', '.fbx']);
+const COMPRESSION_PATTERN = /draco|meshopt|basisu/i;
 
 function fail(error: MakerPlannerErrorCode, message: string, details: Record<string, unknown>): MakerPlannerError {
   return { success: false, error, message, details, status: 400 };
@@ -525,6 +544,10 @@ function isGlbAsset(asset: MakerAssetInput): boolean {
   return extensionOf(asset.targetPath ?? asset.sourcePath ?? asset.path ?? '') === '.glb';
 }
 
+function isModelAsset(asset: MakerAssetInput): boolean {
+  return MODEL_EXTENSIONS.has(extensionOf(asset.targetPath ?? asset.sourcePath ?? asset.path ?? ''));
+}
+
 function isImportableAsset(asset: MakerAssetInput): boolean {
   return typeof asset.sourcePath === 'string' && Boolean(asset.sourcePath)
     && typeof asset.targetPath === 'string' && Boolean(asset.targetPath);
@@ -537,25 +560,32 @@ function resolveEngine(
 ): { engine: MakerEngine; subtype: MakerSubtype } | MakerPlannerError {
   const engine = typeof rawEngine === 'string' ? rawEngine.trim().toLowerCase() : '';
   const subtype = typeof rawSubtype === 'string' ? rawSubtype.trim().toLowerCase() : '';
-  const normalizedSubtype = subtype.replace(/^godot-/, '');
+  const normalizedSubtype = subtype.replace(/^godot[-_]?/, '');
+  const webAliases = new Set(['web', 'html5', 'html', 'browser']);
+  const godotAliases = new Set(['godot', 'godot4', 'godot-4', 'godot_4', 'godot-2d', 'godot-3d', 'godot2d', 'godot3d', '2d', '3d']);
 
-  if (engine === 'web' || engine === 'html5' || (!engine && (subtype === 'web' || subtype === 'html5'))) {
+  if (webAliases.has(engine) || (!engine && webAliases.has(subtype))) {
     return { engine: 'web', subtype: 'web' };
   }
-  if (engine === 'godot' || engine === '' || engine === 'godot-2d' || engine === 'godot-3d') {
-    if (normalizedSubtype === '2d' || engine === 'godot-2d') return { engine: 'godot', subtype: '2d' };
-    if (normalizedSubtype === '3d' || normalizedSubtype === 'godot' || engine === 'godot-3d' || !subtype) {
+  if (engine === '' || godotAliases.has(engine)) {
+    if (normalizedSubtype === '2d' || engine === 'godot-2d' || engine === 'godot2d' || engine === '2d') {
+      return { engine: 'godot', subtype: '2d' };
+    }
+    if (normalizedSubtype === '3d' || normalizedSubtype === 'godot' || normalizedSubtype === '4'
+      || engine === 'godot-3d' || engine === 'godot3d' || engine === '3d' || !subtype) {
       return { engine: 'godot', subtype: '3d' };
     }
   }
+  // A foreign engine (unity/unreal/...) is not a feature that can be
+  // enriched into existence; it stays an honest UNSUPPORTED.
   if (engine) {
-    return unsupported(`Engine '${rawEngine}' is not supported in Maker Phase 1.`, {
+    return unsupported(`Engine '${rawEngine}' is not supported by Maker; supported engines are Godot (2D/3D) and web.`, {
       feature: 'engine',
       engine: rawEngine,
       supported: ['godot', 'web'],
     });
   }
-  return unsupported(`Subtype '${rawSubtype}' is not supported in Maker Phase 1.`, {
+  return unsupported(`Subtype '${rawSubtype}' is not supported by Maker; supported subtypes are 2d, 3d, and web.`, {
     feature: 'subtype',
     subtype: rawSubtype,
     supported: ['2d', '3d', 'web'],
@@ -563,59 +593,67 @@ function resolveEngine(
 }
 
 /**
- * Scan the brief's structured feature declarations for Phase 1 exclusions.
- * The natural-language prompt is intentionally NOT scanned: features must
- * be declared structurally by the OASIS LLM planner.
+ * One declared asset's disposition. A model asset the pipeline cannot
+ * import honestly (FBX, a non-self-contained GLB/glTF, or declared
+ * Draco/Meshopt/BasisU compression) is skipped with an explicit warning
+ * instead of failing the whole brief: the rest of the brief still
+ * generates, and every skipped asset is named in the plan warnings and
+ * README-MAKER.md. GLB/glTF skins and animations are supported (Godot
+ * imports them natively) and OBJ imports as a mesh.
  */
-function findUnsupportedFeature(brief: MakerBriefInput, engine: MakerEngine): MakerPlannerError | null {
-  const haystack: string[] = [];
-  for (const feature of brief.features ?? []) haystack.push(String(feature).toLowerCase());
-  for (const task of brief.tasks ?? []) {
-    if (task.kind) haystack.push(task.kind.toLowerCase());
-    if (task.title) haystack.push(task.title.toLowerCase());
-  }
-  const joined = haystack.join(' ');
-  const has = (...words: string[]) => words.some((word) => joined.includes(word));
+export type MakerAssetDisposition = {
+  asset: MakerAssetInput;
+  /** True when the asset is skipped (degraded) rather than imported. */
+  skipped: boolean;
+  /** Human-readable degradation / caveat, when there is one. */
+  warning?: string;
+};
 
-  if (brief.skeletalAnimation === true || has('skeletal', 'skeleton', 'retarget')) {
-    return unsupported('Skeletal animation is not supported in Maker Phase 1.', {
-      feature: 'skeletal-animation',
-    });
+export function classifyMakerAsset(asset: MakerAssetInput): MakerAssetDisposition {
+  const candidate = asset.targetPath ?? asset.sourcePath ?? asset.path ?? '';
+  const extension = extensionOf(candidate);
+  const label = candidate || '(unnamed asset)';
+  const declaredCompression = [
+    ...(Array.isArray(asset.extensions) ? asset.extensions.map(String) : []),
+    ...(typeof asset.compression === 'string' ? [asset.compression] : []),
+  ].find((entry) => COMPRESSION_PATTERN.test(entry));
+  if (extension === '.fbx') {
+    return {
+      asset, skipped: true,
+      warning: `FBX model '${label}' was not imported: the Maker pipeline has no verified FBX import path. Convert it to a self-contained GLB to include it; the rest of the brief was generated without this asset.`,
+    };
   }
-  // Web authoring is single-player only (game-projects.ts), and Godot
-  // multiplayer is out of Phase 1 (contract sections 7 and 10).
-  // Offline MOBA melawan AI/bot bukan multiplayer jaringan: kata
-  // 'multiplayer' yang dinegasikan atau dalam konteks offline/bot/AI
-  // pada item yang sama tidak boleh menolak brief.
-  const briefContext = `${brief.title ?? ''} ${brief.prompt ?? ''}`.toLowerCase();
-  const offlineContext = /(offline|tanpa multiplayer|no multiplayer|melawan ai|ai utility|bot)/.test(briefContext);
-  const declaresMultiplayer = !offlineContext && haystack.some((item) =>
-    /(multiplayer|multi-player|enet)/.test(item)
-    && !/(tanpa|no |not |non-|offline|bot|\bai\b|lawan komputer)/.test(item));
-  if (brief.multiplayer === true || declaresMultiplayer) {
-    return unsupported(`Multiplayer is not supported for ${engine} games in Maker Phase 1.`, {
-      feature: 'multiplayer',
-      engine,
-    });
+  if ((extension === '.glb' || extension === '.gltf') && asset.selfContained === false) {
+    return {
+      asset, skipped: true,
+      warning: `${extension.slice(1).toUpperCase()} model '${label}' was not imported: it is declared non-self-contained (external buffers/textures would not travel with the project archive). Re-export it as a self-contained GLB; the rest of the brief was generated without this asset.`,
+    };
   }
-  for (const asset of brief.assets ?? []) {
-    const candidate = asset.targetPath ?? asset.sourcePath ?? asset.path ?? '';
-    const extension = extensionOf(candidate);
-    if (MODEL_EXTENSIONS.has(extension)) {
-      return unsupported(`Model format '${extension}' is not supported; only self-contained GLB models can be imported.`, {
-        feature: 'model-format',
-        format: extension,
-        path: candidate,
-      });
-    }
-    if (extension === '.glb' && asset.selfContained === false) {
-      return unsupported('GLB models must be self-contained in Maker Phase 1.', {
-        feature: 'glb-self-contained',
-        path: candidate,
-      });
-    }
+  if (declaredCompression) {
+    return {
+      asset, skipped: true,
+      warning: `Model '${label}' was not imported: it declares ${declaredCompression} compression, which the Maker import pipeline cannot decode. Re-export it without Draco/Meshopt/BasisU compression; the rest of the brief was generated without this asset.`,
+    };
   }
-  return null;
+  if (extension === '.obj') {
+    return {
+      asset, skipped: false,
+      warning: `OBJ model '${label}' is imported as a mesh. An external .mtl material library is not bundled with the project, so OBJ materials/textures may fall back to a plain surface in Godot.`,
+    };
+  }
+  if (extension === '.gltf') {
+    return {
+      asset, skipped: false,
+      warning: `glTF model '${label}' is imported only if it is self-contained (embedded or data-URI buffers/images, including skins/animations); external .bin/texture references fail the import step by name.`,
+    };
+  }
+  return { asset, skipped: false };
+}
+
+/** True when the brief carries a reference image in any present form. */
+function hasReferenceImage(brief: MakerBriefInput): boolean {
+  return brief.referenceImage !== undefined && brief.referenceImage !== null
+    && !(typeof brief.referenceImage === 'string' && !brief.referenceImage.trim());
 }
 
 /** Flatten a possibly nested node tree into builder rows with parent paths. */
@@ -675,20 +713,6 @@ function normalizeScenes(
       if (typeof node.name !== 'string' || !node.name) {
         return fail('INVALID_ARGUMENT', `Scene '${name}' has a node without a name.`, { scene: name });
       }
-      if (node.type === 'Skeleton3D' || node.type.includes('Skeleton')) {
-        return unsupported('Skeletal animation is not supported in Maker Phase 1.', {
-          feature: 'skeletal-animation',
-          scene: name,
-          node: node.name,
-        });
-      }
-      if (node.type === 'MultiplayerSpawner' || node.type === 'MultiplayerSynchronizer') {
-        return unsupported('Godot multiplayer is not supported in Maker Phase 1.', {
-          feature: 'multiplayer',
-          scene: name,
-          node: node.name,
-        });
-      }
       if (!nodeTypes.has(node.type)) {
         return fail('INVALID_ARGUMENT', `Node type '${node.type}' is not supported by the ${subtype} scene builder.`, {
           scene: name,
@@ -722,6 +746,7 @@ function normalizeScenes(
 function synthesizeGodotScaffold(
   brief: MakerBriefInput,
   subtype: MakerSubtype,
+  notes: string[] = [],
 ): { scenes: NormalizedScene[]; files: MakerFileInput[]; warnings: string[] } {
   const features = detectScaffoldFeatures(brief);
   const taskMapping = mapPreviewTasks(brief.tasks);
@@ -739,6 +764,11 @@ function synthesizeGodotScaffold(
   const taskLines = (brief.tasks ?? []).map((t) => `- ${t.title ?? t.id ?? 'task'}`).join('\n');
   const mappedLines = taskMapping.mapped.map((entry) => `- ${entry.title} -> ${entry.system}`).join('\n');
   const unmappedLines = taskMapping.unmapped.map((title) => `- ${title}`).join('\n');
+  // Feature notes (implemented enrichments and labeled degradations:
+  // reference image, skipped model assets, LAN limits) are written into
+  // README-MAKER.md so nothing the brief asked for disappears silently.
+  const noteLines = notes.map((note) => `- ${note}`).join('\n');
+  const notesSection = `\n## Maker feature notes (implemented / degraded)\n${noteLines || '- (none)'}\n`;
   if (subtype !== '3d') {
     // Playable 2D core within the node types the structured 2D builder
     // actually supports (no Label/CanvasLayer; the HUD is runtime-created
@@ -766,6 +796,9 @@ function synthesizeGodotScaffold(
       nodes2d.push({ name: 'Visual', type: 'Polygon2D', parent: name, polygon: [[-22, 24], [22, 24], [0, -28]], color: [0.9, 0.25, 0.25, 1] });
       nodes2d.push({ name: 'Collision', type: 'CollisionShape2D', parent: name, shape: { kind: 'circle', radius: 24 } });
     });
+    if (features.multiplayer) {
+      nodes2d.push({ name: 'NetSession', type: 'Node', script: 'scripts/net_session.gd' });
+    }
     nodes2d.push(
       { name: 'Goal', type: 'Area2D', position: [1180, 140] },
       { name: 'Visual', type: 'Polygon2D', parent: 'Goal', polygon: [[-6, -52], [44, -36], [-6, -18], [-6, 52], [6, 52], [6, -52]], color: [0.55, 0.55, 0.6, 1] },
@@ -783,8 +816,9 @@ function synthesizeGodotScaffold(
         { path: 'scripts/coin.gd', content: SCAFFOLD_2D_COIN_GD },
         {
           path: 'README-MAKER.md',
-          content: `# ${brief.title || 'Maker Game'}\n\nPlayable 2D core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F attack. Collect every coin, avoid or fight the patrolling enemies, then reach the flag to win.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 2000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n`,
+          content: `# ${brief.title || 'Maker Game'}\n\nPlayable 2D core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F attack. Collect every coin, avoid or fight the patrolling enemies, then reach the flag to win.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 2000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
         },
+        ...(features.multiplayer ? [{ path: 'scripts/net_session.gd', content: SCAFFOLD_NET_SESSION_GD }] : []),
       ],
       warnings,
     };
@@ -901,6 +935,7 @@ function synthesizeGodotScaffold(
       { name: 'Minimap', type: 'Panel', parent: 'Hud', position: [24, 180], size: [168, 168], script: 'scripts/minimap.gd' },
       { name: 'JumpButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-156, -156], size: [132, 132], text: 'JUMP' },
     );
+    if (features.multiplayer) addNetNodes(nodes);
     return {
       scenes: [{
         name: 'Main', scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
@@ -909,12 +944,14 @@ function synthesizeGodotScaffold(
       files: [
         { path: 'scripts/main.gd', content: SCAFFOLD_EXPLORER_MAIN_GD },
         { path: 'scripts/hero.gd', content: SCAFFOLD_HERO_GD },
+        { path: 'scripts/unit_rig.gd', content: SCAFFOLD_UNIT_RIG_GD },
+        ...(features.multiplayer ? [{ path: 'scripts/net_session.gd', content: SCAFFOLD_NET_SESSION_GD }] : []),
         { path: 'scripts/orb.gd', content: SCAFFOLD_ORB_GD },
         { path: 'scripts/camera_rig.gd', content: SCAFFOLD_CAMERA_RIG_GD },
         { path: 'scripts/minimap.gd', content: SCAFFOLD_MINIMAP_GD },
         {
           path: 'README-MAKER.md',
-          content: `# ${brief.title || 'Maker Game'}\n\nPlayable explorer core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Ctrl jumps. On touch screens, drag on the left half to move and tap JUMP. Collect every orb, then reach the beacon to win.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n`,
+          content: `# ${brief.title || 'Maker Game'}\n\nPlayable explorer core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Ctrl jumps. On touch screens, drag on the left half to move and tap JUMP. Collect every orb, then reach the beacon to win.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
         },
       ],
       warnings,
@@ -998,6 +1035,7 @@ function synthesizeGodotScaffold(
     { name: 'SkillEButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-156, -276], size: [104, 92], text: 'E HEAL' },
     { name: 'ShopButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-276, -216], size: [104, 76], text: 'SHOP 200g' },
   );
+  if (features.multiplayer) addNetNodes(nodes);
   const systems = scaffoldSystemList(features);
   return {
     scenes: [{
@@ -1013,13 +1051,32 @@ function synthesizeGodotScaffold(
       { path: 'scripts/base.gd', content: SCAFFOLD_BASE_GD },
       { path: 'scripts/camera_rig.gd', content: SCAFFOLD_CAMERA_RIG_GD },
       { path: 'scripts/minimap.gd', content: SCAFFOLD_MINIMAP_GD },
+      { path: 'scripts/unit_rig.gd', content: SCAFFOLD_UNIT_RIG_GD },
+      ...(features.multiplayer ? [{ path: 'scripts/net_session.gd', content: SCAFFOLD_NET_SESSION_GD }] : []),
       {
         path: 'README-MAKER.md',
-        content: `# ${brief.title || 'Maker Game'}\n\nPlayable gameplay core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F basic attack, Q area skill, E heal, B buy an item (200 gold). On touch screens, drag on the left half of the screen to move and tap the ATTACK / Q SKILL / E HEAL / SHOP buttons.\n\n## Implemented systems\n${systems.map((system) => `- ${system}`).join('\n')}\n\nThis is a playable core, not a finished game: visuals are primitive shapes and balance/AI are intentionally simple.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n`,
+        content: `# ${brief.title || 'Maker Game'}\n\nPlayable gameplay core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F basic attack, Q area skill, E heal, B buy an item (200 gold). On touch screens, drag on the left half of the screen to move and tap the ATTACK / Q SKILL / E HEAL / SHOP buttons.\n\n## Implemented systems\n${systems.map((system) => `- ${system}`).join('\n')}\n\nThis is a playable core, not a finished game: visuals are primitive shapes and balance/AI are intentionally simple.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
       },
     ],
     warnings,
   };
+}
+
+/**
+ * LAN multiplayer nodes for the 3D scaffold: the ENet session script,
+ * a MultiplayerSpawner that replicates peer avatars under the scene
+ * root, and a HUD status label. Added only when the brief declares
+ * multiplayer; offline bots remain the default either way.
+ */
+function addNetNodes(nodes: MakerNodeInput[]): void {
+  nodes.push(
+    { name: 'NetSession', type: 'Node3D', script: 'scripts/net_session.gd' },
+    { name: 'PlayerSpawner', type: 'MultiplayerSpawner', spawnPath: '..', spawnLimit: 16 },
+    {
+      name: 'NetLabel', type: 'Label', parent: 'Hud', position: [24, 356], size: [720, 28],
+      text: 'Net: offline (H host, J join LAN)',
+    },
+  );
 }
 
 function fileSizeOf(file: MakerFileInput): number {
@@ -1038,9 +1095,12 @@ function fileSizeOf(file: MakerFileInput): number {
  * Rejections use the shared error model (contract section 9):
  *   - LIMIT_EXCEEDED (400) with details.limit naming the limit:
  *     max-200-nodes, max-8mib-file, max-500-files, max-256mib-archive.
- *   - UNSUPPORTED (400) with details.feature: referenceImage, engine /
- *     subtype, skeletal-animation, multiplayer, model-format (OBJ/FBX/glTF),
- *     glb-self-contained.
+ *   - UNSUPPORTED (400) with details.feature: engine / subtype only
+ *     (a foreign engine such as unity/unreal). Skeletal animation and
+ *     LAN multiplayer are implemented in the scaffold; a reference
+ *     image and unimportable model assets (FBX, non-self-contained or
+ *     compression-declaring GLB/glTF) degrade with explicit warnings
+ *     instead of failing the brief.
  *   - INVALID_ARGUMENT (400) for malformed briefs (bad project id, empty
  *     prompt, unknown node/root type, unknown web genre/style/setting,
  *     duplicate asset targetPath, malformed asset sha256, or an
@@ -1062,22 +1122,54 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     return fail('INVALID_ARGUMENT', 'id must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,100}$.', { id: brief.id });
   }
 
-  // Phase 1 exclusion: a reference image is rejected outright (5.1 / 10).
-  // Any present value counts, not just a non-empty string: an object,
-  // number, or array referenceImage must not slip through as "absent".
-  if (brief.referenceImage !== undefined && brief.referenceImage !== null
-    && !(typeof brief.referenceImage === 'string' && !brief.referenceImage.trim())) {
-    return unsupported('Reference images are not supported in Maker Phase 1.', {
-      feature: 'referenceImage',
-    });
-  }
-
   const resolved = resolveEngine(brief.engine, brief.subtype);
   if ('success' in resolved && resolved.success === false) return resolved;
   const { engine, subtype } = resolved as { engine: MakerEngine; subtype: MakerSubtype };
 
-  const unsupportedFeature = findUnsupportedFeature(brief, engine);
-  if (unsupportedFeature) return unsupportedFeature;
+  // Feature enrichment instead of rejection: skeletal animation and LAN
+  // multiplayer are implemented in the scaffold, a reference image and
+  // unimportable model assets degrade with labeled warnings. `notes`
+  // land in plan.warnings and (for scaffold briefs) README-MAKER.md, so
+  // nothing the brief asked for is silently dropped or claimed.
+  const dispositions = (brief.assets ?? []).map(classifyMakerAsset);
+  const activeAssets = dispositions.filter((entry) => !entry.skipped).map((entry) => entry.asset);
+  const skippedAssets = dispositions.filter((entry) => entry.skipped);
+  const hasStructuredContent = engine === 'godot' && Boolean(brief.scenes?.length || brief.entities?.length
+    || brief.files?.some((file) => typeof file.content === 'string')
+    || (typeof brief.templateId === 'string' && brief.templateId.trim()));
+  const scaffoldFeatures = detectScaffoldFeatures(brief);
+  const notes: string[] = [];
+  const extraFiles: MakerFileInput[] = [];
+  if (hasReferenceImage(brief)) {
+    notes.push('Reference image received but not used for generation yet (Maker Phase 2): the game was generated from the text brief only. The image was accepted and recorded here instead of being silently discarded.');
+  }
+  if (scaffoldFeatures.skeletal) {
+    if (engine === 'godot' && subtype === '3d' && !hasStructuredContent) {
+      notes.push('Skeletal animation implemented: hero, bots, minions and the jungle unit carry a procedural Skeleton3D rig (hips/spine/head, upper/forearm, upper/lower leg) with BoneAttachment3D body parts and an AnimationPlayer library (idle/run/attack/skill/death) driven by gameplay state.');
+    } else if (engine === 'godot' && subtype === '3d') {
+      notes.push('Skeletal animation supported: Skeleton3D, BoneAttachment3D, AnimationPlayer and AnimationTree nodes are accepted by the scene builder, GLB/glTF skins and animations import natively, and scripts/unit_rig.gd (procedural rig) is included for units that want it. Structured scenes are kept as authored; no rig was injected into them.');
+      extraFiles.push({ path: 'scripts/unit_rig.gd', content: SCAFFOLD_UNIT_RIG_GD });
+    } else if (engine === 'godot') {
+      notes.push('Skeletal animation requested but degraded: the Godot 2D scaffold has no skeletal rig yet, so the game was generated without skeletal animation.');
+    } else {
+      notes.push('Skeletal animation requested but degraded: web games have no skeletal rig in Maker, so the game was generated without skeletal animation.');
+    }
+  }
+  if (scaffoldFeatures.multiplayer) {
+    if (engine === 'godot' && !hasStructuredContent) {
+      notes.push('Multiplayer implemented as an ENet LAN scaffold: press H to host or J to join 127.0.0.1 (or launch with --host / --join=<ip>), peer hero avatars replicate through MultiplayerSpawner + MultiplayerSynchronizer. This is LAN only: no online matchmaking, NAT traversal, authentication, or authoritative server simulation; bots/minions/combat stay local per peer and offline bots remain the default.');
+    } else if (engine === 'godot') {
+      notes.push('Multiplayer supported as an ENet LAN scaffold: scripts/net_session.gd is included (host/join, peer_connected/peer_disconnected, MultiplayerSpawner/MultiplayerSynchronizer nodes are accepted by the scene builder). Structured scenes are kept as authored, so attach net_session.gd to a node and add a MultiplayerSpawner to wire it up. LAN only: no online matchmaking or authoritative server.');
+      extraFiles.push({ path: 'scripts/net_session.gd', content: SCAFFOLD_NET_SESSION_GD });
+    } else {
+      notes.push('Multiplayer requested but degraded: web games are single-player in Maker, so the game was generated as single-player. The ENet LAN scaffold is available on Godot briefs.');
+    }
+  }
+  if (engine === 'godot') {
+    for (const entry of dispositions) {
+      if (entry.warning) notes.push(entry.warning);
+    }
+  }
 
   // Asset cross-validation: a malformed sha256, a duplicate targetPath,
   // or a targetPath colliding with a file the brief writes would make
@@ -1089,7 +1181,7 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
   );
   // Web briefs never import assets (explicit warning below), so asset
   // cross-validation must not hard-fail an otherwise valid web brief.
-  for (const asset of engine === 'web' ? [] : brief.assets ?? []) {
+  for (const asset of engine === 'web' ? [] : activeAssets) {
     if (asset.sha256 !== undefined
       && (typeof asset.sha256 !== 'string' || !SHA256_PATTERN.test(asset.sha256))) {
       return fail('INVALID_ARGUMENT',
@@ -1116,8 +1208,9 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
   }
 
   // --- Limit pre-checks (brief data only; nothing is written) --------------
-  // Per-file cap: every declared asset and file.
-  for (const asset of brief.assets ?? []) {
+  // Per-file cap: every asset that will actually be imported, and
+  // every declared file. Skipped (degraded) assets cannot fail the brief.
+  for (const asset of activeAssets) {
     const size = typeof asset.sizeBytes === 'number' ? asset.sizeBytes : 0;
     if (size > MAKER_MAX_FILE_BYTES) {
       return fail('LIMIT_EXCEEDED', `Asset exceeds the maximum file size of 8 MiB.`, {
@@ -1144,11 +1237,8 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
   let warnings: string[] = [];
   let scaffoldFiles: MakerFileInput[] = [];
   if (engine === 'godot') {
-    const hasStructuredContent = Boolean(brief.scenes?.length || brief.entities?.length
-      || brief.files?.some((file) => typeof file.content === 'string')
-      || (typeof brief.templateId === 'string' && brief.templateId.trim()));
-    const importableGlbAssets = (brief.assets ?? []).filter(
-      (asset) => isGlbAsset(asset) && isImportableAsset(asset),
+    const importableModelAssets = activeAssets.filter(
+      (asset) => isModelAsset(asset) && isImportableAsset(asset),
     );
     // Orphan GLBs: a 3D brief with importable GLB assets but no scenes
     // must not export models nothing instances. The synthesized scaffold
@@ -1156,9 +1246,9 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     // a template, which alone would suppress scaffold synthesis.
     const orphanGlbScaffold = subtype === '3d'
       && !brief.scenes?.length && !brief.entities?.length
-      && importableGlbAssets.length > 0;
+      && importableModelAssets.length > 0;
     if (!hasStructuredContent || orphanGlbScaffold) {
-      const scaffold = synthesizeGodotScaffold(brief, subtype);
+      const scaffold = synthesizeGodotScaffold(brief, subtype, notes);
       scenes = scaffold.scenes;
       // Brief-written files win over scaffold files at the same path.
       scaffoldFiles = scaffold.files.filter(
@@ -1172,20 +1262,20 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
         const scene = scenes[0];
         if (writableBriefPaths.has(normalizeProjectPath(scene.scenePath))) {
           warnings.push(
-            `Brief file '${scene.scenePath}' is overwritten by the synthesized scaffold scene that instances the GLB asset(s).`,
+            `Brief file '${scene.scenePath}' is overwritten by the synthesized scaffold scene that instances the model asset(s).`,
           );
         }
         const room = Math.max(0, MAKER_MAX_SCENE_NODES - scene.nodes.length);
         const instanceCount = Math.min(
-          importableGlbAssets.length, MAKER_MAX_SCAFFOLD_MODEL_INSTANCES, room,
+          importableModelAssets.length, MAKER_MAX_SCAFFOLD_MODEL_INSTANCES, room,
         );
         const usedNames = new Set(scene.nodes.map((node) => node.name));
         const columns = Math.max(1, Math.ceil(Math.sqrt(instanceCount)));
         const rows = Math.max(1, Math.ceil(instanceCount / columns));
         const instancedNames: string[] = [];
-        importableGlbAssets.slice(0, instanceCount).forEach((asset, index) => {
+        importableModelAssets.slice(0, instanceCount).forEach((asset, index) => {
           const targetPath = normalizeProjectPath(asset.targetPath);
-          const base = targetPath.split('/').pop()?.replace(/\.glb$/i, '')
+          const base = targetPath.split('/').pop()?.replace(/\.(glb|gltf|obj)$/i, '')
             .replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'Model';
           let name = /^[A-Za-z_]/.test(base) ? base : `Model_${base}`;
           if (usedNames.has(name)) {
@@ -1210,11 +1300,11 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
         });
         scene.nodeCount = scene.nodes.length;
         warnings.push(
-          `Brief carried GLB asset(s) without scenes; the synthesized scaffold instances ${instanceCount} imported model(s) as ImportedModel3D node(s): ${instancedNames.join(', ')}.`,
+          `Brief carried model asset(s) without scenes; the synthesized scaffold instances ${instanceCount} imported model(s) as ImportedModel3D node(s): ${instancedNames.join(', ')}.`,
         );
-        if (instanceCount < importableGlbAssets.length) {
+        if (instanceCount < importableModelAssets.length) {
           warnings.push(
-            `${importableGlbAssets.length - instanceCount} imported GLB model(s) were not instanced in the scaffold scene (instance cap ${MAKER_MAX_SCAFFOLD_MODEL_INSTANCES}, scene node cap ${MAKER_MAX_SCENE_NODES}); they are still imported into the project.`,
+            `${importableModelAssets.length - instanceCount} imported model(s) were not instanced in the scaffold scene (instance cap ${MAKER_MAX_SCAFFOLD_MODEL_INSTANCES}, scene node cap ${MAKER_MAX_SCENE_NODES}); they are still imported into the project.`,
           );
         }
       }
@@ -1224,11 +1314,37 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
       : { scenes, warnings };
     if ('success' in normalized && normalized.success === false) return normalized;
     ({ scenes, warnings } = normalized as { scenes: NormalizedScene[]; warnings: string[] });
+    warnings = [...notes, ...warnings.filter((warning) => !notes.includes(warning))];
+    // ImportedModel3D nodes that instance a skipped (degraded) model
+    // asset are dropped with a warning instead of failing the brief;
+    // their descendants go with them.
+    const skippedTargets = new Set(
+      skippedAssets.map((entry) => normalizeProjectPath(entry.asset.targetPath)).filter(Boolean),
+    );
+    if (skippedTargets.size > 0) {
+      for (const scene of scenes) {
+        const droppedPaths: string[] = [];
+        scene.nodes = scene.nodes.filter((node) => {
+          const parent = typeof node.parent === 'string' && node.parent ? node.parent : '.';
+          const nodePath = parent === '.' ? node.name : `${parent}/${node.name}`;
+          if (droppedPaths.some((dropped) => nodePath.startsWith(`${dropped}/`))) return false;
+          if (node.type === 'ImportedModel3D' && skippedTargets.has(normalizeProjectPath(node.model))) {
+            droppedPaths.push(nodePath);
+            warnings.push(
+              `ImportedModel3D node '${node.name}' in scene '${scene.name}' was dropped because its model '${normalizeProjectPath(node.model)}' was skipped (see the asset warning above); the rest of the scene was generated.`,
+            );
+            return false;
+          }
+          return true;
+        });
+        scene.nodeCount = scene.nodes.length;
+      }
+    }
     // Model cross-reference: every ImportedModel3D node must point at an
     // asset this plan imports or a file this plan writes; anything else
     // would only fail later, at scene-build time, as a missing resource.
     const importableTargets = new Set(
-      (brief.assets ?? []).filter(isImportableAsset)
+      activeAssets.filter(isImportableAsset)
         .map((asset) => normalizeProjectPath(asset.targetPath)),
     );
     const writtenPaths = new Set([
@@ -1252,11 +1368,12 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
       }
     }
     if (subtype === '3d' && !orphanGlbScaffold) {
-      for (const asset of importableGlbAssets) {
+      for (const asset of importableModelAssets) {
         const targetPath = normalizeProjectPath(asset.targetPath);
         if (!referencedModels.has(targetPath)) {
+          const format = extensionOf(targetPath).slice(1).toUpperCase() || 'Model';
           warnings.push(
-            `GLB asset '${targetPath}' is imported but no ImportedModel3D node instances it; it will sit unused in the project.`,
+            `${format} asset '${targetPath}' is imported but no ImportedModel3D node instances it; it will sit unused in the project.`,
           );
         }
       }
@@ -1294,17 +1411,25 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     }
   }
 
-  // GLB models only instance in Godot 3D scenes. On web/2D briefs say so
-  // explicitly instead of silently dropping or orphaning the asset.
+  // Model assets only instance in Godot 3D scenes. On web/2D briefs say
+  // so explicitly instead of silently dropping or orphaning the asset.
+  if (engine === 'web') warnings = [...notes, ...warnings];
   if (engine === 'web' || subtype === '2d') {
-    for (const asset of (brief.assets ?? []).filter(isGlbAsset)) {
-      const label = asset.targetPath ?? asset.sourcePath ?? asset.path ?? '(unnamed GLB)';
+    for (const asset of activeAssets.filter(isModelAsset)) {
+      const label = asset.targetPath ?? asset.sourcePath ?? asset.path ?? '(unnamed model)';
+      const format = extensionOf(label).slice(1).toUpperCase() || 'Model';
       if (engine === 'web') {
-        warnings.push(`GLB asset '${label}' is not imported or instanced: web games do not use Godot GLB models in Maker Phase 1.`);
+        warnings.push(`${format} asset '${label}' is not imported or instanced: web games do not use Godot model assets in Maker.`);
       } else if (isImportableAsset(asset)) {
-        warnings.push(`GLB asset '${label}' is imported but not instanced: ImportedModel3D models require a Godot 3D scene, and this brief is 2D.`);
+        warnings.push(`${format} asset '${label}' is imported but not instanced: ImportedModel3D models require a Godot 3D scene, and this brief is 2D.`);
       } else {
-        warnings.push(`GLB asset '${label}' is not imported or instanced: it has no sourcePath/targetPath and ImportedModel3D models require a Godot 3D scene.`);
+        warnings.push(`${format} asset '${label}' is not imported or instanced: it has no sourcePath/targetPath and ImportedModel3D models require a Godot 3D scene.`);
+      }
+    }
+    if (engine === 'web') {
+      for (const entry of skippedAssets) {
+        const label = entry.asset.targetPath ?? entry.asset.sourcePath ?? entry.asset.path ?? '(unnamed asset)';
+        warnings.push(`Model asset '${label}' is not imported or instanced: web games do not use Godot model assets in Maker.`);
       }
     }
   }
@@ -1313,7 +1438,7 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
   // (project.godot, main.tscn, scripts/main.gd, project.json).
   const baselineFiles = engine === 'godot' ? 4 : 0;
   const sceneFiles = scenes.filter((scene) => scene.scenePath !== 'main.tscn').length;
-  const estimatedFiles = baselineFiles + sceneFiles + (brief.files?.length ?? 0) + scaffoldFiles.length + (brief.assets?.length ?? 0);
+  const estimatedFiles = baselineFiles + sceneFiles + (brief.files?.length ?? 0) + scaffoldFiles.length + extraFiles.length + activeAssets.length;
   if (estimatedFiles > MAKER_MAX_PROJECT_FILES) {
     return fail('LIMIT_EXCEEDED', `Project exceeds the maximum of 500 files.`, {
       limit: MAKER_LIMITS.maxFiles,
@@ -1323,10 +1448,11 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
   }
 
   // Archive cap: declared estimate wins, otherwise sum the known sizes.
-  const knownBytes = (brief.assets ?? []).reduce(
+  const knownBytes = activeAssets.reduce(
     (sum, asset) => sum + (typeof asset.sizeBytes === 'number' ? asset.sizeBytes : 0), 0,
   ) + (brief.files ?? []).reduce((sum, file) => sum + fileSizeOf(file), 0)
     + scaffoldFiles.reduce((sum, file) => sum + fileSizeOf(file), 0)
+    + extraFiles.reduce((sum, file) => sum + fileSizeOf(file), 0)
     + scenes.length * 2048;
   const estimatedArchiveBytes = typeof brief.estimatedArchiveBytes === 'number'
     ? brief.estimatedArchiveBytes
@@ -1350,7 +1476,7 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
   const limitsAcknowledged = brief.limitsAcknowledged?.length
     ? [...brief.limitsAcknowledged]
     : engine === 'godot'
-      ? ['max-200-nodes', 'glb-self-contained-only', 'no-skeletal-animation', 'no-godot-multiplayer']
+      ? ['max-200-nodes', 'max-8mib-file', 'max-500-files', 'max-256mib-archive']
       : ['max-8mib-file', 'max-500-files', 'max-256mib-archive'];
 
   // Gate for one mutation step. create_project / motion_game_create use
@@ -1378,26 +1504,30 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
 
   if (engine === 'godot') {
     addTask('create_project', 'Create Godot project', 'godot.create_project');
-    const importable = (brief.assets ?? []).filter(
+    const importable = activeAssets.filter(
       (asset) => typeof asset.sourcePath === 'string' && asset.sourcePath
         && typeof asset.targetPath === 'string' && asset.targetPath,
     );
     importable.forEach((asset, index) => {
       addTask(`import_asset_${index + 1}`, `Import asset ${asset.targetPath}`, 'godot.import_asset');
     });
-    if ((brief.assets?.length ?? 0) > importable.length) {
+    if (activeAssets.length > importable.length) {
       warnings.push('Some declared assets have no sourcePath/targetPath and are counted in the limits only; no import step was planned for them.');
     }
     if (typeof brief.templateId === 'string' && brief.templateId.trim()) {
       addTask('apply_template', `Apply template ${brief.templateId}`, 'godot.apply_template');
     }
-    const writableFiles = [...(brief.files ?? []).filter((file) => typeof file.content === 'string'), ...scaffoldFiles];
+    const writableFiles = [
+      ...(brief.files ?? []).filter((file) => typeof file.content === 'string'),
+      ...scaffoldFiles,
+      ...extraFiles.filter((file) => !writableBriefPaths.has(normalizeProjectPath(file.path))),
+    ];
     if (writableFiles.length > 0) addTask('write_files', 'Write project files', 'godot.write_files');
     scenes.forEach((scene, index) => {
       const taskId = scenes.length === 1 ? 'build_scene' : `build_scene_${index + 1}`;
       addTask(taskId, `Build scene ${scene.name}`, 'godot.build_scene');
     });
-    if ((brief.files?.length ?? 0) > writableFiles.length) {
+    if ((brief.files?.length ?? 0) > (brief.files ?? []).filter((file) => typeof file.content === 'string').length) {
       warnings.push('Some declared files have no content and are counted in the limits only; no write step was planned for them.');
     }
     addTask('validate_project', 'Validate Godot project', 'godot.validate_project');
