@@ -60,6 +60,11 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('AnimationTree'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('NavigationRegion3D'));
   assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes('NavigationAgent3D'));
+  for (const nodeType of ['Skeleton3D', 'BoneAttachment3D', 'MultiplayerSpawner', 'MultiplayerSynchronizer']) {
+    assert.ok(tool.inputSchema.properties.nodes.items.properties.type.enum.includes(nodeType), nodeType);
+  }
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.bones);
+  assert.ok(tool.inputSchema.properties.nodes.items.properties.replicationProperties);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.navigationMesh);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.targetPosition);
   assert.ok(tool.inputSchema.properties.nodes.items.properties.blendTree);
@@ -175,7 +180,7 @@ test('Structured 3D scene building requires a 3D scene tree and the execution ga
   assert.deepEqual(shaderParams.additionalProperties.required, ['kind', 'value'], 'shader params require kind and value');
   assert.ok(tool.description.includes('ShaderMaterial'), 'tool description mentions ShaderMaterial');
   assert.match(tool.description, /albedo color and texture/);
-  assert.match(tool.description, /ImportedModel3D instances of imported GLB models/);
+  assert.match(tool.description, /ImportedModel3D instances of imported GLB\/glTF models/);
   assert.match(tool.description, /AudioStreamPlayer3D emitters with imported WAV\/Ogg streams/);
   assert.match(tool.description, /CharacterBody3D movement settings/);
   assert.match(tool.description, /RayCast3D interaction sensors/);
@@ -203,7 +208,7 @@ test('Godot asset import accepts GLB models without weakening the gate', () => {
     'planId', 'taskId', 'planRevision', 'expectedRevision', 'requestId',
   ]);
   assert.match(tool.inputSchema.properties.targetPath.pattern, /glb/);
-  assert.match(tool.description, /GLB model/);
+  assert.match(tool.description, /GLB\/glTF model, or OBJ mesh/);
 });
 
 test('Godot validation exposes optional bounded runtime checks without weakening the gate', () => {
