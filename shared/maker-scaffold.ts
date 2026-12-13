@@ -4760,7 +4760,7 @@ func _process(delta: float) -> void:
                     file.close()
     else:
         # Send local move intent; server integrates with speed cap.
-        if hero != null and is_instance_valid(hero) and match_running:
+        if hero != null and is_instance_valid(hero) and match_running and not _probe_mode:
             var input_dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
             var touch_dir: Vector2 = hero.call("touch_move_vector") if hero.has_method("touch_move_vector") else Vector2.ZERO
             if touch_dir.length() > 0.12:
