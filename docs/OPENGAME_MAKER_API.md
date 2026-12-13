@@ -600,6 +600,17 @@ export keep their own bounds.
 | Runtime validation snapshot | 5,000 files / 512 MiB | (surfaced as `runtime: "unavailable"`, §9) |
 | Node names | ≤ 64 chars; coordinates ±1,000,000 | — |
 | `create_plan` tasks | 1–100 per plan | — |
+| Brief `prompt` | 100,000 chars (tool schema); planner imposes no smaller cap and the full prompt is kept in `README-MAKER.md` | — |
+
+Attachment contract: a GLB attachment arrives as an asset with
+`targetPath` `models/<name>.glb` (imported and instanced per the
+rules below) and attachment text inside the prompt. A
+`models/<name>.glb` reference in the prompt with no matching asset or
+written file produces a named plan warning instead of being silently
+dropped. The delivered archive is a **Godot project ZIP — not an
+installable APK or .exe**; per-game APK delivery stays Phase 3 and
+must not be labeled installable before a real APK is built, installed
+and verified.
 
 Asset formats: PNG / JPEG / WebP / WAV / Ogg / **GLB, glTF, OBJ**
 models. GLB/glTF must be self-contained (glTF 2.0, meshes and scenes
@@ -637,15 +648,26 @@ with a named warning in `plan.warnings`, `job.warnings`, and
   `AnimationPlayer` bone tracks (`tracks[].bone`), and
   `AnimationTree` nodes directly; the rig script is included for
   reuse. Godot 2D and web briefs degrade with a warning.
-- **Multiplayer — implemented as an ENet LAN scaffold.**
-  `scripts/net_session.gd` (host/join via H/J keys or
-  `--host` / `--join=<ip>`), `MultiplayerSpawner` +
-  `MultiplayerSynchronizer` peer-avatar replication,
-  `peer_connected`/`peer_disconnected` handling. Offline bots remain
-  the default and stay local per peer. **LAN only**: no online
-  matchmaking, NAT traversal, authentication, or authoritative
-  server simulation of bots/minions/combat — labeled in warnings and
-  README. Web briefs degrade to single-player with a warning.
+- **Multiplayer — implemented as ENet client-server** (only when the
+  brief explicitly asks for online/LAN/host-join/dedicated server/
+  remote human players; an offline MOBA versus bots/AI — including
+  words like 5v5, tim, lawan — never enables it and offline bots stay
+  the default). `scripts/net_session.gd` provides a dedicated
+  headless server mode (`--server`), host/join (H/J keys or
+  `--host` / `--join=<ip>`), lobby rooms (create/join/leave, player
+  list, ready, start, quick match), and **server-authoritative
+  player-hero state**: clients send move/action intents only, the
+  server validates cooldown, mana, range, target, action spam and
+  move speed (rejections are logged and counted), owns
+  position/HP/mana/cooldown/gold/XP/level/K-D/score, and replicates
+  20 Hz snapshots; remote avatars interpolate, the local hero is
+  predicted and reconciled, and a stable player token restores the
+  same state slot on reconnect. **Limits, labeled**: LAN/direct-IP
+  only — no NAT traversal, matchmaking service, accounts or
+  encryption; local bots/minions/structures run per peer and are not
+  replicated. Transport is ENet (UDP) by default, with
+  `--transport=websocket` (TCP) for environments where UDP is
+  unavailable. Web briefs degrade to single-player with a warning.
 - **Reference image — degraded, labeled.** Accepted (brief-level or
   run-level, any present form); generation proceeds from the text
   brief and the warnings/README state the image was not used yet
@@ -670,32 +692,46 @@ OG-5), per-game APK build and delivery (Phase 3, OG-6).
 
 **Prompt-only briefs** (no scenes/entities/files/template — the shape the
 OASIS backend sends) are synthesized into a playable Godot 3D gameplay
-core by the planner (`shared/maker-scaffold.ts`): three-lane arena, hero
-with movement/basic attack/Q area skill/E heal/B gold shop/respawn, a 5v5 roster (player plus four ally bots against five enemy bots;
-top/mid/bottom/support/roam roles with distinct stats, lane routes,
-support healing, and retreat behaviour), a neutral jungle camp,
-turrets that acquire targets and fire projectiles, bases protected until
-one of their turrets falls, HUD (health bar, gold/level, skill cooldowns,
-objective, live minimap, and touch controls: left-half drag joystick
-plus ATTACK/Q/E/SHOP buttons for phones), and a victory/defeat
-condition when a base is destroyed. Hero, bots, minions, and the
-jungle unit carry the procedural skeletal rig described above
-(idle/run/attack/skill/death), and a brief declaring multiplayer
-additionally gets the ENet LAN session nodes.
-Minion waves (3 melee per team, plus a siege unit every third wave) are
-enabled when the prompt or preview tasks ask for a MOBA/minions.
-Non-combat 3D briefs (no MOBA/combat/bot/turret/minion intent) instead
-get an explorer core: hero with jump, eight collectible orbs, a goal
-beacon, minimap and touch controls, with no turrets or combat bots. Preview tasks are mapped to
-these systems by keyword (English/Indonesian): the plan `warnings` name
-each mapped task with its system, and any task matching no implemented
-system is reported as not executed and listed under "Preview tasks not
-implemented yet" in the generated `README-MAKER.md` — the planner never
-claims it executed a task it only listed. This is a playable core with
-primitive visuals and simple balance/AI, not a finished game. The 2D
-prompt-only scaffold is a playable core of its own: player with attack
-and respawn, patrolling/chasing enemies, collectible coins, a runtime
-HUD, and a goal flag that wins the game once every coin is collected.
+core by the planner (`shared/maker-scaffold.ts`). The MOBA core is a
+full loop: main menu (hero select — 10 heroes, 6 roles — plus 6 battle
+spells, 6 emblems, mode and difficulty), loading, match, pause,
+settings (volume/joystick sensitivity/quality), save/load of settings
+and career progress, result screen and play-again. Combat: basic
+attack, three skills (Q/E/R ultimate) with mana and cooldowns, battle
+spell, physical/magic/true damage with armor and magic resist, crit,
+lifesteal/spell vamp, stun/root/slow, shields/heals, level-scaled
+respawn, K/D/A, gold/XP, levels 1–15, a 24-item shop (6 slots,
+sell-back) and emblem passives that change real stats. World:
+three lanes with river and brush, turrets (homing projectiles,
+ramping hero damage), per-lane inhibitors gating the base and
+spawning super minions while down, minion waves on all three lanes
+(melee/caster/siege), jungle camps (red/blue buff, gold, wolves) with
+leash and respawn, and a 5v5 roster (player plus four ally bots
+against five enemy bots; top/mid/bottom/support/roam) that farm
+lanes, use skills, push behind waves, retreat/heal and path with
+`NavigationAgent3D` (steering fallback). Presentation: touch joystick
+plus attack/skill/ultimate/spell/shop buttons with hold-to-aim rings,
+camera follow/pan/minimap-tap, live minimap, HUD
+(HP/mana/cooldowns/gold/score/timer/kill feed/respawn countdown),
+health bars, damage numbers, skill/hit VFX, procedural SFX and
+looping music, and the procedural skeletal rig on hero/bots/minions.
+Structures, inhibitors, extra jungle camps, brush and the nav region
+are built at runtime so the authored scene stays inside the 200-node
+builder cap; runtime node count is therefore higher than the authored
+count and is measured in the v13 probe evidence. The arena is
+120×120 world units (a 240 m brief is not matched 1:1 — labeled
+limitation). Non-combat 3D briefs instead get an explorer core
+(menu/pause/settings/save, timer, orbs, beacon, win/lose result), and
+the 2D scaffold is a playable core of its own (menu/pause/settings/
+save, lives, timer, touch controls, coins, enemies, goal flag,
+win/lose result). Preview tasks are mapped to these systems by
+keyword (English/Indonesian): the plan `warnings` name each mapped
+task with its system, and any task matching no implemented system is
+reported as not executed and listed under "Preview tasks not
+implemented yet" in the generated `README-MAKER.md` — the planner
+never claims it executed a task it only listed. This is a playable
+core with primitive visuals and simple balance/AI, not a finished
+commercial game.
 
 What the builders **do** author (so OASIS need not reject these):
 AnimationPlayer / AnimationTree (including bone tracks), Skeleton3D /
@@ -893,3 +929,23 @@ tool, 12 Godot tools, 2 Maker adapter tools) — see `AGENTS.md` and
   `LIMIT_EXCEEDED`) and a web smoke test — see the goal workspace
   evidence files listed in §11 header. No bugs were found; no product
   code was changed for the evidence run.
+
+## 14. External agent tool registry (honest status)
+
+`shared/external-agent-tools.ts` registers every user-requested
+external surface with an explicit status; registration is metadata,
+not a runtime claim. Execution stays in the OASIS backend/host.
+
+| id | repo | status |
+|---|---|---|
+| orca | stablyai/orca | planned (not wired/audited in OpenGame) |
+| rust-blender-mcp | melihbozkurt10/rust-blender-mcp | planned (not bundled/verified) |
+| forma | directed-games/forma-directed | planned |
+| sculta | wrong-nebula/sculta | planned (not an OpenGame capability) |
+| skills | — (none identified) | unidentified; no URL invented |
+| magnitude | magnitudedev/magnitude | adapter-only (backend/host executes) |
+| opencli | jackwener/OpenCLI | adapter-only |
+| openui | thesysdev/openui | adapter-only |
+| chrome-devtools-mcp | ChromeDevTools/chrome-devtools-mcp | adapter-only |
+| ruflo | ruvnet/ruflo | adapter-only |
+| anti-slop | miqdadbadjuber/anti-slop | reference-only (design guidance) |

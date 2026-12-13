@@ -1303,8 +1303,7 @@ func take_damage(amount: float, attacker = null, damage_type: String = "physical
         if collision != null:
             collision.set_deferred("disabled", true)
         _play_rig_action("death")
-        await get_tree().create_timer(0.95).timeout
-        queue_free()
+        get_tree().create_timer(0.95).timeout.connect(queue_free)
         return dealt
     _update_label()
     return dealt
@@ -1934,8 +1933,8 @@ func spawn_damage_number(world_pos: Vector3, amount: float, damage_type: String,
     label.modulate = Color(1.0, 0.85, 0.2) if damage_type == "crit" else (Color(0.55, 0.8, 1.0) if damage_type == "magic" else (Color(1, 1, 1) if damage_type == "true" else Color(1.0, 0.55, 0.35)))
     if victim_team == 0 and damage_type != "crit":
         label.modulate = Color(1.0, 0.35, 0.3)
-    label.global_position = world_pos
     add_child(label)
+    label.global_position = world_pos
     damage_numbers.append({"node": label, "life": 0.85})
 
 func spawn_skill_vfx(world_pos: Vector3, radius: float, color: Color) -> void:
@@ -1951,9 +1950,9 @@ func spawn_skill_vfx(world_pos: Vector3, radius: float, color: Color) -> void:
     material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
     material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
     node.material_override = material
-    node.global_position = world_pos + Vector3(0, 0.6, 0)
     node.scale = Vector3(radius * 0.3, radius * 0.18, radius * 0.3)
     add_child(node)
+    node.global_position = world_pos + Vector3(0, 0.6, 0)
     vfx_nodes.append({"node": node, "life": 0.45, "radius": radius})
 
 func spawn_hit_vfx(world_pos: Vector3, damage_type: String) -> void:
@@ -4085,6 +4084,7 @@ var hero = null
 var spawner = null
 var net_label = null
 var dedicated_server := false
+var transport := "enet"
 var player_token := ""
 var player_name := "Player"
 var my_room := ""
@@ -4113,6 +4113,7 @@ var _probe_out := ""
 var _probe_duration := 20.0
 var _probe_cheat_done := false
 var _auto_start := false
+var _stats_write_accumulator := 0.0
 
 func _ready() -> void:
     hero = get_parent().get_node_or_null("Hero") if get_parent() != null else null
@@ -4152,6 +4153,8 @@ func _ready() -> void:
             _probe_duration = float(arg.trim_prefix("--probe-duration="))
         elif arg == "--auto-start":
             _auto_start = true
+        elif arg.begins_with("--transport="):
+            transport = arg.trim_prefix("--transport=")
     if player_token == "":
         var cfg := ConfigFile.new()
         if cfg.load("user://maker_net.cfg") == OK:
@@ -4175,14 +4178,24 @@ func peer_count() -> int:
 
 func host_game(port: int = DEFAULT_PORT) -> Error:
     leave_game()
-    var peer := ENetMultiplayerPeer.new()
-    var error := peer.create_server(port, MAX_CLIENTS)
+    var error := OK
+    if transport == "websocket":
+        # TCP transport for environments where UDP is unavailable
+        # (some VMs/sandboxes); ENet remains the LAN default.
+        var ws_peer := WebSocketMultiplayerPeer.new()
+        error = ws_peer.create_server(port)
+        if error == OK:
+            multiplayer.multiplayer_peer = ws_peer
+    else:
+        var peer := ENetMultiplayerPeer.new()
+        error = peer.create_server(port, MAX_CLIENTS)
+        if error == OK:
+            multiplayer.multiplayer_peer = peer
     if error != OK:
         status = "host failed (error %d)" % error
         _update_label()
         return error
-    multiplayer.multiplayer_peer = peer
-    status = ("dedicated server" if dedicated_server else "hosting LAN") + " on port %d (id %d)" % [port, multiplayer.get_unique_id()]
+    status = ("dedicated server" if dedicated_server else "hosting LAN") + " (%s) on port %d (id %d)" % [transport, port, multiplayer.get_unique_id()]
     if not dedicated_server:
         _register_player(multiplayer.get_unique_id(), player_token, player_name)
         _spawn_avatar_for(multiplayer.get_unique_id())
@@ -4192,13 +4205,21 @@ func host_game(port: int = DEFAULT_PORT) -> Error:
 
 func join_game(address: String = "127.0.0.1", port: int = DEFAULT_PORT) -> Error:
     leave_game()
-    var peer := ENetMultiplayerPeer.new()
-    var error := peer.create_client(address, port)
+    var error := OK
+    if transport == "websocket":
+        var ws_peer := WebSocketMultiplayerPeer.new()
+        error = ws_peer.create_client("ws://%s:%d" % [address, port])
+        if error == OK:
+            multiplayer.multiplayer_peer = ws_peer
+    else:
+        var peer := ENetMultiplayerPeer.new()
+        error = peer.create_client(address, port)
+        if error == OK:
+            multiplayer.multiplayer_peer = peer
     if error != OK:
         status = "join failed (error %d)" % error
         _update_label()
         return error
-    multiplayer.multiplayer_peer = peer
     status = "joining %s:%d ..." % [address, port]
     _update_label()
     print("Maker net: ", status)
@@ -4606,7 +4627,7 @@ func _reconcile_local(entry: Dictionary) -> void:
     hero.set("kills", int(entry["kills"]))
     hero.set("deaths", int(entry["deaths"]))
     var server_pos: Vector3 = entry["pos"]
-    var drift := hero.global_position.distance_to(server_pos)
+    var drift: float = hero.global_position.distance_to(server_pos)
     if drift > 7.0:
         hero.global_position = hero.global_position.lerp(server_pos, 0.6)
     if hero.has_method("_update_label"):
@@ -4729,6 +4750,14 @@ func _process(delta: float) -> void:
         if _tick_accumulator >= TICK_INTERVAL:
             _server_tick(_tick_accumulator)
             _tick_accumulator = 0.0
+        if _probe_out != "":
+            _stats_write_accumulator += delta
+            if _stats_write_accumulator >= 5.0:
+                _stats_write_accumulator = 0.0
+                var file := FileAccess.open(_probe_out, FileAccess.WRITE)
+                if file != null:
+                    file.store_string(JSON.stringify({"stats": net_stats(), "players": _snapshot()["players"]}, "  "))
+                    file.close()
     else:
         # Send local move intent; server integrates with speed cap.
         if hero != null and is_instance_valid(hero) and match_running:
