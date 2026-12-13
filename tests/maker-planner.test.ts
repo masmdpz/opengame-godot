@@ -499,6 +499,41 @@ test('MOBA scaffold executes preview tasks as real gameplay systems', () => {
   assert.match(files.get('README-MAKER.md') ?? '', /Preview tasks not implemented yet\n- Cinematic opening cutscene/);
 });
 
+test('prompt-only Godot 2D brief synthesizes a playable core the 2D builder accepts', () => {
+  const result = planMakerBrief({
+    projectId: 'prompt-2d-game',
+    engine: 'godot',
+    subtype: '2d',
+    prompt: 'Game 2D: kumpulkan koin, musuh patroli, capai bendera untuk menang.',
+    tasks: [
+      { id: 't1', title: 'Koin yang bisa dikumpulkan' },
+      { id: 't2', title: 'Musuh patroli dan mengejar pemain' },
+    ],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene');
+  assert.ok(build, 'a 2D scene build step is planned');
+  const nodes = build.args.nodes as Array<{ name: string; type: string; polygon?: unknown[]; script?: string }>;
+  // Only node types the structured 2D builder supports; every Polygon2D
+  // carries points (the OG-P1-003 failure was a point-less Polygon2D and
+  // an unsupported Label node).
+  const supported = new Set(['Node', 'Node2D', 'CharacterBody2D', 'StaticBody2D', 'Area2D', 'CollisionShape2D', 'Polygon2D', 'Line2D', 'Sprite2D', 'Camera2D', 'Marker2D']);
+  for (const node of nodes) {
+    assert.ok(supported.has(node.type), `${node.name} type ${node.type} is builder-supported`);
+    if (node.type === 'Polygon2D') assert.ok((node.polygon?.length ?? 0) >= 3, `${node.name} has polygon points`);
+  }
+  const names = nodes.map((node) => node.name);
+  for (const expected of ['Player', 'Coin1', 'Coin5', 'Enemy1', 'Enemy3', 'Goal']) {
+    assert.ok(names.includes(expected), `scene contains ${expected}`);
+  }
+  const write = result.plan.steps.find((step) => step.tool === 'motion_godot_write_files');
+  const files = new Map(((write?.args.files ?? []) as Array<{ path: string; content: string }>).map((file) => [file.path, file.content]));
+  assert.match(files.get('scripts/enemy.gd') ?? '', /chase_speed/);
+  assert.match(files.get('scripts/coin.gd') ?? '', /gain_coin/);
+  assert.match(files.get('scripts/main.gd') ?? '', /YOU WIN/);
+});
+
 test('non-MOBA 3D scaffold does not enable minion waves it never asked for', () => {
   const result = planMakerBrief({
     projectId: 'cozy-arena',

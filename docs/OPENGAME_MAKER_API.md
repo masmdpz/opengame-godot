@@ -628,8 +628,10 @@ each mapped task with its system, and any task matching no implemented
 system is reported as not executed and listed under "Preview tasks not
 implemented yet" in the generated `README-MAKER.md` — the planner never
 claims it executed a task it only listed. This is a playable core with
-primitive visuals and simple balance/AI, not a finished game; the 2D
-prompt-only scaffold remains a movable player scene.
+primitive visuals and simple balance/AI, not a finished game. The 2D
+prompt-only scaffold is a playable core of its own: player with attack
+and respawn, patrolling/chasing enemies, collectible coins, a runtime
+HUD, and a goal flag that wins the game once every coin is collected.
 
 What the builders **do** author (so OASIS need not reject these):
 AnimationPlayer / AnimationTree, NavigationRegion3D / NavigationAgent3D,

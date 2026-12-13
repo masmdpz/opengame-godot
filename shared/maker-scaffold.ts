@@ -919,3 +919,170 @@ func _process(delta: float) -> void:
     var goal := Vector3(_target.global_position.x, 0.0, _target.global_position.z)
     global_position = global_position.lerp(goal, clampf(follow_speed * delta, 0.0, 1.0))
 `;
+
+/**
+ * Godot 2D prompt-only scaffold scripts. The structured 2D scene builder
+ * only supports Node/Node2D/bodies/Area2D/CollisionShape2D/Polygon2D/
+ * Line2D/Sprite2D/Camera2D/Marker2D — no Label/CanvasLayer — so the HUD is
+ * created at runtime by the main script. (The previous 2D scaffold emitted
+ * a Polygon2D without polygon points and a Label node, so every prompt-only
+ * 2D Maker run failed at build_scene; OG-P1-003.)
+ */
+export const SCAFFOLD_2D_MAIN_GD = `extends Node2D
+## 2D scaffold orchestrator: runtime HUD, coin count, win condition.
+## Collect every coin, then reach the flag. WASD/arrows move, Space attacks.
+
+var player = null
+var goal = null
+var hud_label: Label = null
+var total_coins := 0
+var won := false
+
+func _ready() -> void:
+    player = get_node_or_null("Player")
+    goal = get_node_or_null("Goal")
+    total_coins = get_tree().get_nodes_in_group("coins2d").size()
+    var layer := CanvasLayer.new()
+    add_child(layer)
+    hud_label = Label.new()
+    hud_label.position = Vector2(24, 18)
+    hud_label.add_theme_font_size_override("font_size", 28)
+    layer.add_child(hud_label)
+    print("Maker 2D scaffold ready. Collect coins, avoid or fight enemies, reach the flag.")
+
+func _process(_delta: float) -> void:
+    if player == null or hud_label == null:
+        return
+    var coins := int(player.get("coins"))
+    if won:
+        hud_label.text = "YOU WIN! Coins %d/%d" % [coins, total_coins]
+        return
+    hud_label.text = "HP %d  Coins %d/%d  %s" % [
+        int(player.get("health")), coins, total_coins,
+        "Reach the flag!" if coins >= total_coins else "Collect every coin, then reach the flag.",
+    ]
+    if goal != null and coins >= total_coins:
+        var visual = goal.get_node_or_null("Visual")
+        if visual != null:
+            visual.color = Color(0.2, 0.95, 0.4)
+        if player.global_position.distance_to(goal.global_position) < 70.0:
+            won = true
+`;
+
+export const SCAFFOLD_2D_PLAYER_GD = `extends CharacterBody2D
+## Player: WASD/arrows move, Space attacks the nearest enemy in range.
+## Collects coins, takes contact damage, respawns at spawn when defeated.
+
+const SPEED := 320.0
+
+var max_health := 100.0
+var health := 100.0
+var coins := 0
+var damage := 34.0
+var attack_range := 95.0
+var attack_cooldown_left := 0.0
+var spawn_position := Vector2.ZERO
+
+func _ready() -> void:
+    add_to_group("player2d")
+    spawn_position = global_position
+
+func is_alive() -> bool:
+    return health > 0.0
+
+func gain_coin() -> void:
+    coins += 1
+
+func take_damage(amount: float) -> void:
+    health -= amount
+    if health <= 0.0:
+        health = max_health
+        global_position = spawn_position
+        print("Player defeated; respawned at spawn.")
+
+func _attack() -> void:
+    if attack_cooldown_left > 0.0:
+        return
+    var best = null
+    var best_distance := attack_range
+    for enemy in get_tree().get_nodes_in_group("enemies2d"):
+        var distance := global_position.distance_to(enemy.global_position)
+        if distance <= best_distance:
+            best_distance = distance
+            best = enemy
+    if best != null:
+        attack_cooldown_left = 0.45
+        best.call("take_damage", damage)
+
+func _physics_process(delta: float) -> void:
+    attack_cooldown_left = maxf(0.0, attack_cooldown_left - delta)
+    var direction := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+    velocity = direction * SPEED
+    move_and_slide()
+    global_position.x = clampf(global_position.x, 40.0, 1240.0)
+    global_position.y = clampf(global_position.y, 40.0, 680.0)
+    if Input.is_physical_key_pressed(KEY_SPACE) or Input.is_physical_key_pressed(KEY_F):
+        _attack()
+`;
+
+export const SCAFFOLD_2D_ENEMY_GD = `extends CharacterBody2D
+## Enemy: patrols around its spawn, chases the player when close, and
+## deals contact damage on a cooldown. Defeated by player attacks.
+
+var max_health := 70.0
+var health := 70.0
+var damage := 12.0
+var patrol_speed := 90.0
+var chase_speed := 150.0
+var spawn_position := Vector2.ZERO
+var patrol_direction := 1.0
+var damage_cooldown_left := 0.0
+
+func _ready() -> void:
+    add_to_group("enemies2d")
+    spawn_position = global_position
+
+func is_alive() -> bool:
+    return health > 0.0
+
+func take_damage(amount: float) -> void:
+    health -= amount
+    if health <= 0.0:
+        queue_free()
+
+func _physics_process(delta: float) -> void:
+    damage_cooldown_left = maxf(0.0, damage_cooldown_left - delta)
+    var players := get_tree().get_nodes_in_group("player2d")
+    var player = players[0] if players.size() > 0 else null
+    if player != null and global_position.distance_to(player.global_position) < 240.0:
+        var to_player: Vector2 = player.global_position - global_position
+        if to_player.length() > 46.0:
+            velocity = to_player.normalized() * chase_speed
+        else:
+            velocity = Vector2.ZERO
+            if damage_cooldown_left <= 0.0:
+                damage_cooldown_left = 0.8
+                player.call("take_damage", damage)
+    else:
+        if absf(global_position.x - spawn_position.x) > 130.0:
+            patrol_direction = -signf(global_position.x - spawn_position.x)
+        velocity = Vector2(patrol_direction * patrol_speed, 0.0)
+    move_and_slide()
+    global_position.y = spawn_position.y
+`;
+
+export const SCAFFOLD_2D_COIN_GD = `extends Area2D
+## Collectible coin: spins in place and is collected on player contact.
+
+func _ready() -> void:
+    add_to_group("coins2d")
+    body_entered.connect(_on_body_entered)
+
+func _process(delta: float) -> void:
+    rotation += 2.4 * delta
+
+func _on_body_entered(body: Node2D) -> void:
+    if body.is_in_group("player2d"):
+        body.call("gain_coin")
+        queue_free()
+`;

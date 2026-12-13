@@ -660,6 +660,32 @@ test('Maker prompt-only Godot 3D run exports a non-empty gameplay scaffold', () 
   assert.match(scene, /scripts\/turret\.gd/);
 }));
 
+test('Maker prompt-only Godot 2D run succeeds and exports a playable core', () => temporaryWorkspace(async workspace => {
+  // Regression OG-P1-003: the 2D scaffold emitted a point-less Polygon2D
+  // and an unsupported Label, so every prompt-only 2D run failed at
+  // build_scene after approval.
+  const started = await dispatchMakerTool('motion_maker_run', {
+    brief: {
+      projectId: 'prompt-2d-game',
+      engine: 'godot',
+      subtype: '2d',
+      prompt: 'Game 2D: kumpulkan koin, musuh patroli, capai bendera untuk menang.',
+      tasks: [{ id: 't1', title: 'Koin dan musuh patroli' }],
+    },
+    runtime: false,
+    approval: APPROVAL,
+  }, workspace) as any;
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'succeeded', JSON.stringify(job.error));
+  const projectDir = path.join(workspace, 'godot-projects', 'prompt-2d-game');
+  const scene = await readFile(path.join(projectDir, 'main.tscn'), 'utf8');
+  for (const expected of ['Player', 'Coin1', 'Enemy1', 'Goal']) {
+    assert.match(scene, new RegExp(`name="${expected}"`), `main scene contains ${expected}`);
+  }
+  const enemy = await readFile(path.join(projectDir, 'scripts', 'enemy.gd'), 'utf8');
+  assert.match(enemy, /chase_speed/);
+}));
+
 /** Self-contained glTF 2.0 triangle GLB (embedded buffer, one mesh/scene). */
 function minimalGlb(): Buffer {
   const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);

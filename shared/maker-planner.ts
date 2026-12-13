@@ -68,6 +68,7 @@ import {
   detectScaffoldFeatures, mapPreviewTasks, scaffoldSystemList,
   SCAFFOLD_BASE_GD, SCAFFOLD_BOT_GD, SCAFFOLD_CAMERA_RIG_GD, SCAFFOLD_HERO_GD,
   SCAFFOLD_MAIN_GD, SCAFFOLD_MINION_GD, SCAFFOLD_TURRET_GD,
+  SCAFFOLD_2D_COIN_GD, SCAFFOLD_2D_ENEMY_GD, SCAFFOLD_2D_MAIN_GD, SCAFFOLD_2D_PLAYER_GD,
 } from './maker-scaffold.ts';
 
 export { MAKER_APPROVED_BY };
@@ -739,22 +740,51 @@ function synthesizeGodotScaffold(
   const mappedLines = taskMapping.mapped.map((entry) => `- ${entry.title} -> ${entry.system}`).join('\n');
   const unmappedLines = taskMapping.unmapped.map((title) => `- ${title}`).join('\n');
   if (subtype !== '3d') {
+    // Playable 2D core within the node types the structured 2D builder
+    // actually supports (no Label/CanvasLayer; the HUD is runtime-created
+    // by scripts/main.gd): player with attack/respawn, patrolling and
+    // chasing enemies, collectible coins, and a goal flag that activates
+    // once every coin is collected.
+    const nodes2d: MakerNodeInput[] = [
+      { name: 'Ground', type: 'Polygon2D', polygon: [[0, 0], [1280, 0], [1280, 720], [0, 720]], color: [0.12, 0.2, 0.16, 1] },
+      { name: 'Player', type: 'CharacterBody2D', position: [140, 360], script: 'scripts/player.gd' },
+      { name: 'Visual', type: 'Polygon2D', parent: 'Player', polygon: [[-18, -26], [18, -26], [24, 26], [-24, 26]], color: [0.1, 0.85, 0.75, 1] },
+      { name: 'Collision', type: 'CollisionShape2D', parent: 'Player', shape: { kind: 'circle', radius: 24 } },
+      { name: 'Camera', type: 'Camera2D', parent: 'Player' },
+    ];
+    const coinSpots: Array<[number, number]> = [[360, 220], [560, 470], [720, 200], [900, 480], [1060, 260]];
+    coinSpots.forEach(([x, y], index) => {
+      const name = `Coin${index + 1}`;
+      nodes2d.push({ name, type: 'Area2D', position: [x, y], script: 'scripts/coin.gd' });
+      nodes2d.push({ name: 'Visual', type: 'Polygon2D', parent: name, polygon: [[0, -20], [14, 0], [0, 20], [-14, 0]], color: [1, 0.8, 0.15, 1] });
+      nodes2d.push({ name: 'Collision', type: 'CollisionShape2D', parent: name, shape: { kind: 'circle', radius: 22 } });
+    });
+    const enemySpots: Array<[number, number]> = [[520, 340], [820, 330], [1040, 520]];
+    enemySpots.forEach(([x, y], index) => {
+      const name = `Enemy${index + 1}`;
+      nodes2d.push({ name, type: 'CharacterBody2D', position: [x, y], script: 'scripts/enemy.gd' });
+      nodes2d.push({ name: 'Visual', type: 'Polygon2D', parent: name, polygon: [[-22, 24], [22, 24], [0, -28]], color: [0.9, 0.25, 0.25, 1] });
+      nodes2d.push({ name: 'Collision', type: 'CollisionShape2D', parent: name, shape: { kind: 'circle', radius: 24 } });
+    });
+    nodes2d.push(
+      { name: 'Goal', type: 'Area2D', position: [1180, 140] },
+      { name: 'Visual', type: 'Polygon2D', parent: 'Goal', polygon: [[-6, -52], [44, -36], [-6, -18], [-6, 52], [6, 52], [6, -52]], color: [0.55, 0.55, 0.6, 1] },
+      { name: 'Collision', type: 'CollisionShape2D', parent: 'Goal', shape: { kind: 'circle', radius: 40 } },
+    );
     return {
       scenes: [{
         name: 'Main', scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node2D',
-        rootScript: 'scripts/main.gd',
-        nodes: [
-          { name: 'Player', type: 'CharacterBody2D', position: [640, 360], script: 'scripts/player.gd' },
-          { name: 'PlayerVisual', type: 'Polygon2D', parent: 'Player' },
-          { name: 'Camera', type: 'Camera2D', parent: 'Player' },
-          { name: 'Title', type: 'Label', text: brief.title || 'Maker Game', position: [24, 24] },
-        ],
-        nodeCount: 4,
+        rootScript: 'scripts/main.gd', nodes: nodes2d, nodeCount: nodes2d.length,
       }],
       files: [
-        { path: 'scripts/main.gd', content: 'extends Node2D\n\nfunc _ready() -> void:\n\tprint("Maker scaffold ready. Move with WASD or arrow keys.")\n' },
-        { path: 'scripts/player.gd', content: 'extends CharacterBody2D\n\nconst SPEED := 320.0\n\nfunc _physics_process(_delta: float) -> void:\n\tvar direction := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")\n\tvelocity = direction * SPEED\n\tmove_and_slide()\n' },
-        { path: 'README-MAKER.md', content: `# ${brief.title || 'Maker Game'}\n\nGenerated gameplay scaffold from the Maker brief. Open main.tscn in Godot and run the project.\n\nBrief:\n${brief.prompt.slice(0, 2000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n` },
+        { path: 'scripts/main.gd', content: SCAFFOLD_2D_MAIN_GD },
+        { path: 'scripts/player.gd', content: SCAFFOLD_2D_PLAYER_GD },
+        { path: 'scripts/enemy.gd', content: SCAFFOLD_2D_ENEMY_GD },
+        { path: 'scripts/coin.gd', content: SCAFFOLD_2D_COIN_GD },
+        {
+          path: 'README-MAKER.md',
+          content: `# ${brief.title || 'Maker Game'}\n\nPlayable 2D core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F attack. Collect every coin, avoid or fight the patrolling enemies, then reach the flag to win.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 2000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n`,
+        },
       ],
       warnings,
     };
