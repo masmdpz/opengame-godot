@@ -546,7 +546,7 @@ test('prompt-only Godot 2D brief synthesizes a playable core the 2D builder acce
   assert.match(files.get('scripts/main.gd') ?? '', /YOU WIN/);
 });
 
-test('non-MOBA 3D scaffold does not enable minion waves it never asked for', () => {
+test('non-combat 3D scaffold is an explorer core, not a MOBA arena', () => {
   const result = planMakerBrief({
     projectId: 'cozy-arena',
     engine: 'godot',
@@ -556,9 +556,16 @@ test('non-MOBA 3D scaffold does not enable minion waves it never asked for', () 
   });
   assert.equal(result.success, true);
   if (!result.success) return;
+  const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+  const names = ((build?.args.nodes ?? []) as Array<{ name: string }>).map((node) => node.name);
+  assert.ok(names.includes('Orb1') && names.includes('Orb8'), 'collectible orbs present');
+  assert.ok(names.includes('Beacon'), 'goal beacon present');
+  assert.ok(!names.some((name) => name.includes('Turret')), 'no turrets shooting the player in a calm brief');
+  assert.ok(!names.some((name) => /Bot(Top|Mid|Bottom|Support|Roam)$/.test(name)), 'no combat bots in a calm brief');
   const write = result.plan.steps.find((step) => step.tool === 'motion_godot_write_files');
   const files = new Map(((write?.args.files ?? []) as Array<{ path: string; content: string }>).map((file) => [file.path, file.content]));
-  assert.match(files.get('scripts/main.gd') ?? '', /ENABLE_MINION_WAVES := false/);
+  assert.match(files.get('scripts/main.gd') ?? '', /on_orb_collected/);
+  assert.match(files.get('scripts/orb.gd') ?? '', /add_to_group\("orbs"\)/);
 });
 
 test('GLB asset sha256 is carried into the import step and bound by the plan hash', () => {

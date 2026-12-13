@@ -624,8 +624,10 @@ objective, live minimap, and touch controls: left-half drag joystick
 plus ATTACK/Q/E/SHOP buttons for phones), and a victory/defeat
 condition when a base is destroyed.
 Minion waves (3 melee per team, plus a siege unit every third wave) are
-enabled when the prompt or preview tasks ask for a MOBA/minions; other
-3D briefs get the same core without waves. Preview tasks are mapped to
+enabled when the prompt or preview tasks ask for a MOBA/minions.
+Non-combat 3D briefs (no MOBA/combat/bot/turret/minion intent) instead
+get an explorer core: hero with jump, eight collectible orbs, a goal
+beacon, minimap and touch controls, with no turrets or combat bots. Preview tasks are mapped to
 these systems by keyword (English/Indonesian): the plan `warnings` name
 each mapped task with its system, and any task matching no implemented
 system is reported as not executed and listed under "Preview tasks not

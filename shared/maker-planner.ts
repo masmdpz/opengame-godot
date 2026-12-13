@@ -68,7 +68,7 @@ import {
   detectScaffoldFeatures, mapPreviewTasks, scaffoldSystemList,
   SCAFFOLD_BASE_GD, SCAFFOLD_BOT_GD, SCAFFOLD_CAMERA_RIG_GD, SCAFFOLD_HERO_GD,
   SCAFFOLD_MAIN_GD, SCAFFOLD_MINION_GD, SCAFFOLD_TURRET_GD,
-  SCAFFOLD_2D_COIN_GD, SCAFFOLD_MINIMAP_GD, SCAFFOLD_2D_ENEMY_GD, SCAFFOLD_2D_MAIN_GD, SCAFFOLD_2D_PLAYER_GD,
+  SCAFFOLD_2D_COIN_GD, SCAFFOLD_EXPLORER_MAIN_GD, SCAFFOLD_MINIMAP_GD, SCAFFOLD_ORB_GD, SCAFFOLD_2D_ENEMY_GD, SCAFFOLD_2D_MAIN_GD, SCAFFOLD_2D_PLAYER_GD,
 } from './maker-scaffold.ts';
 
 export { MAKER_APPROVED_BY };
@@ -866,6 +866,60 @@ function synthesizeGodotScaffold(
   };
   const capsuleMesh = { kind: 'capsule', radius: 0.55, height: 1.9 };
   const capsuleShape = { kind: 'capsule', radius: 0.55, height: 1.9 };
+  const isExplorer = !features.moba && !features.combat && !features.bots
+    && !features.turrets && !features.minions;
+  if (isExplorer) {
+    // Non-combat 3D briefs (garden, exploration, collectathon) get an
+    // explorer core instead of a MOBA arena whose turrets shoot the
+    // player: collect every orb, then reach the beacon.
+    addUnit('Hero', 'CharacterBody3D', 'scripts/hero.gd', [-42, 1, 42],
+      capsuleMesh, [0.1, 0.85, 0.75, 1], capsuleShape, 'HERO', 2.4);
+    const orbSpots: Array<[number, number]> = [
+      [-30, 20], [-12, -6], [4, 28], [18, -22],
+      [32, 8], [-24, -30], [40, 36], [8, -40],
+    ];
+    orbSpots.forEach(([x, z], index) => {
+      const name = `Orb${index + 1}`;
+      nodes.push({ name, type: 'Area3D', position: [x, 1.4, z], script: 'scripts/orb.gd' });
+      nodes.push({
+        name: 'Visual', type: 'MeshInstance3D', parent: name,
+        mesh: { kind: 'sphere', radius: 0.65, height: 1.3 },
+        material: { albedoColor: [1, 0.8, 0.15, 1], emissionColor: [1, 0.7, 0.1, 1], emissionEnergy: 1.4, roughness: 0.3 },
+      });
+      nodes.push({ name: 'Collision', type: 'CollisionShape3D', parent: name, shape: { kind: 'sphere', radius: 1.4 } });
+    });
+    nodes.push(
+      { name: 'Beacon', type: 'MeshInstance3D', position: [46, 3, -46], mesh: { kind: 'cylinder', topRadius: 1.2, bottomRadius: 2, height: 6 }, material: { albedoColor: [0.2, 0.95, 0.4, 1], emissionColor: [0.15, 0.9, 0.35, 1], emissionEnergy: 1.2, roughness: 0.35 } },
+      { name: 'BeaconLabel', type: 'Label3D', position: [46, 7.5, -46], text: 'BEACON' },
+      { name: 'CameraRig', type: 'Node3D', position: [-42, 0, 42], script: 'scripts/camera_rig.gd' },
+      { name: 'Camera', type: 'Camera3D', parent: 'CameraRig', position: [0, 34, 24], rotation: [-0.95, 0, 0], current: true, fov: 50 },
+      { name: 'Hud', type: 'CanvasLayer' },
+      { name: 'HudTitle', type: 'Label', parent: 'Hud', position: [24, 18], size: [720, 28], text: 'Explorer - collect the orbs (drag or WASD to move)' },
+      { name: 'ObjectiveLabel', type: 'Label', parent: 'Hud', position: [24, 48], size: [720, 28], text: 'Objective: collect the orbs, then reach the beacon.' },
+      { name: 'HealthBar', type: 'ProgressBar', parent: 'Hud', position: [24, 84], size: [320, 22], minValue: 0, maxValue: 650, value: 650, showPercentage: false },
+      { name: 'HealthLabel', type: 'Label', parent: 'Hud', position: [356, 84], size: [240, 28], text: 'HP 650/650' },
+      { name: 'Minimap', type: 'Panel', parent: 'Hud', position: [24, 180], size: [168, 168], script: 'scripts/minimap.gd' },
+      { name: 'JumpButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-156, -156], size: [132, 132], text: 'JUMP' },
+    );
+    return {
+      scenes: [{
+        name: 'Main', scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+        rootScript: 'scripts/main.gd', nodes, nodeCount: nodes.length,
+      }],
+      files: [
+        { path: 'scripts/main.gd', content: SCAFFOLD_EXPLORER_MAIN_GD },
+        { path: 'scripts/hero.gd', content: SCAFFOLD_HERO_GD },
+        { path: 'scripts/orb.gd', content: SCAFFOLD_ORB_GD },
+        { path: 'scripts/camera_rig.gd', content: SCAFFOLD_CAMERA_RIG_GD },
+        { path: 'scripts/minimap.gd', content: SCAFFOLD_MINIMAP_GD },
+        {
+          path: 'README-MAKER.md',
+          content: `# ${brief.title || 'Maker Game'}\n\nPlayable explorer core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Ctrl jumps. On touch screens, drag on the left half to move and tap JUMP. Collect every orb, then reach the beacon to win.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n`,
+        },
+      ],
+      warnings,
+    };
+  }
   addUnit('AllyBase', 'StaticBody3D', 'scripts/base.gd', [-48, 0, 48],
     { kind: 'cylinder', topRadius: 5, bottomRadius: 5, height: 3 }, [0.15, 0.45, 0.95, 1],
     { kind: 'box', size: [8, 3, 8] }, 'ALLY BASE', 5);

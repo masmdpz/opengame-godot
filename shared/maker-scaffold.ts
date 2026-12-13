@@ -78,6 +78,7 @@ const TASK_SYSTEMS: Array<{ system: string; pattern: RegExp }> = [
   { system: 'hero skills', pattern: /(skill|ability|abilities|jurus|kemampuan|ultimate|ulti)/ },
   { system: 'gold, shop and progression', pattern: /(gold|emas|item|shop|toko|level|xp|experience|progres|respawn|hidup lagi)/ },
   { system: 'jungle camp', pattern: /(jungle|hutan|monster|buff)/ },
+  { system: 'collectibles and goal', pattern: /(collect|coin|orb|koin|kumpulkan|goal|beacon|flag|bendera|explore|jelajah|garden|taman)/ },
   { system: 'win condition', pattern: /(win|victory|menang|kondisi menang|objective|tujuan|destroy|hancur)/ },
   { system: 'combat and damage', pattern: /(combat|attack|damage|fight|battle|serang|tempur|bertarung|health|darah|hp\b)/ },
   { system: 'HUD', pattern: /(hud|health bar|minimap|antarmuka|interface|ui\b|tampilan)/ },
@@ -232,6 +233,10 @@ func _respawn() -> void:
         collision.set_deferred("disabled", false)
     _update_label()
 
+func _jump() -> void:
+    if alive and global_position.y <= 1.05:
+        velocity.y = 11.0
+
 func _basic_attack() -> void:
     if attack_cooldown_left > 0.0:
         return
@@ -327,11 +332,18 @@ func _physics_process(delta: float) -> void:
     var direction := Vector3(input_dir.x, 0.0, input_dir.y)
     velocity.x = direction.x * SPEED
     velocity.z = direction.z * SPEED
-    velocity.y = 0.0
+    if global_position.y > 1.01:
+        velocity.y -= 30.0 * delta
+    elif velocity.y < 0.0:
+        velocity.y = 0.0
+    if Input.is_physical_key_pressed(KEY_CTRL):
+        _jump()
     move_and_slide()
     global_position.x = clampf(global_position.x, -ARENA_LIMIT, ARENA_LIMIT)
     global_position.z = clampf(global_position.z, -ARENA_LIMIT, ARENA_LIMIT)
-    global_position.y = 1.0
+    if global_position.y < 1.0:
+        global_position.y = 1.0
+        velocity.y = 0.0
     if direction.length() > 0.01:
         look_at(global_position + direction, Vector3.UP)
     if Input.is_physical_key_pressed(KEY_SPACE) or Input.is_physical_key_pressed(KEY_F):
@@ -1318,4 +1330,122 @@ func _draw() -> void:
             draw_rect(Rect2(point - Vector2(3, 3), Vector2(6, 6)), color, true)
         else:
             draw_circle(point, 3.0, color)
+`;
+
+export const SCAFFOLD_ORB_GD = `extends Area3D
+## Collectible orb for the explorer scaffold: spins, bobs, and is
+## collected when the hero touches it.
+
+var collected := false
+var base_y := 1.4
+var time := 0.0
+
+func _ready() -> void:
+    add_to_group("orbs")
+    # The hero body lives on collision layer 2; the Area3D default mask
+    # (layer 1) would never see it enter.
+    collision_mask = 2
+    base_y = global_position.y
+    body_entered.connect(_on_body_entered)
+
+func _process(delta: float) -> void:
+    time += delta
+    rotate_y(2.2 * delta)
+    global_position.y = base_y + sin(time * 2.4) * 0.25
+
+func _on_body_entered(body: Node3D) -> void:
+    if collected:
+        return
+    if body.name == "Hero":
+        collected = true
+        var parent = get_parent()
+        if parent != null and parent.has_method("on_orb_collected"):
+            parent.call("on_orb_collected", self)
+        queue_free()
+`;
+
+export const SCAFFOLD_EXPLORER_MAIN_GD = `extends Node3D
+## Explorer scaffold orchestrator for non-combat 3D briefs: collect every
+## orb, then reach the beacon. WASD/touch-drag move, Space or JUMP jumps.
+
+var hero = null
+var beacon = null
+var objective_label = null
+var health_bar = null
+var health_label = null
+var total_orbs := 0
+var collected_orbs := 0
+var won := false
+var last_sfx := ""
+var sfx_players: Array = []
+var sfx_index := 0
+
+func play_sfx(kind: String) -> void:
+    last_sfx = kind
+    if sfx_players.is_empty():
+        for i in range(4):
+            var player := AudioStreamPlayer.new()
+            add_child(player)
+            sfx_players.append(player)
+    var frequency := 880.0 if kind == "orb" else 784.0
+    var duration := 0.18 if kind == "orb" else 0.6
+    var sample_rate := 22050
+    var frames := int(sample_rate * duration)
+    var data := PackedByteArray()
+    data.resize(frames)
+    for i in range(frames):
+        var t := float(i) / float(sample_rate)
+        var envelope := 1.0 - float(i) / float(frames)
+        data[i] = int(clampf(128.0 + sin(TAU * frequency * t) * envelope * 90.0, 0.0, 255.0))
+    var stream := AudioStreamWAV.new()
+    stream.format = AudioStreamWAV.FORMAT_8_BITS
+    stream.mix_rate = sample_rate
+    stream.data = data
+    var player = sfx_players[sfx_index % sfx_players.size()]
+    sfx_index += 1
+    player.stream = stream
+    player.play()
+
+func _ready() -> void:
+    hero = get_node_or_null("Hero")
+    beacon = get_node_or_null("Beacon")
+    objective_label = get_node_or_null("Hud/ObjectiveLabel")
+    health_bar = get_node_or_null("Hud/HealthBar")
+    health_label = get_node_or_null("Hud/HealthLabel")
+    total_orbs = get_tree().get_nodes_in_group("orbs").size()
+    var jump_button = get_node_or_null("Hud/JumpButton")
+    if jump_button != null and hero != null:
+        jump_button.pressed.connect(func() -> void: hero.call("_jump"))
+    _update_objective()
+    print("Maker explorer scaffold ready. Collect every orb, then reach the beacon.")
+
+func on_orb_collected(_orb) -> void:
+    collected_orbs += 1
+    play_sfx("orb")
+    _update_objective()
+
+func _update_objective() -> void:
+    if objective_label == null:
+        return
+    if won:
+        objective_label.text = "YOU WIN! Orbs %d/%d" % [collected_orbs, total_orbs]
+    elif collected_orbs >= total_orbs:
+        objective_label.text = "All orbs collected (%d/%d). Reach the beacon!" % [collected_orbs, total_orbs]
+    else:
+        objective_label.text = "Objective: collect the orbs (%d/%d), then reach the beacon." % [collected_orbs, total_orbs]
+
+func _process(_delta: float) -> void:
+    if hero != null and is_instance_valid(hero):
+        if health_bar != null:
+            health_bar.max_value = hero.get("max_health")
+            health_bar.value = hero.get("health")
+        if health_label != null:
+            health_label.text = "HP %d/%d" % [int(hero.get("health")), int(hero.get("max_health"))]
+    if won or hero == null or beacon == null:
+        return
+    if collected_orbs >= total_orbs and hero.global_position.distance_to(beacon.global_position) < 5.0:
+        won = true
+        play_sfx("victory")
+        _update_objective()
+        print("Explorer goal reached: victory")
 `;
