@@ -464,6 +464,10 @@ test('Godot structured 3D scene builder emits a gated foundation scene with mesh
   assert.match(scene.content, /\[sub_resource type="BoxMesh" id="BoxMesh_5"\]\nsize = Vector3\(20, 1, 20\)/);
   assert.match(scene.content, /surface_material_override\/0 = SubResource\("StandardMaterial3D_3"\)/);
   assert.match(scene.content, /\[node name="Camera" type="Camera3D" parent="\."\][\s\S]*current = true[\s\S]*fov = 70/);
+  // Regression OG-P1-004: rotation [-0.4,0,0] must serialize as Godot's
+  // Basis.from_euler matrix rows (pitch down), not the transposed inverse that
+  // pointed generated cameras at the sky.
+  assert.match(scene.content, /\[node name="Camera" type="Camera3D" parent="\."\]\ntransform = Transform3D\(1, 0, 0, 0, 0\.921061, 0\.389418, 0, -0\.389418, 0\.921061, 0, 3, 6\)/);
   assert.match(scene.content, /shadow_enabled = true/);
   assert.match(scene.content, /background_mode = 1/);
 
@@ -1949,14 +1953,14 @@ test('Godot structured 3D scene builder emits MultiMeshInstance3D GPU-instanced 
     id: 'multimesh-3d-game', ...await plan.gate('build'),
     scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
     nodes: [
-      { name: 'GrassField', type: 'MultiMeshInstance3D', multimesh: { mesh: { kind: 'box', size: [0.2, 0.5, 0.2] }, instances: [{ position: [0, 0.25, 0] }, { position: [1, 0.25, 0], scale: [2, 1, 1] }] } },
+      { name: 'GrassField', type: 'MultiMeshInstance3D', multimesh: { mesh: { kind: 'box', size: [0.2, 0.5, 0.2] }, instances: [{ position: [0, 0.25, 0] }, { position: [1, 0.25, 0], scale: [2, 1, 1] }, { position: [2, 0.25, 0], rotation: [-0.4, 0, 0] }] } },
       { name: 'Camera', type: 'Camera3D', position: [0, 3, 6], current: true },
     ],
   }, workspace) as any;
   assert.equal(built.nodeCount, 3);
 
   const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'multimesh-3d-game', path: 'main.tscn' }, workspace) as any;
-  assert.match(scene.content, /\[sub_resource type="MultiMesh" id="MultiMesh_2"\]\ntransform_format = 1\ninstance_count = 2\nmesh = SubResource\("BoxMesh_1"\)\nbuffer = PackedFloat32Array\(1, 0, 0, 0, 0, 1, 0, 0\.25, 0, 0, 1, 0, 2, 0, 0, 1, 0, 1, 0, 0\.25, 0, 0, 1, 0\)/);
+  assert.match(scene.content, /\[sub_resource type="MultiMesh" id="MultiMesh_2"\]\ntransform_format = 1\ninstance_count = 3\nmesh = SubResource\("BoxMesh_1"\)\nbuffer = PackedFloat32Array\(1, 0, 0, 0, 0, 1, 0, 0\.25, 0, 0, 1, 0, 2, 0, 0, 1, 0, 1, 0, 0\.25, 0, 0, 1, 0, 1, 0, 0, 2, 0, 0\.921061, 0\.389418, 0\.25, 0, -0\.389418, 0\.921061, 0\)/);
   assert.match(scene.content, /\[node name="GrassField" type="MultiMeshInstance3D" parent="\."\]?\nmultimesh = SubResource\("MultiMesh_2"\)/);
 }));
 

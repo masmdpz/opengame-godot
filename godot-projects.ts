@@ -1228,11 +1228,34 @@ function sceneEulerBasis(rotation: [number, number, number]): [[number, number, 
   const cx = Math.cos(rx), sx = Math.sin(rx);
   const cy = Math.cos(ry), sy = Math.sin(ry);
   const cz = Math.cos(rz), sz = Math.sin(rz);
-  // Godot's default Euler order is YXZ; columns below are the basis axes.
+  // Godot's default Euler order is YXZ; the triples below are the basis
+  // AXES (columns of the rotation matrix), matching Basis.from_euler.
+  // Both Transform3D serialization and the MultiMesh buffer store the
+  // matrix ROWS instead, so emitters must transpose via
+  // sceneBasisRowValues. Emitting the axes directly inverted every
+  // rotated node and MultiMesh instance (OG-P1-004, verified against
+  // Godot 4.7.2 Basis/Transform3D/MultiMesh buffer readback).
   return [
     [cy * cz + sy * sx * sz, cx * sz, -sy * cz + cy * sx * sz],
     [-cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz],
     [sy * cx, -sx, cy * cx],
+  ];
+}
+
+/**
+ * Rotation-matrix rows (9 values) for Transform3D serialization and the
+ * MultiMesh buffer, which both store rows, not basis axes. Each axis is
+ * scaled by its own scale component before transposing.
+ */
+function sceneBasisRowValues(
+  rotation: [number, number, number],
+  scale: [number, number, number],
+): number[] {
+  const axes = sceneEulerBasis(rotation);
+  return [
+    axes[0][0] * scale[0], axes[1][0] * scale[1], axes[2][0] * scale[2],
+    axes[0][1] * scale[0], axes[1][1] * scale[1], axes[2][1] * scale[2],
+    axes[0][2] * scale[0], axes[1][2] * scale[1], axes[2][2] * scale[2],
   ];
 }
 
@@ -1242,11 +1265,8 @@ function sceneTransform3d(node: Record<string, unknown>, nodePath: string): stri
   const rotation: [number, number, number] = node.rotation === undefined ? [0, 0, 0] : sceneVector3(node.rotation, `rotation of ${nodePath}`);
   const scale = node.scale === undefined ? [1, 1, 1] : sceneVector3(node.scale, `scale of ${nodePath}`);
   if (scale.some(item => item === 0)) throw new Error(`scale of ${nodePath} must not contain zero`);
-  const [basisX, basisY, basisZ] = sceneEulerBasis(rotation);
   const values = [
-    basisX[0] * scale[0], basisX[1] * scale[0], basisX[2] * scale[0],
-    basisY[0] * scale[1], basisY[1] * scale[1], basisY[2] * scale[1],
-    basisZ[0] * scale[2], basisZ[1] * scale[2], basisZ[2] * scale[2],
+    ...sceneBasisRowValues(rotation, scale),
     position[0], position[1], position[2],
   ];
   return `transform = Transform3D(${values.map(formatSceneNumber).join(', ')})`;
@@ -2795,9 +2815,10 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (!Array.isArray(multimesh.instances) || multimesh.instances.length < 1 || multimesh.instances.length > 1024) {
         throw new Error(`instances of ${nodePath} must be an array of 1 to 1024 instance transforms`);
       }
-      // MultiMesh 3D instance data is 12 floats per instance: each basis column
-      // followed by the matching origin component (basis.x, origin.x, basis.y,
-      // origin.y, basis.z, origin.z), per the engine's bulk-array layout.
+      // MultiMesh 3D instance data is 12 floats per instance: each
+      // rotation-matrix row followed by the matching origin component,
+      // per the engine's bulk-array layout (verified by buffer readback
+      // from Godot 4.7.2; emitting basis axes transposed the rotation).
       const buffer: number[] = [];
       for (let instanceIndex = 0; instanceIndex < multimesh.instances.length; instanceIndex += 1) {
         const rawInstance = multimesh.instances[instanceIndex];
@@ -2810,11 +2831,11 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         const rotation: [number, number, number] = instance.rotation === undefined ? [0, 0, 0] : sceneVector3(instance.rotation, `rotation of instance ${instanceIndex} of ${nodePath}`);
         const scale = instance.scale === undefined ? [1, 1, 1] : sceneVector3(instance.scale, `scale of instance ${instanceIndex} of ${nodePath}`);
         if (scale.some(item => item === 0)) throw new Error(`scale of instance ${instanceIndex} of ${nodePath} must not contain zero`);
-        const [basisX, basisY, basisZ] = sceneEulerBasis(rotation);
+        const rows = sceneBasisRowValues(rotation, scale);
         buffer.push(
-          basisX[0] * scale[0], basisX[1] * scale[0], basisX[2] * scale[0], position[0],
-          basisY[0] * scale[1], basisY[1] * scale[1], basisY[2] * scale[1], position[1],
-          basisZ[0] * scale[2], basisZ[1] * scale[2], basisZ[2] * scale[2], position[2],
+          rows[0], rows[1], rows[2], position[0],
+          rows[3], rows[4], rows[5], position[1],
+          rows[6], rows[7], rows[8], position[2],
         );
       }
       const multimeshId = addSubResource('MultiMesh', [
