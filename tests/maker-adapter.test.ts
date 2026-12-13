@@ -649,6 +649,15 @@ test('Maker prompt-only Godot 3D run exports a non-empty gameplay scaffold', () 
   assert.match(hero, /move_and_slide/);
   const cameraRig = await readFile(path.join(projectDir, 'scripts', 'camera_rig.gd'), 'utf8');
   assert.match(cameraRig, /target_path/);
+  // Gameplay systems are written as real scripts, not only scene meshes.
+  for (const script of ['main.gd', 'bot.gd', 'minion.gd', 'turret.gd', 'base.gd']) {
+    const content = await readFile(path.join(projectDir, 'scripts', script), 'utf8');
+    assert.ok(content.length > 500, `scripts/${script} is a real gameplay script (${content.length} bytes)`);
+  }
+  const main = await readFile(path.join(projectDir, 'scripts', 'main.gd'), 'utf8');
+  assert.match(main, /ENABLE_MINION_WAVES := true/);
+  assert.match(scene, /name="HealthBar"/);
+  assert.match(scene, /scripts\/turret\.gd/);
 }));
 
 /** Self-contained glTF 2.0 triangle GLB (embedded buffer, one mesh/scene). */

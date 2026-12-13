@@ -448,6 +448,72 @@ test('prompt-only Godot 3D brief synthesizes a non-empty gameplay scaffold', () 
   assert.ok(plan.warnings.some((warning) => warning.includes('scaffold was synthesized')));
 });
 
+test('MOBA scaffold executes preview tasks as real gameplay systems', () => {
+  const result = planMakerBrief({
+    projectId: 'moba-systems',
+    engine: 'godot',
+    subtype: '3d',
+    title: 'Moba 5v5 Offline',
+    prompt: 'Offline MOBA: minion waves, turrets that shoot, bot heroes, skills, gold shop, jungle buff, destroy the enemy base to win.',
+    tasks: [
+      { id: 't1', title: 'Minion wave pushes the mid lane' },
+      { id: 't2', title: 'Turret menyerang musuh yang masuk jangkauan' },
+      { id: 't3', title: 'Bot AI ally dan enemy bertarung di lane' },
+      { id: 't4', title: 'Skill hero, gold, item shop dan level up' },
+      { id: 't5', title: 'Cinematic opening cutscene with voice acting' },
+    ],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const plan = result.plan;
+  const build = plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+  assert.ok(build);
+  const nodes = build.args.nodes as Array<{ name: string; type: string; parent?: string; script?: string }>;
+  const byName = new Map(nodes.filter((node) => !node.parent || node.parent === '.').map((node) => [node.name, node]));
+  // Structures and bots are scripted bodies, not static meshes.
+  assert.equal(byName.get('AllyTurretMid')?.type, 'StaticBody3D');
+  assert.equal(byName.get('AllyTurretMid')?.script, 'scripts/turret.gd');
+  assert.equal(byName.get('EnemyBase')?.script, 'scripts/base.gd');
+  assert.equal(byName.get('AllyBot')?.type, 'CharacterBody3D');
+  assert.equal(byName.get('EnemyBot')?.script, 'scripts/bot.gd');
+  assert.equal(byName.get('JungleMonster')?.script, 'scripts/bot.gd');
+  for (const hud of ['HealthBar', 'HealthLabel', 'GoldLabel', 'SkillLabel', 'ObjectiveLabel']) {
+    assert.ok(nodes.some((node) => node.name === hud && node.parent === 'Hud'), `HUD contains ${hud}`);
+  }
+  const write = plan.steps.find((step) => step.tool === 'motion_godot_write_files');
+  assert.ok(write);
+  const files = new Map((write.args.files as Array<{ path: string; content: string }>).map((file) => [file.path, file.content]));
+  assert.match(files.get('scripts/main.gd') ?? '', /ENABLE_MINION_WAVES := true/);
+  assert.match(files.get('scripts/main.gd') ?? '', /_spawn_wave/);
+  assert.match(files.get('scripts/turret.gd') ?? '', /_acquire_target/);
+  assert.match(files.get('scripts/bot.gd') ?? '', /retreating/);
+  assert.match(files.get('scripts/hero.gd') ?? '', /_skill_q/);
+  assert.match(files.get('scripts/hero.gd') ?? '', /_buy_item/);
+  assert.match(files.get('scripts/base.gd') ?? '', /is_protected/);
+  assert.match(files.get('scripts/minion.gd') ?? '', /func setup/);
+  // Mapped tasks are reported with their system; unmapped tasks are named
+  // as not executed instead of being silently claimed.
+  assert.ok(plan.warnings.some((warning) => warning.includes("'Minion wave pushes the mid lane' -> minion waves")));
+  assert.ok(plan.warnings.some((warning) => warning.includes('no implemented scaffold system yet')
+    && warning.includes('Cinematic opening cutscene')));
+  assert.match(files.get('README-MAKER.md') ?? '', /Preview tasks not implemented yet\n- Cinematic opening cutscene/);
+});
+
+test('non-MOBA 3D scaffold does not enable minion waves it never asked for', () => {
+  const result = planMakerBrief({
+    projectId: 'cozy-arena',
+    engine: 'godot',
+    subtype: '3d',
+    prompt: 'A calm 3D garden to walk around in.',
+    tasks: [{ id: 't1', title: 'Walk around the garden' }],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const write = result.plan.steps.find((step) => step.tool === 'motion_godot_write_files');
+  const files = new Map(((write?.args.files ?? []) as Array<{ path: string; content: string }>).map((file) => [file.path, file.content]));
+  assert.match(files.get('scripts/main.gd') ?? '', /ENABLE_MINION_WAVES := false/);
+});
+
 test('GLB asset sha256 is carried into the import step and bound by the plan hash', () => {
   const sha256 = 'a'.repeat(64);
   const result = planMakerBrief({

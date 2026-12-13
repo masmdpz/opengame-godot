@@ -64,6 +64,11 @@
 import { createHash } from 'node:crypto';
 import { gameGenres, gameSettings, gameStyles } from './game-contract.ts';
 import { MAKER_APPROVED_BY } from './maker-tools.ts';
+import {
+  detectScaffoldFeatures, mapPreviewTasks, scaffoldSystemList,
+  SCAFFOLD_BASE_GD, SCAFFOLD_BOT_GD, SCAFFOLD_CAMERA_RIG_GD, SCAFFOLD_HERO_GD,
+  SCAFFOLD_MAIN_GD, SCAFFOLD_MINION_GD, SCAFFOLD_TURRET_GD,
+} from './maker-scaffold.ts';
 
 export { MAKER_APPROVED_BY };
 
@@ -703,13 +708,36 @@ function normalizeScenes(
  * preview tasks (the shape the OASIS backend actually sends). Without this,
  * such briefs planned an empty default scene and exported a hollow project:
  * the preview tasks are an approval surface, not structured content, so the
- * planner must synthesize real scene nodes and scripts itself. The result
- * is an honest, openable gameplay scaffold (arena, lanes, turrets, hero,
- * camera, light, movement script), not a finished game.
+ * planner must synthesize real scene nodes and scripts itself.
+ *
+ * The 3D scaffold is a playable offline MOBA core, not a finished game:
+ * hero movement/basic attack/skills/shop/respawn, lane bots that fight and
+ * retreat, minion waves (when the brief asks for them), turrets that shoot,
+ * bases protected until a turret falls, a neutral jungle camp, HUD, and a
+ * win/lose condition. Preview tasks are mapped to these systems; tasks that
+ * match no implemented system are reported in warnings and the README
+ * instead of being silently claimed as executed.
  */
-function synthesizeGodotScaffold(brief: MakerBriefInput, subtype: MakerSubtype): { scenes: NormalizedScene[]; files: MakerFileInput[] } {
-  const context = `${brief.title ?? ''} ${brief.summary ?? ''} ${brief.prompt} ${(brief.tasks ?? []).map((t) => t.title ?? '').join(' ')}`.toLowerCase();
-  const isMoba = /(moba|5v5|lane|turret|hero)/.test(context);
+function synthesizeGodotScaffold(
+  brief: MakerBriefInput,
+  subtype: MakerSubtype,
+): { scenes: NormalizedScene[]; files: MakerFileInput[]; warnings: string[] } {
+  const features = detectScaffoldFeatures(brief);
+  const taskMapping = mapPreviewTasks(brief.tasks);
+  const warnings: string[] = [];
+  if (taskMapping.mapped.length > 0) {
+    warnings.push(
+      `Preview tasks mapped to implemented scaffold systems: ${taskMapping.mapped.map((entry) => `'${entry.title}' -> ${entry.system}`).join('; ')}.`,
+    );
+  }
+  if (taskMapping.unmapped.length > 0) {
+    warnings.push(
+      `Preview tasks with no implemented scaffold system yet (not executed, listed in README-MAKER.md): ${taskMapping.unmapped.map((title) => `'${title}'`).join('; ')}.`,
+    );
+  }
+  const taskLines = (brief.tasks ?? []).map((t) => `- ${t.title ?? t.id ?? 'task'}`).join('\n');
+  const mappedLines = taskMapping.mapped.map((entry) => `- ${entry.title} -> ${entry.system}`).join('\n');
+  const unmappedLines = taskMapping.unmapped.map((title) => `- ${title}`).join('\n');
   if (subtype !== '3d') {
     return {
       scenes: [{
@@ -726,8 +754,9 @@ function synthesizeGodotScaffold(brief: MakerBriefInput, subtype: MakerSubtype):
       files: [
         { path: 'scripts/main.gd', content: 'extends Node2D\n\nfunc _ready() -> void:\n\tprint("Maker scaffold ready. Move with WASD or arrow keys.")\n' },
         { path: 'scripts/player.gd', content: 'extends CharacterBody2D\n\nconst SPEED := 320.0\n\nfunc _physics_process(_delta: float) -> void:\n\tvar direction := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")\n\tvelocity = direction * SPEED\n\tmove_and_slide()\n' },
-        { path: 'README-MAKER.md', content: `# ${brief.title || 'Maker Game'}\n\nGenerated gameplay scaffold from the Maker brief. Open main.tscn in Godot and run the project.\n\nBrief:\n${brief.prompt.slice(0, 2000)}\n` },
+        { path: 'README-MAKER.md', content: `# ${brief.title || 'Maker Game'}\n\nGenerated gameplay scaffold from the Maker brief. Open main.tscn in Godot and run the project.\n\nBrief:\n${brief.prompt.slice(0, 2000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n` },
       ],
+      warnings,
     };
   }
   const nodes: MakerNodeInput[] = [
@@ -739,46 +768,86 @@ function synthesizeGodotScaffold(brief: MakerBriefInput, subtype: MakerSubtype):
     { name: 'LeftLane', type: 'MeshInstance3D', position: [-52, 0.02, 0], mesh: { kind: 'box', size: [7, 0.08, 112] }, material: { albedoColor: [0.55, 0.5, 0.42, 1] } },
     { name: 'RightLane', type: 'MeshInstance3D', position: [52, 0.02, 0], mesh: { kind: 'box', size: [7, 0.08, 112] }, material: { albedoColor: [0.55, 0.5, 0.42, 1] } },
     { name: 'River', type: 'MeshInstance3D', position: [0, 0.03, 0], rotation: [0, -Math.PI / 4, 0], mesh: { kind: 'box', size: [150, 0.06, 9] }, material: { albedoColor: [0.1, 0.35, 0.65, 1] } },
-    { name: 'AllyBase', type: 'MeshInstance3D', position: [-48, 1.5, 48], mesh: { kind: 'cylinder', topRadius: 5, bottomRadius: 5, height: 3 }, material: { albedoColor: [0.15, 0.45, 0.95, 1] } },
-    { name: 'AllyBaseLabel', type: 'Label3D', position: [-48, 5, 48], text: 'ALLY BASE' },
-    { name: 'EnemyBase', type: 'MeshInstance3D', position: [48, 1.5, -48], mesh: { kind: 'cylinder', topRadius: 5, bottomRadius: 5, height: 3 }, material: { albedoColor: [0.9, 0.2, 0.2, 1] } },
-    { name: 'EnemyBaseLabel', type: 'Label3D', position: [48, 5, -48], text: 'ENEMY BASE' },
   ];
+  // A combat unit: body with a role script, a visual mesh, a collision
+  // shape, and a health label the script keeps current. Team is derived
+  // from the Ally*/Enemy* name prefix inside the scripts, because the
+  // scene builder cannot emit groups or per-instance script properties.
+  const addUnit = (
+    name: string,
+    type: 'CharacterBody3D' | 'StaticBody3D',
+    script: string,
+    position: [number, number, number],
+    mesh: Record<string, unknown>,
+    color: [number, number, number, number],
+    shape: Record<string, unknown>,
+    label: string,
+    labelHeight: number,
+  ) => {
+    nodes.push({ name, type, position, script });
+    nodes.push({ name: 'Visual', type: 'MeshInstance3D', parent: name, position: [0, 0.9, 0], mesh, material: { albedoColor: color } });
+    nodes.push({ name: 'Collision', type: 'CollisionShape3D', parent: name, position: [0, 0.9, 0], shape });
+    nodes.push({ name: 'Label', type: 'Label3D', parent: name, position: [0, labelHeight, 0], text: label });
+  };
+  const capsuleMesh = { kind: 'capsule', radius: 0.55, height: 1.9 };
+  const capsuleShape = { kind: 'capsule', radius: 0.55, height: 1.9 };
+  addUnit('AllyBase', 'StaticBody3D', 'scripts/base.gd', [-48, 0, 48],
+    { kind: 'cylinder', topRadius: 5, bottomRadius: 5, height: 3 }, [0.15, 0.45, 0.95, 1],
+    { kind: 'box', size: [8, 3, 8] }, 'ALLY BASE', 5);
+  addUnit('EnemyBase', 'StaticBody3D', 'scripts/base.gd', [48, 0, -48],
+    { kind: 'cylinder', topRadius: 5, bottomRadius: 5, height: 3 }, [0.9, 0.2, 0.2, 1],
+    { kind: 'box', size: [8, 3, 8] }, 'ENEMY BASE', 5);
   const turretSpots: Array<[string, number, number, boolean]> = [
     ['AllyTurretMid', -18, 18, true], ['EnemyTurretMid', 18, -18, false],
     ['AllyTurretTop', -30, -52, true], ['EnemyTurretTop', 30, -52, false],
     ['AllyTurretBottom', -30, 52, true], ['EnemyTurretBottom', 30, 52, false],
   ];
   for (const [name, x, z, ally] of turretSpots) {
-    nodes.push({ name, type: 'MeshInstance3D', position: [x, 2.5, z], mesh: { kind: 'cylinder', topRadius: 1.4, bottomRadius: 1.4, height: 5 }, material: { albedoColor: ally ? [0.2, 0.5, 1, 1] : [1, 0.25, 0.25, 1] } });
-    nodes.push({ name: `${name}Label`, type: 'Label3D', position: [x, 6, z], text: ally ? 'ALLY TURRET' : 'ENEMY TURRET' });
+    addUnit(name, 'StaticBody3D', 'scripts/turret.gd', [x, 0, z],
+      { kind: 'cylinder', topRadius: 1.4, bottomRadius: 1.4, height: 5 },
+      ally ? [0.2, 0.5, 1, 1] : [1, 0.25, 0.25, 1],
+      { kind: 'box', size: [2.8, 5, 2.8] }, ally ? 'ALLY TURRET' : 'ENEMY TURRET', 6);
   }
+  addUnit('Hero', 'CharacterBody3D', 'scripts/hero.gd', [-42, 1, 42],
+    capsuleMesh, [0.1, 0.85, 0.75, 1], capsuleShape, 'HERO', 2.4);
+  addUnit('AllyBot', 'CharacterBody3D', 'scripts/bot.gd', [-38, 1, 38],
+    capsuleMesh, [0.3, 0.6, 1, 1], capsuleShape, 'ALLY BOT', 2.4);
+  addUnit('EnemyBot', 'CharacterBody3D', 'scripts/bot.gd', [38, 1, -38],
+    capsuleMesh, [1, 0.35, 0.3, 1], capsuleShape, 'ENEMY BOT', 2.4);
+  addUnit('JungleMonster', 'CharacterBody3D', 'scripts/bot.gd', [-16, 1, -8],
+    { kind: 'sphere', radius: 1.3 }, [0.55, 0.3, 0.85, 1],
+    { kind: 'sphere', radius: 1.3 }, 'JUNGLE', 3);
   nodes.push(
-    { name: 'Hero', type: 'CharacterBody3D', position: [-42, 1, 42], script: 'scripts/hero.gd' },
-    { name: 'HeroVisual', type: 'MeshInstance3D', parent: 'Hero', position: [0, 0.9, 0], mesh: { kind: 'capsule', radius: 0.55, height: 1.9 }, material: { albedoColor: [0.1, 0.85, 0.75, 1] } },
-    { name: 'HeroCollision', type: 'CollisionShape3D', parent: 'Hero', position: [0, 0.9, 0], shape: { kind: 'capsule', radius: 0.55, height: 1.9 } },
-    { name: 'HeroLabel', type: 'Label3D', parent: 'Hero', position: [0, 2.4, 0], text: 'HERO' },
-    { name: 'AllyBot', type: 'MeshInstance3D', position: [-38, 0.95, 38], mesh: { kind: 'capsule', radius: 0.55, height: 1.9 }, material: { albedoColor: [0.3, 0.6, 1, 1] } },
-    { name: 'EnemyBot', type: 'MeshInstance3D', position: [38, 0.95, -38], mesh: { kind: 'capsule', radius: 0.55, height: 1.9 }, material: { albedoColor: [1, 0.35, 0.3, 1] } },
-    { name: 'JungleMonster', type: 'MeshInstance3D', position: [-16, 1.1, -8], mesh: { kind: 'sphere', radius: 1.3 }, material: { albedoColor: [0.55, 0.3, 0.85, 1] } },
-    { name: 'JungleMonsterLabel', type: 'Label3D', position: [-16, 3, -8], text: 'JUNGLE' },
     { name: 'CameraRig', type: 'Node3D', position: [-42, 0, 42], script: 'scripts/camera_rig.gd' },
     { name: 'Camera', type: 'Camera3D', parent: 'CameraRig', position: [0, 34, 24], rotation: [-0.95, 0, 0], current: true, fov: 50 },
     { name: 'Hud', type: 'CanvasLayer' },
-    { name: 'HudTitle', type: 'Label', parent: 'Hud', position: [24, 18], text: isMoba ? 'MOBA OFFLINE - scaffold (WASD to move)' : 'Maker scaffold (WASD to move)' },
+    { name: 'HudTitle', type: 'Label', parent: 'Hud', position: [24, 18], size: [720, 28], text: features.moba ? 'MOBA OFFLINE - playable core (WASD move, Space attack, Q/E skills, B shop)' : 'Maker scaffold (WASD move, Space attack, Q/E skills, B shop)' },
+    { name: 'ObjectiveLabel', type: 'Label', parent: 'Hud', position: [24, 48], size: [720, 28], text: 'Objective: destroy an enemy turret, then the enemy base.' },
+    { name: 'HealthBar', type: 'ProgressBar', parent: 'Hud', position: [24, 84], size: [320, 22], minValue: 0, maxValue: 650, value: 650, showPercentage: false },
+    { name: 'HealthLabel', type: 'Label', parent: 'Hud', position: [356, 84], size: [240, 28], text: 'HP 650/650  Lv 1' },
+    { name: 'GoldLabel', type: 'Label', parent: 'Hud', position: [24, 114], size: [420, 28], text: 'Gold 300  Items 0 (B: buy 200g)' },
+    { name: 'SkillLabel', type: 'Label', parent: 'Hud', position: [24, 142], size: [420, 28], text: 'Space attack  Q skill 0s  E heal 0s' },
   );
-  const taskLines = (brief.tasks ?? []).map((t) => `- ${t.title ?? t.id ?? 'task'}`).join('\n');
+  const systems = scaffoldSystemList(features);
   return {
     scenes: [{
       name: 'Main', scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
       rootScript: 'scripts/main.gd', nodes, nodeCount: nodes.length,
     }],
     files: [
-      { path: 'scripts/main.gd', content: 'extends Node3D\n\n## Maker gameplay scaffold: arena, lanes, turrets and a movable hero.\n## This is a starting point generated from the brief, not a finished game.\nfunc _ready() -> void:\n\tprint("Maker scaffold ready. Move the hero with WASD or arrow keys.")\n' },
-      { path: 'scripts/hero.gd', content: 'extends CharacterBody3D\n\nconst SPEED := 14.0\nconst ARENA_LIMIT := 56.0\n\nfunc _physics_process(_delta: float) -> void:\n\tvar input_dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")\n\tvar direction := Vector3(input_dir.x, 0.0, input_dir.y)\n\tvelocity.x = direction.x * SPEED\n\tvelocity.z = direction.z * SPEED\n\tvelocity.y = 0.0\n\tmove_and_slide()\n\tglobal_position.x = clampf(global_position.x, -ARENA_LIMIT, ARENA_LIMIT)\n\tglobal_position.z = clampf(global_position.z, -ARENA_LIMIT, ARENA_LIMIT)\n\tglobal_position.y = 1.0\n\tif direction.length() > 0.01:\n\t\tlook_at(global_position + direction, Vector3.UP)\n' },
-      { path: 'scripts/camera_rig.gd', content: 'extends Node3D\n\n@export var target_path: NodePath = NodePath("../Hero")\n@export var follow_speed := 6.0\n\nvar _target: Node3D\n\nfunc _ready() -> void:\n\t_target = get_node_or_null(target_path) as Node3D\n\nfunc _process(delta: float) -> void:\n\tif _target == null:\n\t\treturn\n\tvar goal := Vector3(_target.global_position.x, 0.0, _target.global_position.z)\n\tglobal_position = global_position.lerp(goal, clampf(follow_speed * delta, 0.0, 1.0))\n' },
-      { path: 'README-MAKER.md', content: `# ${brief.title || 'Maker Game'}\n\nGenerated gameplay scaffold (arena, lanes, turrets, hero, camera) from the Maker brief. Open main.tscn in Godot 4 and run the project; move with WASD or arrow keys. This is a scaffold, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n` },
+      { path: 'scripts/main.gd', content: SCAFFOLD_MAIN_GD.replace('__MAKER_MINION_WAVES__', features.minions ? 'true' : 'false') },
+      { path: 'scripts/hero.gd', content: SCAFFOLD_HERO_GD },
+      { path: 'scripts/bot.gd', content: SCAFFOLD_BOT_GD },
+      { path: 'scripts/minion.gd', content: SCAFFOLD_MINION_GD },
+      { path: 'scripts/turret.gd', content: SCAFFOLD_TURRET_GD },
+      { path: 'scripts/base.gd', content: SCAFFOLD_BASE_GD },
+      { path: 'scripts/camera_rig.gd', content: SCAFFOLD_CAMERA_RIG_GD },
+      {
+        path: 'README-MAKER.md',
+        content: `# ${brief.title || 'Maker Game'}\n\nPlayable gameplay core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F basic attack, Q area skill, E heal, B buy an item (200 gold).\n\n## Implemented systems\n${systems.map((system) => `- ${system}`).join('\n')}\n\nThis is a playable core, not a finished game: visuals are primitive shapes and balance/AI are intentionally simple.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n`,
+      },
     ],
+    warnings,
   };
 }
 
@@ -927,6 +996,7 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
       if (!hasStructuredContent) {
         warnings.push('Brief carried no structured scenes/files; a deterministic gameplay scaffold was synthesized from the prompt.');
       }
+      warnings.push(...scaffold.warnings);
       if (orphanGlbScaffold && scenes.length > 0) {
         const scene = scenes[0];
         if (writableBriefPaths.has(normalizeProjectPath(scene.scenePath))) {

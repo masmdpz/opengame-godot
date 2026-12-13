@@ -612,6 +612,25 @@ exists only on the web/JS side); Godot visual preview (headless frame
 capture / Three.js stand-in — Phase 2, OG-5); per-game APK build and
 delivery (Phase 3, OG-6).
 
+**Prompt-only briefs** (no scenes/entities/files/template — the shape the
+OASIS backend sends) are synthesized into a playable Godot 3D gameplay
+core by the planner (`shared/maker-scaffold.ts`): three-lane arena, hero
+with movement/basic attack/Q area skill/E heal/B gold shop/respawn, ally
+and enemy lane bots that fight and retreat, a neutral jungle camp,
+turrets that acquire targets and fire projectiles, bases protected until
+one of their turrets falls, HUD (health bar, gold/level, skill cooldowns,
+objective), and a victory/defeat condition when a base is destroyed.
+Minion waves (3 melee per team, plus a siege unit every third wave) are
+enabled when the prompt or preview tasks ask for a MOBA/minions; other
+3D briefs get the same core without waves. Preview tasks are mapped to
+these systems by keyword (English/Indonesian): the plan `warnings` name
+each mapped task with its system, and any task matching no implemented
+system is reported as not executed and listed under "Preview tasks not
+implemented yet" in the generated `README-MAKER.md` — the planner never
+claims it executed a task it only listed. This is a playable core with
+primitive visuals and simple balance/AI, not a finished game; the 2D
+prompt-only scaffold remains a movable player scene.
+
 What the builders **do** author (so OASIS need not reject these):
 AnimationPlayer / AnimationTree, NavigationRegion3D / NavigationAgent3D,
 3D audio, shaders, channel-mapped PBR, UI/HUD controls, save/load,

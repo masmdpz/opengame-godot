@@ -1,0 +1,921 @@
+// Maker gameplay scaffold synthesis support (Batch 11 generate quality).
+//
+// The OASIS backend sends prompt-only briefs: a natural-language prompt plus
+// preview tasks drafted by its model. Those tasks are an approval surface,
+// not structured scene content, so the planner must translate them into real
+// gameplay itself. This module owns that translation's vocabulary:
+//
+//   - detectScaffoldFeatures: which gameplay systems the brief asks for
+//     (English + Indonesian keywords, prompt + task titles/kinds).
+//   - mapPreviewTasks: which preview tasks map to an implemented system and
+//     which do not, so the plan can warn honestly instead of implying every
+//     preview task was executed.
+//   - The GDScript sources for the synthesized Godot 3D scaffold: hero with
+//     movement/basic attack/skills/shop/respawn, lane bots, minion waves,
+//     attacking turrets, protected bases with a win condition, a neutral
+//     jungle camp, and a HUD driven by the main script.
+//
+// The scripts are self-contained role scripts (one per node type) instead of
+// copies of godot-templates/*.gd: the scene builder cannot set per-instance
+// @export values, templates such as combat-abilities/enemy-ai would replace
+// the hero movement script, and their gravity assumes a physical floor the
+// scaffold does not have. Units therefore keep velocity.y = 0 and clamp to
+// the arena, register in the "combat_units" group from _ready (the builder
+// cannot emit groups), and derive team from their node name (Ally*/Enemy*,
+// anything else is neutral). All cross-unit access is duck-typed through
+// get()/call()/has_method() because the scripts carry no class_name.
+
+export type ScaffoldFeatures = {
+  moba: boolean;
+  minions: boolean;
+  turrets: boolean;
+  bots: boolean;
+  combat: boolean;
+  skills: boolean;
+  jungle: boolean;
+  progression: boolean;
+};
+
+export type ScaffoldBriefLike = {
+  title?: string;
+  summary?: string;
+  prompt: string;
+  tasks?: Array<{ id?: string; title?: string; kind?: string }>;
+};
+
+function briefContext(brief: ScaffoldBriefLike): string {
+  const tasks = (brief.tasks ?? []).map((task) => `${task.title ?? ''} ${task.kind ?? ''}`).join(' ');
+  return `${brief.title ?? ''} ${brief.summary ?? ''} ${brief.prompt} ${tasks}`.toLowerCase();
+}
+
+/** Gameplay systems the brief asks for, from prompt + preview tasks. */
+export function detectScaffoldFeatures(brief: ScaffoldBriefLike): ScaffoldFeatures {
+  const context = briefContext(brief);
+  const moba = /(moba|5v5|lane|turret|hero)/.test(context);
+  return {
+    moba,
+    minions: moba || /(minion|creep|gelombang pasukan|pasukan)/.test(context),
+    turrets: moba || /(turret|tower|menara)/.test(context),
+    bots: moba || /(bot|npc|\bai\b|musuh|enemy|komputer)/.test(context),
+    combat: moba || /(combat|attack|fight|damage|battle|serang|tempur|bertarung|perang)/.test(context),
+    skills: moba || /(skill|ability|abilities|jurus|kemampuan|ultimate|ulti)/.test(context),
+    jungle: moba || /(jungle|hutan|monster)/.test(context),
+    progression: moba || /(level|xp|experience|gold|emas|item|shop|toko|respawn|hidup lagi)/.test(context),
+  };
+}
+
+/**
+ * Implemented scaffold systems and the task keywords that map to them.
+ * A preview task matching none of these is reported as unmapped: the plan
+ * must not claim it executed a task it only listed in the README.
+ */
+const TASK_SYSTEMS: Array<{ system: string; pattern: RegExp }> = [
+  // Specific systems first: "minion wave pushes the mid lane" is a minion
+  // task, not an arena task, even though it mentions a lane.
+  { system: 'minion waves', pattern: /(minion|creep|wave|gelombang|pasukan)/ },
+  { system: 'attacking turrets', pattern: /(turret|tower|menara)/ },
+  { system: 'bot AI', pattern: /(bot|\bai\b|npc|musuh|enemy|komputer|ally|rekan)/ },
+  { system: 'hero skills', pattern: /(skill|ability|abilities|jurus|kemampuan|ultimate|ulti)/ },
+  { system: 'gold, shop and progression', pattern: /(gold|emas|item|shop|toko|level|xp|experience|progres|respawn|hidup lagi)/ },
+  { system: 'jungle camp', pattern: /(jungle|hutan|monster|buff)/ },
+  { system: 'win condition', pattern: /(win|victory|menang|kondisi menang|objective|tujuan|destroy|hancur)/ },
+  { system: 'combat and damage', pattern: /(combat|attack|damage|fight|battle|serang|tempur|bertarung|health|darah|hp\b)/ },
+  { system: 'HUD', pattern: /(hud|health bar|minimap|antarmuka|interface|ui\b|tampilan)/ },
+  { system: 'hero movement and camera', pattern: /(hero|movement|gerak|kamera|camera|kontrol|control|player|pemain|karakter|character)/ },
+  { system: 'arena and lanes', pattern: /(arena|lane|map|peta|jalur|base|markas)/ },
+];
+
+export type PreviewTaskMapping = {
+  mapped: Array<{ title: string; system: string }>;
+  unmapped: string[];
+};
+
+/** Map each preview task to an implemented scaffold system, or report it. */
+export function mapPreviewTasks(
+  tasks: Array<{ id?: string; title?: string; kind?: string }> | undefined,
+): PreviewTaskMapping {
+  const mapped: PreviewTaskMapping['mapped'] = [];
+  const unmapped: string[] = [];
+  for (const task of tasks ?? []) {
+    const title = (task.title ?? task.id ?? '').trim();
+    if (!title) continue;
+    const haystack = `${title} ${task.kind ?? ''}`.toLowerCase();
+    const hit = TASK_SYSTEMS.find((entry) => entry.pattern.test(haystack));
+    if (hit) mapped.push({ title, system: hit.system });
+    else unmapped.push(title);
+  }
+  return { mapped, unmapped };
+}
+
+/** Human-readable list of systems the synthesized scaffold implements. */
+export function scaffoldSystemList(features: ScaffoldFeatures): string[] {
+  const systems = ['arena with three lanes and two bases', 'hero movement, basic attack, skills, shop and respawn', 'HUD with health, gold, level and objective'];
+  if (features.minions) systems.push('minion waves that push the mid lane');
+  if (features.turrets) systems.push('turrets that target and shoot enemy units');
+  if (features.bots) systems.push('ally and enemy bots that follow lanes, fight and retreat');
+  if (features.jungle) systems.push('a neutral jungle camp that fights back and respawns');
+  systems.push('win/lose condition when a base is destroyed');
+  return systems;
+}
+
+const UNIT_HELPERS = `
+func _nearest_enemy(max_range: float):
+    var best = null
+    var best_distance := max_range
+    for unit in get_tree().get_nodes_in_group("combat_units"):
+        if unit == self:
+            continue
+        if int(unit.get("team")) == team:
+            continue
+        if not bool(unit.call("is_alive")):
+            continue
+        var distance := global_position.distance_to(unit.global_position)
+        if distance <= best_distance:
+            best_distance = distance
+            best = unit
+    return best
+
+func _update_label() -> void:
+    var label = get_node_or_null("Label")
+    if label != null:
+        label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+        label.font_size = 64
+        label.text = "%s %d/%d" % [display_name, int(ceil(health)), int(max_health)]
+`;
+
+export const SCAFFOLD_HERO_GD = `extends CharacterBody3D
+## Player hero: WASD/arrows move, Space/F basic attack, Q area skill,
+## E heal, B buy an item with gold. Dies and respawns at the ally base.
+
+signal died(unit, attacker)
+
+const SPEED := 14.0
+const ARENA_LIMIT := 56.0
+
+var team := 0
+var unit_kind := "hero"
+var display_name := "HERO"
+var max_health := 650.0
+var health := 650.0
+var alive := true
+var damage := 70.0
+var attack_range := 7.5
+var gold := 300
+var level := 1
+var xp := 0
+var xp_next := 100
+var items_bought := 0
+var attack_cooldown_left := 0.0
+var q_cooldown_left := 0.0
+var e_cooldown_left := 0.0
+var respawn_left := 0.0
+var spawn_position := Vector3.ZERO
+
+func _ready() -> void:
+    add_to_group("combat_units")
+    collision_layer = 2
+    collision_mask = 4
+    spawn_position = global_position
+    _update_label()
+
+func is_alive() -> bool:
+    return alive
+
+func health_ratio() -> float:
+    return clampf(health / max_health, 0.0, 1.0)
+
+func take_damage(amount: float, attacker = null) -> void:
+    if not alive:
+        return
+    health -= amount
+    if health <= 0.0:
+        health = 0.0
+        alive = false
+        visible = false
+        velocity = Vector3.ZERO
+        respawn_left = 5.0
+        var collision = get_node_or_null("Collision")
+        if collision != null:
+            collision.set_deferred("disabled", true)
+        died.emit(self, attacker)
+    _update_label()
+
+func heal(amount: float) -> void:
+    if not alive:
+        return
+    health = minf(max_health, health + amount)
+    _update_label()
+
+func gain_rewards(gold_amount: int, xp_amount: int) -> void:
+    gold += gold_amount
+    xp += xp_amount
+    while xp >= xp_next and level < 15:
+        xp -= xp_next
+        level += 1
+        xp_next = 100 * level
+        max_health += 90.0
+        health += 90.0
+        damage += 8.0
+    _update_label()
+
+func _respawn() -> void:
+    global_position = spawn_position
+    health = max_health
+    alive = true
+    visible = true
+    var collision = get_node_or_null("Collision")
+    if collision != null:
+        collision.set_deferred("disabled", false)
+    _update_label()
+
+func _basic_attack() -> void:
+    if attack_cooldown_left > 0.0:
+        return
+    var target = _nearest_enemy(attack_range)
+    if target == null:
+        return
+    attack_cooldown_left = 0.8
+    target.call("take_damage", damage, self)
+
+func _skill_q() -> void:
+    if q_cooldown_left > 0.0:
+        return
+    q_cooldown_left = 6.0
+    for unit in get_tree().get_nodes_in_group("combat_units"):
+        if unit == self or int(unit.get("team")) == team:
+            continue
+        if not bool(unit.call("is_alive")):
+            continue
+        if global_position.distance_to(unit.global_position) <= 9.0:
+            unit.call("take_damage", 130.0 + 10.0 * float(level), self)
+
+func _skill_e() -> void:
+    if e_cooldown_left > 0.0:
+        return
+    e_cooldown_left = 10.0
+    heal(160.0 + 15.0 * float(level))
+
+func _buy_item() -> void:
+    if gold < 200:
+        return
+    gold -= 200
+    items_bought += 1
+    damage += 15.0
+    max_health += 100.0
+    heal(100.0)
+
+func _physics_process(delta: float) -> void:
+    attack_cooldown_left = maxf(0.0, attack_cooldown_left - delta)
+    q_cooldown_left = maxf(0.0, q_cooldown_left - delta)
+    e_cooldown_left = maxf(0.0, e_cooldown_left - delta)
+    if not alive:
+        respawn_left -= delta
+        if respawn_left <= 0.0:
+            _respawn()
+        return
+    var input_dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+    var direction := Vector3(input_dir.x, 0.0, input_dir.y)
+    velocity.x = direction.x * SPEED
+    velocity.z = direction.z * SPEED
+    velocity.y = 0.0
+    move_and_slide()
+    global_position.x = clampf(global_position.x, -ARENA_LIMIT, ARENA_LIMIT)
+    global_position.z = clampf(global_position.z, -ARENA_LIMIT, ARENA_LIMIT)
+    global_position.y = 1.0
+    if direction.length() > 0.01:
+        look_at(global_position + direction, Vector3.UP)
+    if Input.is_physical_key_pressed(KEY_SPACE) or Input.is_physical_key_pressed(KEY_F):
+        _basic_attack()
+    if Input.is_physical_key_pressed(KEY_Q):
+        _skill_q()
+    if Input.is_physical_key_pressed(KEY_E):
+        _skill_e()
+    if Input.is_physical_key_pressed(KEY_B):
+        _buy_item()
+${UNIT_HELPERS}`;
+
+export const SCAFFOLD_BOT_GD = `extends CharacterBody3D
+## Lane bot / neutral jungle camp. Team comes from the node name:
+## Ally* is team 0, Enemy* is team 1, anything else is neutral (team 2)
+## and guards its spawn point instead of following a lane.
+
+signal died(unit, attacker)
+
+const ARENA_LIMIT := 56.0
+
+var team := 2
+var unit_kind := "bot"
+var display_name := "BOT"
+var max_health := 600.0
+var health := 600.0
+var alive := true
+var damage := 45.0
+var attack_range := 6.5
+var aggro_range := 15.0
+var move_speed := 6.5
+var gold := 300
+var level := 1
+var xp := 0
+var xp_next := 100
+var attack_cooldown_left := 0.0
+var respawn_left := 0.0
+var retreating := false
+var spawn_position := Vector3.ZERO
+var waypoints: Array[Vector3] = []
+var waypoint_index := 0
+
+func _ready() -> void:
+    add_to_group("combat_units")
+    collision_layer = 2
+    collision_mask = 0
+    spawn_position = global_position
+    if name.begins_with("Ally"):
+        team = 0
+        display_name = "ALLY BOT"
+    elif name.begins_with("Enemy"):
+        team = 1
+        display_name = "ENEMY BOT"
+    else:
+        team = 2
+        unit_kind = "jungle"
+        display_name = "JUNGLE"
+        max_health = 900.0
+        health = 900.0
+        damage = 35.0
+        aggro_range = 9.0
+    waypoints = _lane_waypoints()
+    _update_label()
+
+func _lane_waypoints() -> Array[Vector3]:
+    if team == 2:
+        return []
+    var mid: Array[Vector3] = [
+        Vector3(-30, 1, 30), Vector3(-18, 1, 18), Vector3(0, 1, 0),
+        Vector3(18, 1, -18), Vector3(30, 1, -30), Vector3(42, 1, -42),
+    ]
+    var top: Array[Vector3] = [
+        Vector3(-48, 1, 0), Vector3(-48, 1, -52), Vector3(0, 1, -52),
+        Vector3(48, 1, -52),
+    ]
+    var bottom: Array[Vector3] = [
+        Vector3(0, 1, 52), Vector3(48, 1, 52), Vector3(48, 1, 0),
+    ]
+    var route := mid
+    if name.contains("Top"):
+        route = top
+    elif name.contains("Bottom"):
+        route = bottom
+    if team == 1:
+        route.reverse()
+    return route
+
+func is_alive() -> bool:
+    return alive
+
+func health_ratio() -> float:
+    return clampf(health / max_health, 0.0, 1.0)
+
+func take_damage(amount: float, attacker = null) -> void:
+    if not alive:
+        return
+    health -= amount
+    if health <= 0.0:
+        health = 0.0
+        alive = false
+        visible = false
+        velocity = Vector3.ZERO
+        respawn_left = 20.0 if unit_kind == "jungle" else 6.0
+        var collision = get_node_or_null("Collision")
+        if collision != null:
+            collision.set_deferred("disabled", true)
+        died.emit(self, attacker)
+    _update_label()
+
+func heal(amount: float) -> void:
+    if not alive:
+        return
+    health = minf(max_health, health + amount)
+    _update_label()
+
+func gain_rewards(gold_amount: int, xp_amount: int) -> void:
+    gold += gold_amount
+    xp += xp_amount
+    while xp >= xp_next and level < 15:
+        xp -= xp_next
+        level += 1
+        xp_next = 100 * level
+        max_health += 80.0
+        health += 80.0
+        damage += 6.0
+    _update_label()
+
+func _respawn() -> void:
+    global_position = spawn_position
+    health = max_health
+    alive = true
+    visible = true
+    retreating = false
+    waypoint_index = 0
+    var collision = get_node_or_null("Collision")
+    if collision != null:
+        collision.set_deferred("disabled", false)
+    _update_label()
+
+func _move_toward(goal: Vector3, delta: float) -> void:
+    var to_goal := goal - global_position
+    to_goal.y = 0.0
+    if to_goal.length() < 0.4:
+        velocity = Vector3.ZERO
+        return
+    var direction := to_goal.normalized()
+    velocity = direction * move_speed
+    velocity.y = 0.0
+    move_and_slide()
+    global_position.x = clampf(global_position.x, -ARENA_LIMIT, ARENA_LIMIT)
+    global_position.z = clampf(global_position.z, -ARENA_LIMIT, ARENA_LIMIT)
+    global_position.y = 1.0
+    look_at(global_position + direction, Vector3.UP)
+
+func _physics_process(delta: float) -> void:
+    attack_cooldown_left = maxf(0.0, attack_cooldown_left - delta)
+    if not alive:
+        respawn_left -= delta
+        if respawn_left <= 0.0:
+            _respawn()
+        return
+    if team == 2:
+        var intruder = _nearest_enemy(aggro_range)
+        if intruder != null:
+            if global_position.distance_to(intruder.global_position) <= attack_range:
+                if attack_cooldown_left <= 0.0:
+                    attack_cooldown_left = 1.0
+                    intruder.call("take_damage", damage, self)
+            else:
+                _move_toward(intruder.global_position, delta)
+        elif global_position.distance_to(spawn_position) > 1.0:
+            _move_toward(spawn_position, delta)
+            heal(30.0 * delta)
+        return
+    if health_ratio() < 0.25:
+        retreating = true
+    elif health_ratio() > 0.65:
+        retreating = false
+    if retreating:
+        _move_toward(spawn_position, delta)
+        if global_position.distance_to(spawn_position) < 12.0:
+            heal(50.0 * delta)
+        return
+    var target = _nearest_enemy(aggro_range)
+    if target != null:
+        if global_position.distance_to(target.global_position) <= attack_range:
+            velocity = Vector3.ZERO
+            if attack_cooldown_left <= 0.0:
+                attack_cooldown_left = 0.9
+                target.call("take_damage", damage, self)
+        else:
+            _move_toward(target.global_position, delta)
+        return
+    if waypoint_index < waypoints.size():
+        var goal := waypoints[waypoint_index]
+        if global_position.distance_to(goal) < 2.0:
+            waypoint_index += 1
+        else:
+            _move_toward(goal, delta)
+${UNIT_HELPERS}`;
+
+export const SCAFFOLD_MINION_GD = `extends CharacterBody3D
+## Lane minion spawned in waves by the main script. setup() is called
+## before add_child(), so _ready() sees the final team and stats.
+
+signal died(unit, attacker)
+
+const ARENA_LIMIT := 56.0
+
+var team := 0
+var unit_kind := "minion"
+var display_name := "MINION"
+var max_health := 320.0
+var health := 320.0
+var alive := true
+var damage := 18.0
+var attack_range := 4.5
+var aggro_range := 13.0
+var move_speed := 5.0
+var reward_gold := 20
+var reward_xp := 30
+var attack_cooldown_left := 0.0
+var waypoints: Array[Vector3] = []
+var waypoint_index := 0
+
+func setup(p_team: int, p_waypoints: Array[Vector3], p_health: float, p_damage: float, p_speed: float, p_display_name: String) -> void:
+    team = p_team
+    waypoints = p_waypoints
+    max_health = p_health
+    health = p_health
+    damage = p_damage
+    move_speed = p_speed
+    display_name = p_display_name
+
+func _ready() -> void:
+    add_to_group("combat_units")
+    collision_layer = 2
+    collision_mask = 0
+    _update_label()
+
+func is_alive() -> bool:
+    return alive
+
+func health_ratio() -> float:
+    return clampf(health / max_health, 0.0, 1.0)
+
+func take_damage(amount: float, attacker = null) -> void:
+    if not alive:
+        return
+    health -= amount
+    if health <= 0.0:
+        health = 0.0
+        alive = false
+        died.emit(self, attacker)
+        queue_free()
+        return
+    _update_label()
+
+func _physics_process(delta: float) -> void:
+    if not alive:
+        return
+    attack_cooldown_left = maxf(0.0, attack_cooldown_left - delta)
+    var target = _nearest_enemy(aggro_range)
+    if target != null:
+        if global_position.distance_to(target.global_position) <= attack_range:
+            velocity = Vector3.ZERO
+            if attack_cooldown_left <= 0.0:
+                attack_cooldown_left = 1.0
+                target.call("take_damage", damage, self)
+        else:
+            _move_toward(target.global_position)
+        return
+    if waypoint_index < waypoints.size():
+        var goal := waypoints[waypoint_index]
+        if global_position.distance_to(goal) < 2.0:
+            waypoint_index += 1
+        else:
+            _move_toward(goal)
+
+func _move_toward(goal: Vector3) -> void:
+    var to_goal := goal - global_position
+    to_goal.y = 0.0
+    if to_goal.length() < 0.4:
+        velocity = Vector3.ZERO
+        return
+    var direction := to_goal.normalized()
+    velocity = direction * move_speed
+    velocity.y = 0.0
+    move_and_slide()
+    global_position.x = clampf(global_position.x, -ARENA_LIMIT, ARENA_LIMIT)
+    global_position.z = clampf(global_position.z, -ARENA_LIMIT, ARENA_LIMIT)
+    global_position.y = 1.0
+    look_at(global_position + direction, Vector3.UP)
+${UNIT_HELPERS}`;
+
+export const SCAFFOLD_TURRET_GD = `extends StaticBody3D
+## Defensive turret: acquires the nearest enemy in range (minions and bots
+## before the hero), fires a visible projectile, and can be destroyed.
+
+signal died(unit, attacker)
+
+var team := 0
+var unit_kind := "turret"
+var display_name := "TURRET"
+var max_health := 1300.0
+var health := 1300.0
+var alive := true
+var damage := 95.0
+var attack_range := 17.0
+var cooldown_left := 0.0
+var projectiles: Array = []
+
+func _ready() -> void:
+    add_to_group("combat_units")
+    add_to_group("turrets")
+    collision_layer = 4
+    collision_mask = 0
+    team = 0 if name.begins_with("Ally") else 1
+    display_name = "ALLY TURRET" if team == 0 else "ENEMY TURRET"
+    _update_label()
+
+func is_alive() -> bool:
+    return alive
+
+func health_ratio() -> float:
+    return clampf(health / max_health, 0.0, 1.0)
+
+func take_damage(amount: float, attacker = null) -> void:
+    if not alive:
+        return
+    health -= amount
+    if health <= 0.0:
+        health = 0.0
+        alive = false
+        died.emit(self, attacker)
+        queue_free()
+        return
+    _update_label()
+
+func _acquire_target():
+    var best = null
+    var best_score := 1.0e9
+    for unit in get_tree().get_nodes_in_group("combat_units"):
+        if unit == self or int(unit.get("team")) == team:
+            continue
+        if not bool(unit.call("is_alive")):
+            continue
+        var distance := global_position.distance_to(unit.global_position)
+        if distance > attack_range:
+            continue
+        # Prefer lane units over the hero, like a MOBA turret.
+        var score := distance + (100.0 if String(unit.get("unit_kind")) == "hero" else 0.0)
+        if score < best_score:
+            best_score = score
+            best = unit
+    return best
+
+func _fire(target) -> void:
+    var projectile := MeshInstance3D.new()
+    var mesh := SphereMesh.new()
+    mesh.radius = 0.28
+    mesh.height = 0.56
+    projectile.mesh = mesh
+    var material := StandardMaterial3D.new()
+    material.albedo_color = Color(1.0, 0.55, 0.1)
+    material.emission_enabled = true
+    material.emission = Color(1.0, 0.4, 0.05)
+    projectile.material_override = material
+    add_child(projectile)
+    projectile.global_position = global_position + Vector3(0, 4.5, 0)
+    projectiles.append({"node": projectile, "target": target})
+
+func _process(delta: float) -> void:
+    if not alive:
+        return
+    cooldown_left = maxf(0.0, cooldown_left - delta)
+    if cooldown_left <= 0.0:
+        var target = _acquire_target()
+        if target != null:
+            cooldown_left = 1.3
+            _fire(target)
+    var remaining: Array = []
+    for entry in projectiles:
+        var node = entry["node"]
+        var target = entry["target"]
+        if not is_instance_valid(node):
+            continue
+        if not is_instance_valid(target) or not bool(target.call("is_alive")):
+            node.queue_free()
+            continue
+        var goal: Vector3 = target.global_position + Vector3(0, 1, 0)
+        var to_goal: Vector3 = goal - node.global_position
+        if to_goal.length() <= 30.0 * delta + 0.6:
+            target.call("take_damage", damage, self)
+            node.queue_free()
+            continue
+        node.global_position += to_goal.normalized() * 30.0 * delta
+        remaining.append(entry)
+    projectiles = remaining
+
+func _update_label() -> void:
+    var label = get_node_or_null("Label")
+    if label != null:
+        label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+        label.font_size = 64
+        label.text = "%s %d/%d" % [display_name, int(ceil(health)), int(max_health)]
+`;
+
+export const SCAFFOLD_BASE_GD = `extends StaticBody3D
+## Team base. Protected until at least one of its turrets has fallen;
+## destroying it ends the match (the main script shows victory/defeat).
+
+signal died(unit, attacker)
+
+var team := 0
+var unit_kind := "base"
+var display_name := "BASE"
+var max_health := 2200.0
+var health := 2200.0
+var alive := true
+var initial_turrets := 0
+
+func _ready() -> void:
+    add_to_group("combat_units")
+    add_to_group("bases")
+    collision_layer = 4
+    collision_mask = 0
+    team = 0 if name.begins_with("Ally") else 1
+    display_name = "ALLY BASE" if team == 0 else "ENEMY BASE"
+    _update_label()
+
+func is_alive() -> bool:
+    return alive
+
+func health_ratio() -> float:
+    return clampf(health / max_health, 0.0, 1.0)
+
+func is_protected() -> bool:
+    var own_alive := 0
+    for turret in get_tree().get_nodes_in_group("turrets"):
+        if int(turret.get("team")) == team and bool(turret.call("is_alive")):
+            own_alive += 1
+    if initial_turrets == 0:
+        initial_turrets = own_alive
+    return initial_turrets > 0 and own_alive >= initial_turrets
+
+func take_damage(amount: float, attacker = null) -> void:
+    if not alive or is_protected():
+        return
+    health -= amount
+    if health <= 0.0:
+        health = 0.0
+        alive = false
+        died.emit(self, attacker)
+        queue_free()
+        return
+    _update_label()
+
+func _update_label() -> void:
+    var label = get_node_or_null("Label")
+    if label != null:
+        label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+        label.font_size = 72
+        var suffix := " (protected)" if is_protected() else ""
+        label.text = "%s %d/%d%s" % [display_name, int(ceil(health)), int(max_health), suffix]
+`;
+
+/**
+ * Main scene script. `__MAKER_MINION_WAVES__` is replaced by the planner
+ * with true/false so non-MOBA briefs do not get lane waves they never
+ * asked for; everything else (HUD, rewards, win condition) always runs.
+ */
+export const SCAFFOLD_MAIN_GD = `extends Node3D
+## Maker gameplay scaffold orchestrator: minion waves, kill rewards,
+## HUD updates, and the base-destruction win condition.
+## Controls: WASD/arrows move, Space/F attack, Q skill, E heal, B shop.
+
+const ENABLE_MINION_WAVES := __MAKER_MINION_WAVES__
+const MinionScript = preload("res://scripts/minion.gd")
+
+var wave_timer := 3.0
+var wave_number := 0
+var game_over := false
+var hero = null
+var health_bar = null
+var health_label = null
+var gold_label = null
+var skill_label = null
+var objective_label = null
+
+func _ready() -> void:
+    hero = get_node_or_null("Hero")
+    health_bar = get_node_or_null("Hud/HealthBar")
+    health_label = get_node_or_null("Hud/HealthLabel")
+    gold_label = get_node_or_null("Hud/GoldLabel")
+    skill_label = get_node_or_null("Hud/SkillLabel")
+    objective_label = get_node_or_null("Hud/ObjectiveLabel")
+    for unit in get_tree().get_nodes_in_group("combat_units"):
+        if unit.has_signal("died"):
+            unit.died.connect(_on_unit_died)
+    if objective_label != null:
+        objective_label.text = "Objective: destroy an enemy turret, then the enemy base."
+    print("Maker scaffold ready. WASD move, Space attack, Q skill, E heal, B shop.")
+
+func _process(delta: float) -> void:
+    _update_hud()
+    if game_over or not ENABLE_MINION_WAVES:
+        return
+    wave_timer -= delta
+    if wave_timer <= 0.0:
+        wave_timer = 25.0
+        _spawn_wave()
+
+func _update_hud() -> void:
+    if hero == null or not is_instance_valid(hero):
+        return
+    if health_bar != null:
+        health_bar.max_value = hero.get("max_health")
+        health_bar.value = hero.get("health")
+    if health_label != null:
+        health_label.text = "HP %d/%d  Lv %d" % [int(hero.get("health")), int(hero.get("max_health")), int(hero.get("level"))]
+    if gold_label != null:
+        gold_label.text = "Gold %d  Items %d (B: buy 200g)" % [int(hero.get("gold")), int(hero.get("items_bought"))]
+    if skill_label != null:
+        skill_label.text = "Space attack  Q skill %.0fs  E heal %.0fs" % [float(hero.get("q_cooldown_left")), float(hero.get("e_cooldown_left"))]
+
+func _lane_waypoints(team: int) -> Array[Vector3]:
+    var route: Array[Vector3] = [
+        Vector3(-30, 1, 30), Vector3(-18, 1, 18), Vector3(0, 1, 0),
+        Vector3(18, 1, -18), Vector3(30, 1, -30), Vector3(42, 1, -42),
+        Vector3(46, 1, -46),
+    ]
+    if team == 1:
+        route.reverse()
+    return route
+
+func _spawn_minion(team: int, offset: Vector3, siege: bool) -> void:
+    var minion = CharacterBody3D.new()
+    minion.set_script(MinionScript)
+    var start := Vector3(-44, 1, 44) if team == 0 else Vector3(44, 1, -44)
+    minion.position = start + offset
+    var health := 850.0 if siege else 320.0
+    var damage := 30.0 if siege else 18.0
+    var label_text := "SIEGE" if siege else "MINION"
+    minion.call("setup", team, _lane_waypoints(team), health, damage, 5.0, label_text)
+    var visual := MeshInstance3D.new()
+    visual.name = "Visual"
+    var mesh := CapsuleMesh.new()
+    mesh.radius = 0.75 if siege else 0.45
+    mesh.height = 2.4 if siege else 1.5
+    visual.mesh = mesh
+    var material := StandardMaterial3D.new()
+    material.albedo_color = Color(0.25, 0.55, 1.0) if team == 0 else Color(1.0, 0.35, 0.3)
+    visual.material_override = material
+    visual.position = Vector3(0, 0.8, 0)
+    minion.add_child(visual)
+    var collision := CollisionShape3D.new()
+    collision.name = "Collision"
+    var shape := CapsuleShape3D.new()
+    shape.radius = mesh.radius
+    shape.height = mesh.height
+    collision.shape = shape
+    collision.position = Vector3(0, 0.8, 0)
+    minion.add_child(collision)
+    var label := Label3D.new()
+    label.name = "Label"
+    label.position = Vector3(0, 2.2, 0)
+    minion.add_child(label)
+    add_child(minion)
+    minion.died.connect(_on_unit_died)
+
+func _spawn_wave() -> void:
+    wave_number += 1
+    var alive_minions := 0
+    for unit in get_tree().get_nodes_in_group("combat_units"):
+        if String(unit.get("unit_kind")) == "minion":
+            alive_minions += 1
+    if alive_minions > 30:
+        return
+    for team in [0, 1]:
+        var side := 1.0 if team == 0 else -1.0
+        _spawn_minion(team, Vector3(2.0 * side, 0, 0), false)
+        _spawn_minion(team, Vector3(0, 0, 2.0 * side), false)
+        _spawn_minion(team, Vector3(-2.0 * side, 0, -2.0 * side), false)
+        if wave_number % 3 == 0:
+            _spawn_minion(team, Vector3(4.0 * side, 0, 4.0 * side), true)
+    print("Minion wave ", wave_number, " spawned.")
+
+func _on_unit_died(unit, attacker) -> void:
+    var kind := String(unit.get("unit_kind"))
+    if is_instance_valid(attacker) and attacker.has_method("gain_rewards"):
+        var reward_gold := 0
+        var reward_xp := 0
+        match kind:
+            "minion":
+                reward_gold = 20
+                reward_xp = 30
+            "bot", "hero":
+                reward_gold = 200
+                reward_xp = 150
+            "turret":
+                reward_gold = 250
+                reward_xp = 100
+            "jungle":
+                reward_gold = 120
+                reward_xp = 120
+                if attacker.has_method("heal"):
+                    attacker.call("heal", 200.0)
+        if reward_gold > 0:
+            attacker.call("gain_rewards", reward_gold, reward_xp)
+    if kind == "turret" and objective_label != null and not game_over:
+        objective_label.text = "A turret has fallen. The base on that side is now vulnerable."
+    if kind == "base" and not game_over:
+        game_over = true
+        var victory := int(unit.get("team")) == 1
+        if objective_label != null:
+            objective_label.text = "VICTORY! Enemy base destroyed." if victory else "DEFEAT. Your base was destroyed."
+        print("Match over: ", "victory" if victory else "defeat")
+`;
+
+export const SCAFFOLD_CAMERA_RIG_GD = `extends Node3D
+## Smooth camera follow for the hero.
+
+@export var target_path: NodePath = NodePath("../Hero")
+@export var follow_speed := 6.0
+
+var _target: Node3D
+
+func _ready() -> void:
+    _target = get_node_or_null(target_path) as Node3D
+
+func _process(delta: float) -> void:
+    if _target == null:
+        return
+    var goal := Vector3(_target.global_position.x, 0.0, _target.global_position.z)
+    global_position = global_position.lerp(goal, clampf(follow_speed * delta, 0.0, 1.0))
+`;
