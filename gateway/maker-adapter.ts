@@ -240,6 +240,12 @@ export type MakerJob = {
   contentHash: string;
   /** OpenGame execution-plan id once create_plan has run, else null. */
   openGamePlanId: string | null;
+  /**
+   * Plan warnings: implemented enrichments and labeled degradations
+   * (reference image not used yet, skipped model assets, LAN limits).
+   * Surfaced on every poll so a degraded feature is never silent.
+   */
+  warnings: string[];
 };
 
 /** Explicit user approval attested by the OASIS backend (contract 8). */
@@ -793,8 +799,8 @@ async function executeMakerRun(runId: string): Promise<void> {
 }
 
 /**
- * Start a Maker run. Synchronous pre-checks (reference image, planner
- * limits, missing approval) reject immediately with the shared error
+ * Start a Maker run. Synchronous pre-checks (planner limits,
+ * missing approval) reject immediately with the shared error
  * model and write nothing; a valid run is queued and executed in the
  * background, and the caller polls motion_maker_job_status with runId.
  */
@@ -810,16 +816,15 @@ export function startMakerRun(
   if (hasBrief === hasPlan) {
     throw makerFail('INVALID_ARGUMENT', 400, 'Exactly one of brief or plan is required to start a Maker run.');
   }
-  const referenceImage = (input as { referenceImage?: unknown }).referenceImage
-    ?? (hasBrief ? (input.brief as MakerBriefInput).referenceImage : undefined);
-  // Any present value counts, not just a non-empty string: an object,
-  // number, or array referenceImage must not slip through as "absent".
-  if (referenceImage !== undefined && referenceImage !== null
-    && !(typeof referenceImage === 'string' && !referenceImage.trim())) {
-    throw makerFail('UNSUPPORTED', 400, 'Reference images are not supported in Maker Phase 1.', {
-      feature: 'referenceImage',
-    });
-  }
+  // A reference image no longer rejects the run: it is accepted and
+  // degraded with a labeled warning (Phase 2). A run-level
+  // referenceImage is folded into the brief copy the planner sees so
+  // the warning lands in plan.warnings and README-MAKER.md; the
+  // approval content hash is still computed over the brief exactly as
+  // received, so approval binding is unchanged.
+  const runReferenceImage = (input as { referenceImage?: unknown }).referenceImage;
+  const hasRunReferenceImage = runReferenceImage !== undefined && runReferenceImage !== null
+    && !(typeof runReferenceImage === 'string' && !runReferenceImage.trim());
 
   const runtimeRequested = typeof input.runtime === 'boolean'
     ? input.runtime
@@ -831,7 +836,12 @@ export function startMakerRun(
 
   let plan: MakerExecutionPlan;
   if (hasBrief) {
-    const planned = planMakerBrief(input.brief as MakerBriefInput, { godotRuntimeAvailable: runtimeRequested });
+    const brief = input.brief as MakerBriefInput;
+    const briefForPlanning = hasRunReferenceImage
+      && (brief.referenceImage === undefined || brief.referenceImage === null)
+      ? { ...brief, referenceImage: runReferenceImage as string }
+      : brief;
+    const planned = planMakerBrief(briefForPlanning, { godotRuntimeAvailable: runtimeRequested });
     if (planned.success === false) {
       throw makerFail(
         planned.error as MakerErrorCode,
@@ -974,6 +984,12 @@ export function startMakerRun(
     planId: plan.id,
     contentHash: planContentHash,
     openGamePlanId,
+    warnings: [
+      ...(Array.isArray(plan.warnings) ? plan.warnings : []),
+      ...(hasRunReferenceImage && !hasBrief
+        ? ['Reference image received but not used for generation yet (Maker Phase 2): the supplied plan was executed as approved and the image was recorded here instead of being silently discarded.']
+        : []),
+    ],
   };
   runs.set(runId, {
     job,

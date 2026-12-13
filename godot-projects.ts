@@ -134,7 +134,8 @@ async function inspectAndroidArm64Library(sourcePath: unknown): Promise<{ path: 
 
 const MAX_ASSET_BYTES = 32 * 1024 * 1024;
 const ASSET_KINDS: Record<string, string> = {
-  '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp', '.wav': 'wav', '.ogg': 'ogg', '.glb': 'glb',
+  '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp', '.wav': 'wav', '.ogg': 'ogg',
+  '.glb': 'glb', '.gltf': 'gltf', '.obj': 'obj',
 };
 
 function assetSignatureMatches(kind: string, header: Buffer): boolean {
@@ -166,9 +167,11 @@ async function readAssetRange(filePath: string, length: number, position = 0): P
 }
 
 /**
- * glTF extensions Phase 1 cannot import honestly: compressed geometry /
- * textures would need decoder support the pipeline does not verify, so
- * they are rejected by name instead of failing opaquely in Godot.
+ * glTF extensions the pipeline cannot import honestly: compressed
+ * geometry / textures would need decoder support the pipeline does not
+ * verify, so they are rejected by name instead of failing opaquely in
+ * Godot. (Maker briefs that declare them degrade at plan time instead;
+ * see classifyMakerAsset in shared/maker-planner.ts.)
  */
 const UNSUPPORTED_GLB_EXTENSIONS = new Set([
   'KHR_draco_mesh_compression',
@@ -176,11 +179,59 @@ const UNSUPPORTED_GLB_EXTENSIONS = new Set([
   'KHR_texture_basisu',
 ]);
 
+type GltfDocument = {
+  asset?: { version?: unknown };
+  buffers?: Array<{ uri?: unknown }>;
+  images?: Array<{ uri?: unknown }>;
+  extensionsUsed?: unknown;
+  extensionsRequired?: unknown;
+  skins?: unknown;
+  animations?: unknown;
+  meshes?: unknown;
+  scenes?: unknown;
+};
+
 /**
- * Validate a GLB container beyond its header: self-contained buffers and
- * images, no unsupported compression extensions, no skins/animations
- * (Maker Phase 1 has no skeletal animation), and real meshes + scenes
- * to instance. Throws with the specific reason; returns nothing on pass.
+ * Shared glTF document validation for GLB and .gltf: self-contained
+ * buffers and images, no unsupported compression extensions, and real
+ * meshes + scenes to instance. Skins and animations are supported:
+ * Godot imports glTF skeletal animation natively.
+ */
+function validateGltfDocument(parsed: GltfDocument, invalid: (reason: string) => Error): void {
+  if (parsed.asset?.version !== '2.0') throw invalid('asset.version must be "2.0"');
+  if ((parsed.buffers !== undefined && !Array.isArray(parsed.buffers))
+    || (parsed.images !== undefined && !Array.isArray(parsed.images))) {
+    throw invalid('buffers/images must be arrays');
+  }
+  // Self-contained only: external buffer/image references would break
+  // when Godot imports the archive on the user's device, because the
+  // referenced files are not part of the project. Embedded (no uri)
+  // and data: URIs are fine.
+  const external = (entries?: Array<{ uri?: unknown }>) =>
+    (entries ?? []).some(entry => typeof entry?.uri === 'string' && entry.uri !== '' && !entry.uri.startsWith('data:'));
+  if (external(parsed.buffers) || external(parsed.images)) {
+    throw invalid('model must be self-contained; external buffer/image URIs are not supported (re-export as a self-contained GLB)');
+  }
+  const declaredExtensions = [
+    ...(Array.isArray(parsed.extensionsRequired) ? parsed.extensionsRequired : []),
+    ...(Array.isArray(parsed.extensionsUsed) ? parsed.extensionsUsed : []),
+  ].filter((entry): entry is string => typeof entry === 'string');
+  const unsupportedExtension = declaredExtensions.find(entry =>
+    UNSUPPORTED_GLB_EXTENSIONS.has(entry) || /draco|meshopt|basisu/i.test(entry));
+  if (unsupportedExtension) {
+    throw invalid(`extension ${unsupportedExtension} is not supported (no Draco/Meshopt/BasisU decoding); re-export the model without compression`);
+  }
+  if (!Array.isArray(parsed.meshes) || parsed.meshes.length === 0) {
+    throw invalid('model declares no meshes; there is nothing to instance');
+  }
+  if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+    throw invalid('model declares no scenes; there is nothing to instance');
+  }
+}
+
+/**
+ * Validate a GLB container beyond its header. Throws with the specific
+ * reason; returns nothing on pass.
  */
 async function inspectGlbContainer(filePath: string, size: number): Promise<void> {
   const name = path.basename(filePath);
@@ -199,17 +250,7 @@ async function inspectGlbContainer(filePath: string, size: number): Promise<void
   }
   const jsonBytes = await readAssetRange(filePath, jsonLength, 20);
   if (jsonBytes.length !== jsonLength) throw invalid('JSON chunk is truncated');
-  let parsed: {
-    asset?: { version?: unknown };
-    buffers?: Array<{ uri?: unknown }>;
-    images?: Array<{ uri?: unknown }>;
-    extensionsUsed?: unknown;
-    extensionsRequired?: unknown;
-    skins?: unknown;
-    animations?: unknown;
-    meshes?: unknown;
-    scenes?: unknown;
-  };
+  let parsed: GltfDocument;
   try {
     parsed = JSON.parse(jsonBytes.toString('utf8'));
   } catch {
@@ -218,41 +259,50 @@ async function inspectGlbContainer(filePath: string, size: number): Promise<void
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw invalid('JSON chunk is not a glTF object');
   }
-  if (parsed.asset?.version !== '2.0') throw invalid('asset.version must be "2.0"');
-  if ((parsed.buffers !== undefined && !Array.isArray(parsed.buffers))
-    || (parsed.images !== undefined && !Array.isArray(parsed.images))) {
-    throw invalid('buffers/images must be arrays');
+  validateGltfDocument(parsed, invalid);
+}
+
+/**
+ * Validate a text .gltf document. Only self-contained documents pass
+ * (embedded/data-URI buffers and images); the common multi-file glTF
+ * layout (.bin + textures beside it) is rejected by name because those
+ * files would not travel with the project archive.
+ */
+async function inspectGltfDocument(filePath: string, size: number): Promise<void> {
+  const name = path.basename(filePath);
+  const invalid = (reason: string): Error => new Error(`Invalid glTF asset ${name}: ${reason}`);
+  if (size < 2 || size > MAX_ASSET_BYTES) throw invalid('file size is outside the glTF document bounds');
+  const bytes = await readAssetRange(filePath, size);
+  if (bytes.length !== size) throw invalid('document is truncated');
+  let parsed: GltfDocument;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw invalid('document does not parse as JSON');
   }
-  // Self-contained only: external buffer/image references would break
-  // when Godot imports the archive on the user's device, because the
-  // referenced files are not part of the project. Embedded (no uri)
-  // and data: URIs are fine.
-  const external = (entries?: Array<{ uri?: unknown }>) =>
-    (entries ?? []).some(entry => typeof entry?.uri === 'string' && entry.uri !== '' && !entry.uri.startsWith('data:'));
-  if (external(parsed.buffers) || external(parsed.images)) {
-    throw invalid('GLB must be self-contained; external buffer/image URIs are not supported');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw invalid('document is not a glTF object');
   }
-  const declaredExtensions = [
-    ...(Array.isArray(parsed.extensionsRequired) ? parsed.extensionsRequired : []),
-    ...(Array.isArray(parsed.extensionsUsed) ? parsed.extensionsUsed : []),
-  ].filter((entry): entry is string => typeof entry === 'string');
-  const unsupportedExtension = declaredExtensions.find(entry =>
-    UNSUPPORTED_GLB_EXTENSIONS.has(entry) || /draco|meshopt|basisu/i.test(entry));
-  if (unsupportedExtension) {
-    throw invalid(`extension ${unsupportedExtension} is not supported in Maker Phase 1 (no Draco/Meshopt/BasisU decoding); re-export the model without compression`);
-  }
-  if (Array.isArray(parsed.skins) && parsed.skins.length > 0) {
-    throw invalid('skins are not supported in Maker Phase 1 (no skeletal animation)');
-  }
-  if (Array.isArray(parsed.animations) && parsed.animations.length > 0) {
-    throw invalid('animations are not supported in Maker Phase 1 (no skeletal animation)');
-  }
-  if (!Array.isArray(parsed.meshes) || parsed.meshes.length === 0) {
-    throw invalid('GLB declares no meshes; there is nothing to instance');
-  }
-  if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
-    throw invalid('GLB declares no scenes; there is nothing to instance');
-  }
+  validateGltfDocument(parsed, invalid);
+}
+
+/**
+ * Validate a Wavefront OBJ mesh: plain text with vertex and face lines.
+ * Godot imports OBJ natively as an ArrayMesh. An external .mtl library
+ * is not bundled by this pipeline, so mtllib references are allowed
+ * here but materials may fall back in Godot (the Maker planner labels
+ * that caveat in its plan warnings).
+ */
+async function inspectObjMesh(filePath: string, size: number): Promise<void> {
+  const name = path.basename(filePath);
+  const invalid = (reason: string): Error => new Error(`Invalid OBJ asset ${name}: ${reason}`);
+  if (size < 12 || size > MAX_ASSET_BYTES) throw invalid('file size is outside the OBJ bounds');
+  const bytes = await readAssetRange(filePath, size);
+  if (bytes.length !== size) throw invalid('file is truncated');
+  if (bytes.includes(0)) throw invalid('file contains NUL bytes; OBJ must be plain text');
+  const text = bytes.toString('utf8');
+  if (!/^v\s+-?[\d.]/m.test(text)) throw invalid('OBJ declares no vertices (v lines)');
+  if (!/^f\s+\d/m.test(text)) throw invalid('OBJ declares no faces (f lines)');
 }
 
 const GODOT_TEMPLATES_DIRECTORY = path.join(fileURLToPath(new URL('./', import.meta.url)), 'godot-templates');
@@ -278,6 +328,10 @@ async function inspectGodotAsset(sourcePath: unknown): Promise<{ path: string; s
   if (info.size < 12 || info.size > MAX_ASSET_BYTES) throw new Error('Asset must be between 12 bytes and 32 MiB');
   if (kind === 'glb') {
     await inspectGlbContainer(resolved, info.size);
+  } else if (kind === 'gltf') {
+    await inspectGltfDocument(resolved, info.size);
+  } else if (kind === 'obj') {
+    await inspectObjMesh(resolved, info.size);
   } else if (!assetSignatureMatches(kind, await readAssetRange(resolved, 16))) {
     throw new Error('Asset file signature does not match its extension: ' + path.basename(resolved));
   }
@@ -915,7 +969,7 @@ function sceneShaderPath(value: unknown, label: string): string {
   return relative;
 }
 
-const MODEL_EXTENSIONS = new Set(['.glb']);
+const MODEL_EXTENSIONS = new Set(['.glb', '.gltf', '.obj']);
 
 function sceneModelPath(value: unknown, label: string): string {
   // Godot's own res:// spelling is accepted and normalized away.
@@ -1133,6 +1187,7 @@ const SCENE_3D_NODE_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'AudioStreamPlayer', 'RayCast3D', 'WorldEnvironment', 'Marker3D', 'AnimationPlayer', 'AnimationTree', 'NavigationRegion3D', 'NavigationAgent3D',
+  'Skeleton3D', 'BoneAttachment3D', 'MultiplayerSpawner', 'MultiplayerSynchronizer',
   'CanvasLayer', 'Panel', 'Label', 'Button', 'ProgressBar', 'TextureRect', 'GPUParticles3D', 'Label3D', 'Sprite3D',
   'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D', 'FogVolume', 'Path3D', 'PathFollow3D',
 ]);
@@ -1145,6 +1200,7 @@ const NODE_3D_TYPES = new Set([
   'Node3D', 'MeshInstance3D', 'ImportedModel3D', 'StaticBody3D', 'RigidBody3D', 'CharacterBody3D',
   'Area3D', 'CollisionShape3D', 'Camera3D', 'DirectionalLight3D', 'OmniLight3D', 'SpotLight3D',
   'AudioStreamPlayer3D', 'RayCast3D', 'Marker3D', 'NavigationRegion3D', 'GPUParticles3D', 'Label3D', 'Sprite3D',
+  'Skeleton3D', 'BoneAttachment3D',
   'CSGBox3D', 'CSGSphere3D', 'CSGCylinder3D', 'Decal', 'ReflectionProbe', 'MultiMeshInstance3D', 'FogVolume', 'Path3D', 'PathFollow3D',
 ]);
 const LIGHT_3D_TYPES = new Set(['DirectionalLight3D', 'OmniLight3D', 'SpotLight3D']);
@@ -1240,6 +1296,23 @@ function sceneEulerBasis(rotation: [number, number, number]): [[number, number, 
     [-cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz],
     [sy * cx, -sx, cy * cx],
   ];
+}
+
+/** Quaternion [x, y, z, w] for an Euler triple in Godot's YXZ order. */
+function sceneEulerQuaternion(rotation: [number, number, number]): [number, number, number, number] {
+  const [rx, ry, rz] = rotation;
+  const qx: [number, number, number, number] = [Math.sin(rx / 2), 0, 0, Math.cos(rx / 2)];
+  const qy: [number, number, number, number] = [0, Math.sin(ry / 2), 0, Math.cos(ry / 2)];
+  const qz: [number, number, number, number] = [0, 0, Math.sin(rz / 2), Math.cos(rz / 2)];
+  const multiply = (
+    a: [number, number, number, number], b: [number, number, number, number],
+  ): [number, number, number, number] => [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+  return multiply(multiply(qy, qx), qz);
 }
 
 /**
@@ -1504,6 +1577,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
   }
 
   const nodeTypeByPath = new Map<string, string>();
+  const nodeModelExtensionByPath = new Map<string, string>();
   const animationPlayerAnimations = new Map<string, Set<string>>();
   const nodeSections: string[] = [];
   for (const raw of args.nodes) {
@@ -1525,7 +1599,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     }
     const nodePath = parent === '.' ? name : parent + '/' + name;
     if (nodeTypeByPath.has(nodePath)) throw new Error('Duplicate scene node path: ' + nodePath);
-    if (parentType === 'ImportedModel3D') {
+    if (parentType === 'ImportedModel3D' && nodeModelExtensionByPath.get(parent) !== '.obj') {
       throw new Error(`Scene node ${nodePath} cannot be a child of ImportedModel3D because imported model children are not editable in the structured builder`);
     }
     if (parentType === 'WorldEnvironment' || parentType === 'CollisionShape3D') {
@@ -1543,6 +1617,18 @@ function buildGodotScene3d(args: Record<string, unknown>) {
     const isUi = UI_TYPES.has(type);
     const lines: string[] = [];
     let modelId: string | null = null;
+    let modelExtension = '';
+    if (type === 'ImportedModel3D') {
+      if (node.model === undefined) throw new Error(`ImportedModel3D ${nodePath} requires a model`);
+      const modelPath = sceneModelPath(node.model, `model of ${nodePath}`);
+      modelExtension = path.extname(modelPath).toLowerCase();
+      nodeModelExtensionByPath.set(nodePath, modelExtension);
+      // GLB/glTF import as PackedScenes (skins/animations included);
+      // OBJ imports as an ArrayMesh on a MeshInstance3D node.
+      modelId = extResource(modelExtension === '.obj' ? 'ArrayMesh' : 'PackedScene', modelPath);
+    } else if (node.model !== undefined) {
+      throw new Error(`model is only supported on ImportedModel3D nodes: ${nodePath}`);
+    }
     if (CONTROL_TYPES.has(type)) {
       if (node.rotation !== undefined || node.scale !== undefined) {
         throw new Error(`Node ${nodePath} of type ${type} does not support a 3D transform`);
@@ -1557,14 +1643,13 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (!node.visible) lines.push('visible = false');
     }
     if (node.script !== undefined) {
-      if (type === 'ImportedModel3D') throw new Error(`script is not supported on ImportedModel3D nodes: ${nodePath}`);
+      if (type === 'ImportedModel3D' && modelExtension !== '.obj') {
+        throw new Error(`script is not supported on ImportedModel3D nodes: ${nodePath}`);
+      }
       lines.push(`script = ExtResource("${extResource('Script', sceneScriptPath(node.script, `script of ${nodePath}`))}")`);
     }
-    if (type === 'ImportedModel3D') {
-      if (node.model === undefined) throw new Error(`ImportedModel3D ${nodePath} requires a model`);
-      modelId = extResource('PackedScene', sceneModelPath(node.model, `model of ${nodePath}`));
-    } else if (node.model !== undefined) {
-      throw new Error(`model is only supported on ImportedModel3D nodes: ${nodePath}`);
+    if (type === 'ImportedModel3D' && modelExtension === '.obj' && modelId) {
+      lines.push(`mesh = ExtResource("${modelId}")`);
     }
 
     if (CONTROL_TYPES.has(type)) {
@@ -1814,7 +1899,11 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.material !== undefined) lines.push(`surface_material_override/0 = SubResource("${buildMaterial(node.material, nodePath)}")`);
     } else {
       if (node.mesh !== undefined) throw new Error(`mesh is only supported on MeshInstance3D nodes: ${nodePath}`);
-      if (node.material !== undefined && !CSG_TYPES.has(type)) throw new Error(`material is only supported on MeshInstance3D and CSG nodes: ${nodePath}`);
+      if (type === 'ImportedModel3D' && modelExtension === '.obj' && node.material !== undefined) {
+        lines.push(`surface_material_override/0 = SubResource("${buildMaterial(node.material, nodePath)}")`);
+      } else if (node.material !== undefined && !CSG_TYPES.has(type)) {
+        throw new Error(`material is only supported on MeshInstance3D and CSG nodes: ${nodePath}`);
+      }
     }
 
     if (CSG_TYPES.has(type)) {
@@ -2138,6 +2227,128 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       if (node.maxPolyphony !== undefined) throw new Error(`maxPolyphony is only supported on AudioStreamPlayer3D and AudioStreamPlayer nodes: ${nodePath}`);
     }
 
+    if (type === 'Skeleton3D') {
+      // Bones serialize in Godot's own bones/N/* form. Each bone may
+      // name an earlier bone as parent; rest position/rotation are
+      // relative to that parent bone.
+      const bones = node.bones === undefined ? [] : node.bones;
+      if (!Array.isArray(bones) || bones.length > 128) {
+        throw new Error(`bones of ${nodePath} must be an array of at most 128 bones`);
+      }
+      const boneIndexByName = new Map<string, number>();
+      bones.forEach((rawBone, boneIndex) => {
+        const bone = sceneObject(rawBone, `bone ${boneIndex} of ${nodePath}`);
+        assertSceneOnlyKeys(bone, ['name', 'parent', 'position', 'rotation', 'scale'], `bone ${boneIndex} of ${nodePath}`);
+        const boneName = sceneNodeName(bone.name, `name of bone ${boneIndex} in ${nodePath}`);
+        if (boneIndexByName.has(boneName)) throw new Error(`Duplicate bone name ${boneName} in ${nodePath}`);
+        let parentIndex = -1;
+        if (bone.parent !== undefined && bone.parent !== null && bone.parent !== -1) {
+          if (typeof bone.parent !== 'string' || !boneIndexByName.has(bone.parent)) {
+            throw new Error(`parent of bone ${boneName} in ${nodePath} must name an earlier bone`);
+          }
+          parentIndex = boneIndexByName.get(bone.parent) as number;
+        }
+        boneIndexByName.set(boneName, boneIndex);
+        const position: [number, number, number] = bone.position === undefined
+          ? [0, 0, 0] : sceneVector3(bone.position, `position of bone ${boneName} in ${nodePath}`);
+        const rotation: [number, number, number] = bone.rotation === undefined
+          ? [0, 0, 0] : sceneVector3(bone.rotation, `rotation of bone ${boneName} in ${nodePath}`);
+        const boneScale: [number, number, number] = bone.scale === undefined
+          ? [1, 1, 1] : sceneVector3(bone.scale, `scale of bone ${boneName} in ${nodePath}`);
+        if (boneScale.some(item => item === 0)) throw new Error(`scale of bone ${boneName} in ${nodePath} must not contain zero`);
+        const restValues = [...sceneBasisRowValues(rotation, boneScale), position[0], position[1], position[2]];
+        const quaternion = sceneEulerQuaternion(rotation);
+        lines.push(`bones/${boneIndex}/name = ${sceneString(boneName, `name of bone ${boneIndex} in ${nodePath}`)}`);
+        lines.push(`bones/${boneIndex}/parent = ${parentIndex}`);
+        lines.push(`bones/${boneIndex}/rest = Transform3D(${restValues.map(formatSceneNumber).join(', ')})`);
+        lines.push(`bones/${boneIndex}/enabled = true`);
+        lines.push(`bones/${boneIndex}/position = Vector3(${position.map(formatSceneNumber).join(', ')})`);
+        lines.push(`bones/${boneIndex}/rotation = Quaternion(${quaternion.map(formatSceneNumber).join(', ')})`);
+        lines.push(`bones/${boneIndex}/scale = Vector3(${boneScale.map(formatSceneNumber).join(', ')})`);
+      });
+    } else if (node.bones !== undefined) {
+      throw new Error(`bones is only supported on Skeleton3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'BoneAttachment3D') {
+      if (typeof node.boneName !== 'string' || !node.boneName) {
+        throw new Error(`BoneAttachment3D ${nodePath} requires a boneName`);
+      }
+      const boneName = sceneNodeName(node.boneName, `boneName of ${nodePath}`);
+      if (node.externalSkeleton !== undefined) {
+        if (typeof node.externalSkeleton !== 'string'
+          || !/^[A-Za-z0-9_./-]+$/.test(node.externalSkeleton)) {
+          throw new Error(`externalSkeleton of ${nodePath} must be a relative node path`);
+        }
+        lines.push('use_external_skeleton = true');
+        lines.push(`external_skeleton = NodePath("${node.externalSkeleton}")`);
+      } else if (parentType !== 'Skeleton3D') {
+        throw new Error(`BoneAttachment3D ${nodePath} must be a child of a Skeleton3D or declare externalSkeleton`);
+      }
+      lines.push(`bone_name = ${sceneString(boneName, `boneName of ${nodePath}`)}`);
+    } else {
+      if (node.boneName !== undefined) throw new Error(`boneName is only supported on BoneAttachment3D nodes: ${nodePath}`);
+      if (node.externalSkeleton !== undefined) throw new Error(`externalSkeleton is only supported on BoneAttachment3D nodes: ${nodePath}`);
+    }
+
+    if (type === 'MultiplayerSpawner') {
+      const spawnPath = node.spawnPath === undefined ? '..' : node.spawnPath;
+      if (typeof spawnPath !== 'string' || !/^[A-Za-z0-9_./-]+$/.test(spawnPath)) {
+        throw new Error(`spawnPath of ${nodePath} must be a relative node path`);
+      }
+      lines.push(`spawn_path = NodePath("${spawnPath}")`);
+      if (node.spawnLimit !== undefined) {
+        if (!Number.isInteger(node.spawnLimit) || (node.spawnLimit as number) < 0 || (node.spawnLimit as number) > 1024) {
+          throw new Error(`spawnLimit of ${nodePath} must be an integer between 0 and 1024`);
+        }
+        if (node.spawnLimit !== 0) lines.push(`spawn_limit = ${node.spawnLimit}`);
+      }
+    } else {
+      if (node.spawnPath !== undefined) throw new Error(`spawnPath is only supported on MultiplayerSpawner nodes: ${nodePath}`);
+      if (node.spawnLimit !== undefined) throw new Error(`spawnLimit is only supported on MultiplayerSpawner nodes: ${nodePath}`);
+    }
+
+    if (type === 'MultiplayerSynchronizer') {
+      const rootPath = node.rootPath === undefined ? '..' : node.rootPath;
+      if (typeof rootPath !== 'string' || !/^[A-Za-z0-9_./-]+$/.test(rootPath)) {
+        throw new Error(`rootPath of ${nodePath} must be a relative node path`);
+      }
+      lines.push(`root_path = NodePath("${rootPath}")`);
+      if (node.replicationInterval !== undefined) {
+        const interval = sceneFiniteNumber(node.replicationInterval, `replicationInterval of ${nodePath}`, 0, 10);
+        if (interval !== 0) lines.push(`replication_interval = ${formatSceneNumber(interval)}`);
+      }
+      if (node.replicationProperties !== undefined) {
+        if (!Array.isArray(node.replicationProperties)
+          || node.replicationProperties.length < 1 || node.replicationProperties.length > 64) {
+          throw new Error(`replicationProperties of ${nodePath} must be an array of 1 to 64 property paths`);
+        }
+        const replicationModes: Record<string, number> = { never: 0, always: 1, onChange: 2 };
+        const mode = node.replicationMode === undefined ? 'always' : node.replicationMode;
+        if (typeof mode !== 'string' || !(mode in replicationModes)) {
+          throw new Error(`replicationMode of ${nodePath} must be never, always, or onChange`);
+        }
+        const configLines: string[] = [];
+        (node.replicationProperties as unknown[]).forEach((rawProperty, propertyIndex) => {
+          if (typeof rawProperty !== 'string' || !/^[A-Za-z0-9_./:-]+$/.test(rawProperty)) {
+            throw new Error(`replicationProperties[${propertyIndex}] of ${nodePath} must be a property path such as ".:position"`);
+          }
+          const propertyPath = rawProperty.includes(':') ? rawProperty : `.:${rawProperty}`;
+          configLines.push(`properties/${propertyIndex}/path = NodePath("${propertyPath}")`);
+          configLines.push(`properties/${propertyIndex}/spawn = true`);
+          configLines.push(`properties/${propertyIndex}/replication_mode = ${replicationModes[mode]}`);
+        });
+        lines.push(`replication_config = SubResource("${addSubResource('SceneReplicationConfig', configLines)}")`);
+      } else if (node.replicationMode !== undefined) {
+        throw new Error(`replicationMode of ${nodePath} requires replicationProperties`);
+      }
+    } else {
+      if (node.rootPath !== undefined) throw new Error(`rootPath is only supported on MultiplayerSynchronizer nodes: ${nodePath}`);
+      if (node.replicationInterval !== undefined) throw new Error(`replicationInterval is only supported on MultiplayerSynchronizer nodes: ${nodePath}`);
+      if (node.replicationProperties !== undefined) throw new Error(`replicationProperties is only supported on MultiplayerSynchronizer nodes: ${nodePath}`);
+      if (node.replicationMode !== undefined) throw new Error(`replicationMode is only supported on MultiplayerSynchronizer nodes: ${nodePath}`);
+    }
+
     if (type === 'AnimationPlayer') {
       if (!Array.isArray(node.animations) || node.animations.length < 1 || node.animations.length > 32) {
         throw new Error(`AnimationPlayer ${nodePath} requires 1 to 32 animations`);
@@ -2168,7 +2379,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         const seenTracks = new Set<string>();
         animation.tracks.forEach((rawTrack, trackIndex) => {
           const track = sceneObject(rawTrack, `track ${trackIndex} of animation ${animationName} in ${nodePath}`);
-          assertSceneOnlyKeys(track, ['type', 'nodePath', 'keys'], `track ${trackIndex} of animation ${animationName} in ${nodePath}`);
+          assertSceneOnlyKeys(track, ['type', 'nodePath', 'bone', 'keys'], `track ${trackIndex} of animation ${animationName} in ${nodePath}`);
           const trackTypes: Record<string, string> = { position: 'position_3d', rotation: 'rotation_3d', scale: 'scale_3d' };
           if (typeof track.type !== 'string' || !(track.type in trackTypes)) {
             throw new Error(`type of track ${trackIndex} in animation ${animationName} in ${nodePath} must be position, rotation, or scale`);
@@ -2184,7 +2395,14 @@ function buildGodotScene3d(args: Record<string, unknown>) {
           if (targetPath !== '' && !NODE_3D_TYPES.has(nodeTypeByPath.get(targetPath) as string)) {
             throw new Error(`Animation track target ${targetPath} of ${nodePath} must be a 3D node`);
           }
-          const trackKey = `${track.type}:${targetPath}`;
+          let boneName = '';
+          if (track.bone !== undefined) {
+            boneName = sceneNodeName(track.bone, `bone of track ${trackIndex} in animation ${animationName} in ${nodePath}`);
+            if (nodeTypeByPath.get(targetPath) !== 'Skeleton3D') {
+              throw new Error(`Bone track ${trackIndex} in animation ${animationName} in ${nodePath} must target a Skeleton3D node`);
+            }
+          }
+          const trackKey = `${track.type}:${targetPath}:${boneName}`;
           if (seenTracks.has(trackKey)) throw new Error(`Duplicate ${track.type} track for ${targetPath} in animation ${animationName} in ${nodePath}`);
           seenTracks.add(trackKey);
           if (!Array.isArray(track.keys) || track.keys.length < 1 || track.keys.length > 512) {
@@ -2211,7 +2429,11 @@ function buildGodotScene3d(args: Record<string, unknown>) {
           animationLines.push(`tracks/${trackIndex}/type = "${trackTypes[track.type]}"`);
           animationLines.push(`tracks/${trackIndex}/imported = false`);
           animationLines.push(`tracks/${trackIndex}/enabled = true`);
-          animationLines.push(`tracks/${trackIndex}/path = NodePath("${relativePath}:${property}")`);
+          // Bone tracks address Skeleton3D:bone_name; the track type
+          // (position_3d / rotation_3d / scale_3d) selects the channel.
+          animationLines.push(boneName
+            ? `tracks/${trackIndex}/path = NodePath("${relativePath}:${boneName}")`
+            : `tracks/${trackIndex}/path = NodePath("${relativePath}:${property}")`);
           animationLines.push(`tracks/${trackIndex}/interp = 1`);
           animationLines.push(`tracks/${trackIndex}/loop_wrap = true`);
           animationLines.push(`tracks/${trackIndex}/keys = PackedFloat32Array(${packedKeys.map(formatSceneNumber).join(', ')})`);
@@ -3111,9 +3333,9 @@ function buildGodotScene3d(args: Record<string, unknown>) {
       throw new Error(`environment is only supported on WorldEnvironment nodes: ${nodePath}`);
     }
 
-    const nodeHeader = modelId
+    const nodeHeader = modelId && modelExtension !== '.obj'
       ? `[node name="${name}" parent="${parent}" instance=ExtResource("${modelId}")]`
-      : `[node name="${name}" type="${type}" parent="${parent}"]`;
+      : `[node name="${name}" type="${type === 'ImportedModel3D' ? 'MeshInstance3D' : type}" parent="${parent}"]`;
     nodeSections.push(nodeHeader + (lines.length ? '\n' + lines.join('\n') : ''));
   }
 
@@ -4012,9 +4234,11 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
           const android = { presetPresent: Boolean(presetFile), presets: androidPresets };
           for (const file of allFiles) {
             const kind = ASSET_KINDS[path.extname(file.path).toLowerCase()];
-            if (kind === 'glb') {
+            if (kind === 'glb' || kind === 'gltf' || kind === 'obj') {
               try {
-                await inspectGlbContainer(path.join(directory, file.path), file.size);
+                if (kind === 'glb') await inspectGlbContainer(path.join(directory, file.path), file.size);
+                else if (kind === 'gltf') await inspectGltfDocument(path.join(directory, file.path), file.size);
+                else await inspectObjMesh(path.join(directory, file.path), file.size);
               } catch (error) {
                 errors.push((error as Error).message + ' (' + file.path + ')');
               }

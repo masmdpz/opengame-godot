@@ -24,14 +24,14 @@ const projectId = { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$' };
 
 const briefSchema = {
   type: 'object',
-  description: 'Structured Maker brief (MakerPlanDraft / GameBrief, contract section 6.1): projectId, engine, subtype, prompt, scenes, entities, assets, files, templateId, and feature flags. A non-null referenceImage is rejected with UNSUPPORTED.',
+  description: 'Structured Maker brief (MakerPlanDraft / GameBrief, contract section 6.1): projectId, engine, subtype, prompt, scenes, entities, assets, files, templateId, and feature flags. Skeletal animation and LAN multiplayer are implemented in the scaffold; a non-null referenceImage is accepted with a labeled degradation warning (Phase 2), and unimportable model assets are skipped with warnings instead of failing the brief.',
   properties: {
     id: { type: 'string', minLength: 1, maxLength: 100 },
     projectId,
-    engine: { type: 'string', enum: ['godot', 'web', 'html5', 'godot-2d', 'godot-3d'] },
-    subtype: { type: 'string', enum: ['2d', '3d', 'web', 'godot', 'godot-2d', 'godot-3d', 'html5'] },
+    engine: { type: 'string', enum: ['godot', 'godot4', 'godot-4', 'godot_4', 'godot-2d', 'godot-3d', 'godot2d', 'godot3d', '2d', '3d', 'web', 'html5', 'html', 'browser'] },
+    subtype: { type: 'string', enum: ['2d', '3d', 'web', 'godot', 'godot-2d', 'godot-3d', 'html5', 'html', 'browser'] },
     prompt: { type: 'string', minLength: 1, maxLength: 100000 },
-    referenceImage: { type: ['string', 'null'], description: 'Must be null in Maker Phase 1; a non-null value is rejected with UNSUPPORTED before any execution.' },
+    referenceImage: { type: ['string', 'null'], description: 'Optional reference image. Accepted but not used for generation yet (Maker Phase 2): the plan warnings and README-MAKER.md state that explicitly and generation proceeds from the text brief.' },
     summary: { type: 'string', maxLength: 2000 },
     title: { type: 'string', maxLength: 200 },
     displayName: { type: 'string', maxLength: 80 },
@@ -57,7 +57,7 @@ export const makerTools = [
   {
     name: 'openmotion_maker_run',
     title: 'OpenMotion · Run Maker Plan',
-    description: 'Start an async OASIS Maker run: plan a Maker brief (or use a supplied planner output), create the execution plan, record the explicit user approval per task (approvedBy "oasis-user"), verify every task is approved, then run the contract section 5.2 sequence (create_project, import_asset, apply_template, build_scene, write_files, validate_project, export_archive) and return the Godot archive id and SHA-256. Returns immediately with a runId; poll openmotion_maker_job_status for progress. Without an explicit approval attestation the run is rejected with GATE_REQUIRED before anything is written, and a non-null referenceImage is rejected with UNSUPPORTED. Only one heavy run executes at a time; further runs stay queued.',
+    description: 'Start an async OASIS Maker run: plan a Maker brief (or use a supplied planner output), create the execution plan, record the explicit user approval per task (approvedBy "oasis-user"), verify every task is approved, then run the contract section 5.2 sequence (create_project, import_asset, apply_template, build_scene, write_files, validate_project, export_archive) and return the Godot archive id and SHA-256. Returns immediately with a runId; poll openmotion_maker_job_status for progress. Without an explicit approval attestation the run is rejected with GATE_REQUIRED before anything is written, A non-null referenceImage degrades with a labeled warning instead of rejecting the run. Only one heavy run executes at a time; further runs stay queued.',
     inputSchema: object({
       brief: briefSchema,
       plan: planSchema,
