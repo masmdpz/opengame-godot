@@ -204,7 +204,7 @@ Input (`arguments`):
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `brief` | object | exactly one of brief/plan | Structured Maker brief (MakerPlanDraft / GameBrief, contract §6.1): `id`, `projectId`, `engine`, `subtype`, `prompt`, `referenceImage` (must be `null` in Phase 1), `summary`, `title`, `displayName`, `templateId`, plus nested `scenes`, `entities`, `assets`, `files`, `features`. Planned by OG-3 (`shared/maker-planner.ts`) inside the adapter. |
+| `brief` | object | exactly one of brief/plan | Structured Maker brief (MakerPlanDraft / GameBrief, contract §6.1): `id`, `projectId`, `engine`, `subtype`, `prompt`, `referenceImage` (accepted; degraded with a labeled warning, see §8), `summary`, `title`, `displayName`, `templateId`, plus nested `scenes`, `entities`, `assets`, `files`, `features`. Planned by OG-3 (`shared/maker-planner.ts`) inside the adapter. |
 | `plan` | object | exactly one of brief/plan | Planner output (`MakerExecutionPlan`) from `planMakerBrief`: `id`, `projectId`, `engine` (`godot`\|`web`), `subtype` (`2d`\|`3d`\|`web`), `tasks`, ordered `steps`. The adapter resolves the `{openGamePlanId}` / `{projectRevision}` gate placeholders itself. |
 | `openGamePlanId` | string | no | Existing OpenGame plan id when OASIS already called `create_plan` / `approve_task` itself through `phase1/call`; the adapter then only verifies approvals with `get_plan` and never approves anything itself. Must match `plan.openGamePlanId` when both are given, or the run fails with `APPROVAL_BINDING_MISMATCH` (409). |
 | `approval` | object | required when the adapter must approve itself | Explicit approval attestation: `approved` (boolean, **must be `true`**), `approvedBy` (string, **must be `"oasis-user"`** when the adapter runs `approve_task`), `approverNote` (string, max 500), `contentHash` (optional, 64-hex SHA-256 of the approved input — see "Content binding" below). When `openGamePlanId` is supplied the attestation is not required (the adapter only verifies) — but an explicit `approved: false` is still rejected with `GATE_REQUIRED` (409). |
@@ -247,9 +247,15 @@ before anything is written):
   **409 `GATE_REQUIRED`** — "Maker execution requires explicit user
   approval (approved: true, approvedBy \"oasis-user\"); refusing to
   execute." No plan or project is created.
-- Non-null `referenceImage` → **400 `UNSUPPORTED`** —
-  `{ "error": "UNSUPPORTED", "message": "Reference images are not
-  supported in Maker Phase 1.", "details": { "feature": "referenceImage" } }`.
+- A non-null `referenceImage` is **not** rejected: the run proceeds
+  from the text brief and the degradation is labeled in
+  `job.warnings`, the plan `warnings`, and `README-MAKER.md`
+  ("Reference image received but not used for generation yet (Maker
+  Phase 2)…"). Skeletal animation and LAN multiplayer are likewise
+  implemented in the scaffold instead of rejecting the brief (§8);
+  unimportable model assets are skipped with named warnings. Only a
+  foreign engine (unity/unreal/…) or an unknown subtype still returns
+  **400 `UNSUPPORTED`**.
 - Brief violating a hard limit (e.g. 245 nodes in one scene) → **400
   `LIMIT_EXCEEDED`** with the named limit in `details`
   (`{ "limit": "max-200-nodes", "actual": 245, "max": 200,
@@ -329,7 +335,8 @@ Response (HTTP 200) — a `MakerJob`:
     "error": null,
     "updatedAt": "2026-12-11T00:30:03.000Z",
     "planId": "mk_plan_og11e2e",
-    "openGamePlanId": "28148996-68c5-4ced-ba72-eb035ef4a067"
+    "openGamePlanId": "28148996-68c5-4ced-ba72-eb035ef4a067",
+    "warnings": []
   }
 }
 ```
@@ -359,6 +366,12 @@ Field semantics:
   `runtimeRequested` records whether runtime validation was requested.
 - `error`: present only on `failed`, in the shared error model
   (`{ "error", "message", "details"? }`, §7).
+- `warnings`: plan warnings — implemented enrichments and labeled
+  degradations (reference image not used yet, skipped FBX /
+  non-self-contained / compression-declaring model assets, LAN-only
+  multiplayer limits). Present on every poll, including `queued`, so
+  the Maker UI can show them before execution finishes. The same notes
+  are written into the generated `README-MAKER.md` for scaffold briefs.
 - Unknown `runId` → **404 `NOT_FOUND`**. Run records are held **in
   memory only**: a server restart loses them, terminal records are
   evicted after 1 hour (at most 128 kept), and at most 16 runs may be
@@ -540,7 +553,7 @@ Codes (contract §9, as implemented in `gateway/maker-adapter.ts`
 | `REQUEST_ID_CONFLICT` | 409 | Same `requestId` reused with a different payload (also `REQUEST_STATE_UNKNOWN`). |
 | `VALIDATION_FAILED` | 422 | `validate_project` failed; the validation report (errors, warnings, `runtime` status) is attached in `details`. |
 | `LIMIT_EXCEEDED` | 400 | A hard limit was violated; the limit is always named in `details` (e.g. `{ "limit": "max-200-nodes", "actual": 245, "max": 200 }`). Also `GODOT_ARCHIVE_TOO_LARGE` → `{ "limit": "max-256mib-archive" }`. |
-| `UNSUPPORTED` | 400 | Feature outside Phase 1 or outside engine capability, with the feature named in `details` (e.g. `{ "feature": "referenceImage" }`, `Skeleton3D`, OBJ/FBX, Godot multiplayer). |
+| `UNSUPPORTED` | 400 | Foreign engine or unknown subtype only, with the feature named in `details` (e.g. `{ "feature": "engine", "engine": "unity" }`). Skeletal animation, LAN multiplayer, reference images, and model formats no longer return this (§8). |
 | `TIMEOUT` | 504 | Run exceeded `timeoutMs` (default 600 s); the job stays queryable as `failed`. |
 | `NOT_FOUND` | 404 | Project, plan, task (`TASK_NOT_FOUND`), Godot project, template (`GODOT_TEMPLATE_NOT_FOUND`), job, or archive not found. |
 | `INVALID_ARGUMENT` | 400 | Malformed input (also `INVALID_ARCHIVE_ID` on the archive route, 400). |
@@ -588,29 +601,72 @@ export keep their own bounds.
 | Node names | ≤ 64 chars; coordinates ±1,000,000 | — |
 | `create_plan` tasks | 1–100 per plan | — |
 
-Asset formats: PNG / JPEG / WebP / WAV / Ogg / **GLB only**.
-`.gltf` / `.obj` / `.fbx` are rejected; a GLB must be self-contained
-(magic `glTF`, version 2, declared length equal to file size — any
-external `.bin` or texture fails), declare meshes and scenes, and must
-not use Draco/Meshopt/BasisU compression extensions or carry
-skins/animations. An asset may declare `sha256` (64 hex) to bind the
-import to the exact source bytes; a mismatch fails the import.
-Duplicate asset `targetPath` values and `ImportedModel3D` nodes whose
-`model` matches no imported asset target or written file are rejected
-by the planner. A sceneless Godot 3D brief with GLB assets instances
-them in the synthesized scaffold scene (capped at 64 models, scene
-≤ 200 nodes); GLB assets on web/2D briefs produce an explicit plan
-warning instead of being silently dropped. Imported-model children
-are not editable and scripts cannot attach to `ImportedModel3D`.
+Asset formats: PNG / JPEG / WebP / WAV / Ogg / **GLB, glTF, OBJ**
+models. GLB/glTF must be self-contained (glTF 2.0, meshes and scenes
+declared; external `.bin`/texture references fail the import by name)
+and must not use Draco/Meshopt/BasisU compression extensions;
+**skins and animations are supported** (Godot imports glTF skeletal
+animation natively). OBJ imports as an `ArrayMesh` on a
+`MeshInstance3D`; an external `.mtl` library is not bundled, so OBJ
+materials may fall back (labeled in the plan warnings). An asset may
+declare `sha256` (64 hex) to bind the import to the exact source
+bytes; a mismatch fails the import. Duplicate asset `targetPath`
+values and `ImportedModel3D` nodes whose `model` matches no imported
+asset target or written file are rejected by the planner. A sceneless
+Godot 3D brief with model assets instances them in the synthesized
+scaffold scene (capped at 64 models, scene ≤ 200 nodes); model assets
+on web/2D briefs produce an explicit plan warning instead of being
+silently dropped. GLB/glTF imported-model children are not editable
+and scripts cannot attach to them; OBJ models are plain
+`MeshInstance3D` nodes and accept children/scripts/materials.
 
-**`UNSUPPORTED` in Phase 1** (planner + adapter):
-reference images (`referenceImage` non-null → 400); skeletal animation
-(`Skeleton3D`, skinning, retargeting); multi-file glTF / OBJ / FBX /
-non-GLB meshes; 2D animations & TileMap authoring; Godot multiplayer
-networking (`MultiplayerPeer` / ENet / `WebSocketPeer` — multiplayer
-exists only on the web/JS side); Godot visual preview (headless frame
-capture / Three.js stand-in — Phase 2, OG-5); per-game APK build and
-delivery (Phase 3, OG-6).
+**Feature enrichment instead of rejection** (planner + adapter,
+2026-12-13): a brief is no longer failed for asking for a feature the
+scaffold can grow. Each item below is either implemented or degraded
+with a named warning in `plan.warnings`, `job.warnings`, and
+`README-MAKER.md` — never silently dropped, never claimed as done:
+
+- **Skeletal animation — implemented.** Prompt-only Godot 3D briefs
+  get a procedural rig on hero/bots/minions/jungle
+  (`scripts/unit_rig.gd`): real `Skeleton3D` bones
+  (hips/spine/head, upper/forearm, upper/lower leg),
+  `BoneAttachment3D` body parts, and an `AnimationPlayer` library
+  (idle/run/attack/skill/death) driven by velocity, attacks, skills,
+  death, and respawn. Structured briefs may author
+  `Skeleton3D` (`bones[]`), `BoneAttachment3D` (`boneName`),
+  `AnimationPlayer` bone tracks (`tracks[].bone`), and
+  `AnimationTree` nodes directly; the rig script is included for
+  reuse. Godot 2D and web briefs degrade with a warning.
+- **Multiplayer — implemented as an ENet LAN scaffold.**
+  `scripts/net_session.gd` (host/join via H/J keys or
+  `--host` / `--join=<ip>`), `MultiplayerSpawner` +
+  `MultiplayerSynchronizer` peer-avatar replication,
+  `peer_connected`/`peer_disconnected` handling. Offline bots remain
+  the default and stay local per peer. **LAN only**: no online
+  matchmaking, NAT traversal, authentication, or authoritative
+  server simulation of bots/minions/combat — labeled in warnings and
+  README. Web briefs degrade to single-player with a warning.
+- **Reference image — degraded, labeled.** Accepted (brief-level or
+  run-level, any present form); generation proceeds from the text
+  brief and the warnings/README state the image was not used yet
+  (Phase 2). Approval `contentHash` binding is unchanged.
+- **Model assets — supported or skipped per asset.** FBX, declared
+  non-self-contained GLB/glTF (`selfContained: false`), and declared
+  Draco/Meshopt/BasisU compression (`extensions` / `compression` on
+  the asset) skip that one asset with a named warning; scene nodes
+  instancing a skipped model are dropped with a warning and the rest
+  of the brief generates. Undeclared compression/external references
+  still fail the import step by name (the planner is pure and cannot
+  inspect asset bytes; executing a different plan than the approved
+  one would break `contentHash` binding).
+- **Engine/subtype aliases**: `godot4`, `godot-4`, `godot_4`,
+  `godot2d`, `godot3d`, engine `2d`/`3d`, and `html`/`browser` for
+  web resolve normally. A foreign engine (unity/unreal/…) stays
+  **400 `UNSUPPORTED`** — that is not a feature that can be enriched.
+
+Still out of scope: 2D skeletal/TileMap authoring, Godot visual
+preview (headless frame capture / Three.js stand-in — Phase 2,
+OG-5), per-game APK build and delivery (Phase 3, OG-6).
 
 **Prompt-only briefs** (no scenes/entities/files/template — the shape the
 OASIS backend sends) are synthesized into a playable Godot 3D gameplay
@@ -622,7 +678,10 @@ turrets that acquire targets and fire projectiles, bases protected until
 one of their turrets falls, HUD (health bar, gold/level, skill cooldowns,
 objective, live minimap, and touch controls: left-half drag joystick
 plus ATTACK/Q/E/SHOP buttons for phones), and a victory/defeat
-condition when a base is destroyed.
+condition when a base is destroyed. Hero, bots, minions, and the
+jungle unit carry the procedural skeletal rig described above
+(idle/run/attack/skill/death), and a brief declaring multiplayer
+additionally gets the ENet LAN session nodes.
 Minion waves (3 melee per team, plus a siege unit every third wave) are
 enabled when the prompt or preview tasks ask for a MOBA/minions.
 Non-combat 3D briefs (no MOBA/combat/bot/turret/minion intent) instead
@@ -639,7 +698,9 @@ and respawn, patrolling/chasing enemies, collectible coins, a runtime
 HUD, and a goal flag that wins the game once every coin is collected.
 
 What the builders **do** author (so OASIS need not reject these):
-AnimationPlayer / AnimationTree, NavigationRegion3D / NavigationAgent3D,
+AnimationPlayer / AnimationTree (including bone tracks), Skeleton3D /
+BoneAttachment3D, MultiplayerSpawner / MultiplayerSynchronizer,
+NavigationRegion3D / NavigationAgent3D,
 3D audio, shaders, channel-mapped PBR, UI/HUD controls, save/load,
 combat, inventory, quest, NPC AI, terrain, world streaming, LOD —
 via the 35 templates in `godot-templates/` and the `apply_template`
@@ -827,7 +888,8 @@ tool, 12 Godot tools, 2 Maker adapter tools) — see `AGENTS.md` and
   execute → runtime validate → ZIP download + SHA-256 match) passed
   twice in a row on 2026-12-11, 8.1 s for the small Godot 2D project,
   with 3 negative variants (no approval → 409 `GATE_REQUIRED`;
-  `referenceImage` → 400 `UNSUPPORTED`; 245 nodes → 400
+  `referenceImage` → 400 `UNSUPPORTED` at the time, superseded by the
+  labeled degradation above; 245 nodes → 400
   `LIMIT_EXCEEDED`) and a web smoke test — see the goal workspace
   evidence files listed in §11 header. No bugs were found; no product
   code was changed for the evidence run.

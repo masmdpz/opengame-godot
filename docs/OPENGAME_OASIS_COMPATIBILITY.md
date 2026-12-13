@@ -1,6 +1,14 @@
 # OpenGame ↔ OASIS Maker Compatibility Audit
 
-> **Status:** Audit only (Batch 11, step 1). No code was changed in this audit.
+"> **Status:** Audit only (Batch 11, step 1). No code was changed in this audit.
+> **Superseded (2026-12-13):** the Phase 1 rejections recorded below
+> (reference image, skeletal animation, OBJ/FBX/glTF, Godot multiplayer)
+> no longer apply. Skeletal animation and ENet LAN multiplayer are
+> implemented in the Maker scaffold, GLB/glTF skins/animations and OBJ
+> models import, and reference images / unimportable model assets
+> degrade with labeled warnings. See `docs/OPENGAME_MAKER_API.md` §8
+> for the current contract; this audit is kept as the historical
+> record of the 2026-12-11 state.
 > **Date:** 2026-12-11. **OpenGame HEAD:** `04ef613` (branch `batch5/godot-3d-foundation`,
 > Batch 10 complete: full suite 1,877 tests — 1,859 pass / 0 fail / 18 skip).
 > **OASIS references audited (read-only, extracted to
