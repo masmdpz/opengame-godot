@@ -67,7 +67,7 @@ import { MAKER_APPROVED_BY } from './maker-tools.ts';
 import {
   detectScaffoldFeatures, mapPreviewTasks, scaffoldSystemList,
   SCAFFOLD_BASE_GD, SCAFFOLD_BOT_GD, SCAFFOLD_CAMERA_RIG_GD, SCAFFOLD_HERO_GD,
-  SCAFFOLD_MAIN_GD, SCAFFOLD_MINION_GD, SCAFFOLD_NET_SESSION_GD, SCAFFOLD_TURRET_GD,
+  SCAFFOLD_INHIBITOR_GD, SCAFFOLD_MAIN_GD, SCAFFOLD_MINION_GD, SCAFFOLD_NET_SESSION_GD, SCAFFOLD_TURRET_GD,
   SCAFFOLD_UNIT_RIG_GD,
   SCAFFOLD_2D_COIN_GD, SCAFFOLD_EXPLORER_MAIN_GD, SCAFFOLD_MINIMAP_GD, SCAFFOLD_ORB_GD, SCAFFOLD_2D_ENEMY_GD, SCAFFOLD_2D_MAIN_GD, SCAFFOLD_2D_PLAYER_GD,
 } from './maker-scaffold.ts';
@@ -816,7 +816,7 @@ function synthesizeGodotScaffold(
         { path: 'scripts/coin.gd', content: SCAFFOLD_2D_COIN_GD },
         {
           path: 'README-MAKER.md',
-          content: `# ${brief.title || 'Maker Game'}\n\nPlayable 2D core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F attack. Collect every coin, avoid or fight the patrolling enemies, then reach the flag to win.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 2000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
+          content: `# ${brief.title || 'Maker Game'}\n\nPlayable 2D core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: menu first, then WASD/arrows or touch buttons move, Space/F or ATTACK attacks, Esc/P pauses. Collect every coin, avoid or fight the patrolling enemies, then reach the flag before time runs out (3 lives). Settings/career save locally. This ZIP is a Godot project archive, not an installable APK or .exe.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
         },
         ...(features.multiplayer ? [{ path: 'scripts/net_session.gd', content: SCAFFOLD_NET_SESSION_GD }] : []),
       ],
@@ -951,7 +951,7 @@ function synthesizeGodotScaffold(
         { path: 'scripts/minimap.gd', content: SCAFFOLD_MINIMAP_GD },
         {
           path: 'README-MAKER.md',
-          content: `# ${brief.title || 'Maker Game'}\n\nPlayable explorer core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Ctrl jumps. On touch screens, drag on the left half to move and tap JUMP. Collect every orb, then reach the beacon to win.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
+          content: `# ${brief.title || 'Maker Game'}\n\nPlayable explorer core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: menu first, then WASD/arrows or left-half touch drag move, Ctrl/Space or JUMP jumps, Esc/P pauses. Collect every orb, then reach the beacon before time runs out. Settings/career save locally. This ZIP is a Godot project archive, not an installable APK or .exe.\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
         },
       ],
       warnings,
@@ -1025,15 +1025,15 @@ function synthesizeGodotScaffold(
     { name: 'ScoreLabel', type: 'Label', parent: 'Hud', anchorsPreset: 'centerTop', position: [-190, 16], size: [380, 30], text: 'ALLY 0 - 0 ENEMY   00:00   K/D 0/0' },
     { name: 'HealthBar', type: 'ProgressBar', parent: 'Hud', position: [24, 84], size: [320, 22], minValue: 0, maxValue: 650, value: 650, showPercentage: false },
     { name: 'HealthLabel', type: 'Label', parent: 'Hud', position: [356, 84], size: [240, 28], text: 'HP 650/650  Lv 1' },
-    { name: 'GoldLabel', type: 'Label', parent: 'Hud', position: [24, 114], size: [420, 28], text: 'Gold 300  Items 0 (B: buy 200g)' },
-    { name: 'SkillLabel', type: 'Label', parent: 'Hud', position: [24, 142], size: [420, 28], text: 'Space attack  Q skill 0s  E heal 0s' },
+    { name: 'GoldLabel', type: 'Label', parent: 'Hud', position: [24, 114], size: [420, 28], text: 'Gold 300  Items 0/6 (B/Tab shop)' },
+    { name: 'SkillLabel', type: 'Label', parent: 'Hud', position: [24, 142], size: [420, 28], text: 'ATK  Q 0s  E 0s  R 0s  SPELL 0s' },
     { name: 'Minimap', type: 'Panel', parent: 'Hud', position: [24, 180], size: [168, 168], script: 'scripts/minimap.gd' },
     // Touch controls for phones: drag on the left half to move (virtual
     // joystick in hero.gd), tap these buttons to attack/use skills/shop.
     { name: 'AttackButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-156, -156], size: [132, 132], text: 'ATTACK' },
     { name: 'SkillQButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-276, -116], size: [104, 92], text: 'Q SKILL' },
     { name: 'SkillEButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-156, -276], size: [104, 92], text: 'E HEAL' },
-    { name: 'ShopButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-276, -216], size: [104, 76], text: 'SHOP 200g' },
+    { name: 'ShopButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-276, -216], size: [104, 76], text: 'SHOP' },
   );
   if (features.multiplayer) addNetNodes(nodes);
   const systems = scaffoldSystemList(features);
@@ -1049,13 +1049,14 @@ function synthesizeGodotScaffold(
       { path: 'scripts/minion.gd', content: SCAFFOLD_MINION_GD },
       { path: 'scripts/turret.gd', content: SCAFFOLD_TURRET_GD },
       { path: 'scripts/base.gd', content: SCAFFOLD_BASE_GD },
+      { path: 'scripts/inhibitor.gd', content: SCAFFOLD_INHIBITOR_GD },
       { path: 'scripts/camera_rig.gd', content: SCAFFOLD_CAMERA_RIG_GD },
       { path: 'scripts/minimap.gd', content: SCAFFOLD_MINIMAP_GD },
       { path: 'scripts/unit_rig.gd', content: SCAFFOLD_UNIT_RIG_GD },
       ...(features.multiplayer ? [{ path: 'scripts/net_session.gd', content: SCAFFOLD_NET_SESSION_GD }] : []),
       {
         path: 'README-MAKER.md',
-        content: `# ${brief.title || 'Maker Game'}\n\nPlayable gameplay core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: WASD or arrow keys move, Space/F basic attack, Q area skill, E heal, B buy an item (200 gold). On touch screens, drag on the left half of the screen to move and tap the ATTACK / Q SKILL / E HEAL / SHOP buttons.\n\n## Implemented systems\n${systems.map((system) => `- ${system}`).join('\n')}\n\nThis is a playable core, not a finished game: visuals are primitive shapes and balance/AI are intentionally simple.\n\n## Brief\n${brief.prompt.slice(0, 4000)}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
+        content: `# ${brief.title || 'Maker Game'}\n\nPlayable gameplay core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n\nControls: main menu picks hero (10 heroes/6 roles), battle spell (6), emblem (6), mode and difficulty. WASD/arrows or left-half touch drag move, Space/F basic attack, Q/E/R skills (R is the ultimate), G battle spell, B/Tab shop (24 items), Esc/P pause, C camera lock, right-drag or minimap tap pans the camera. Settings and career progress save to user://maker_save.cfg. This ZIP is a Godot project archive, not an installable APK or .exe.\n\n## Implemented systems\n${systems.map((system) => `- ${system}`).join('\n')}\n\nThis is a playable core, not a finished game: visuals are primitive shapes and balance/AI are intentionally simple.\n\n## Brief\n${brief.prompt}\n\n## Preview tasks\n${taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${unmappedLines || '- (none)'}\n${notesSection}`,
       },
     ],
     warnings,
@@ -1074,7 +1075,7 @@ function addNetNodes(nodes: MakerNodeInput[]): void {
     { name: 'PlayerSpawner', type: 'MultiplayerSpawner', spawnPath: '..', spawnLimit: 16 },
     {
       name: 'NetLabel', type: 'Label', parent: 'Hud', position: [24, 356], size: [720, 28],
-      text: 'Net: offline (H host, J join LAN)',
+      text: 'Net: offline (H host, J join, --server dedicated)',
     },
   );
 }
@@ -1157,9 +1158,9 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
   }
   if (scaffoldFeatures.multiplayer) {
     if (engine === 'godot' && !hasStructuredContent) {
-      notes.push('Multiplayer implemented as an ENet LAN scaffold: press H to host or J to join 127.0.0.1 (or launch with --host / --join=<ip>), peer hero avatars replicate through MultiplayerSpawner + MultiplayerSynchronizer. This is LAN only: no online matchmaking, NAT traversal, authentication, or authoritative server simulation; bots/minions/combat stay local per peer and offline bots remain the default.');
+      notes.push('Multiplayer implemented as ENet client-server: dedicated headless server (--server), host (H / --host) or join (J / --join=<ip>), lobby rooms with ready/start and quick match, server-authoritative player-hero state (position/HP/mana/cooldown/gold/XP/level/K-D/score) with intent validation (cooldown/mana/range/target/spam/speed) and rejection logging, 20 Hz snapshot replication with remote interpolation, local prediction with reconciliation, and reconnect by stable player token. LAN/direct-IP only: no NAT traversal, matchmaking service, accounts or encryption; local bots/minions/structures run per peer and are not replicated; offline bots remain the default.');
     } else if (engine === 'godot') {
-      notes.push('Multiplayer supported as an ENet LAN scaffold: scripts/net_session.gd is included (host/join, peer_connected/peer_disconnected, MultiplayerSpawner/MultiplayerSynchronizer nodes are accepted by the scene builder). Structured scenes are kept as authored, so attach net_session.gd to a node and add a MultiplayerSpawner to wire it up. LAN only: no online matchmaking or authoritative server.');
+      notes.push('Multiplayer supported as ENet client-server: scripts/net_session.gd is included (dedicated --server mode, lobby rooms, server-authoritative player state with intent validation, reconnect token; MultiplayerSpawner/MultiplayerSynchronizer nodes are accepted by the scene builder). Structured scenes are kept as authored, so attach net_session.gd to a node and add a MultiplayerSpawner to wire it up. LAN/direct-IP only: no NAT traversal or matchmaking service.');
       extraFiles.push({ path: 'scripts/net_session.gd', content: SCAFFOLD_NET_SESSION_GD });
     } else {
       notes.push('Multiplayer requested but degraded: web games are single-player in Maker, so the game was generated as single-player. The ENet LAN scaffold is available on Godot briefs.');
@@ -1179,6 +1180,21 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     (brief.files ?? []).filter((file) => typeof file.content === 'string')
       .map((file) => normalizeProjectPath(file.path)),
   );
+// Attachment contract: GLB attachments arrive as assets with
+  // targetPath models/<name>.glb and attachment text inside the prompt.
+  // A models/<name>.glb reference in the prompt with no matching asset
+  // or written file is reported, never silently dropped.
+  const modelRefs = new Set(
+    [...brief.prompt.matchAll(/models\/[A-Za-z0-9._-]+\.(?:glb|gltf|obj)/gi)]
+.map((match) => normalizeProjectPath(match[0])),
+  );
+  for (const ref of modelRefs) {
+    const known = activeAssets.some((asset) => normalizeProjectPath(asset.targetPath) === ref)
+|| writableBriefPaths.has(ref);
+    if (!known) {
+notes.push(`Prompt references model '${ref}' but the brief carries no matching asset or file, so it was not imported or instanced; attach it as an asset with targetPath '${ref}' to include it. The rest of the brief was generated without it.`);
+    }
+  }
   // Web briefs never import assets (explicit warning below), so asset
   // cross-validation must not hard-fail an otherwise valid web brief.
   for (const asset of engine === 'web' ? [] : activeAssets) {
@@ -1427,7 +1443,7 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
       }
     }
     if (engine === 'web') {
-      for (const entry of skippedAssets) {
+  for (const entry of skippedAssets) {
         const label = entry.asset.targetPath ?? entry.asset.sourcePath ?? entry.asset.path ?? '(unnamed asset)';
         warnings.push(`Model asset '${label}' is not imported or instanced: web games do not use Godot model assets in Maker.`);
       }

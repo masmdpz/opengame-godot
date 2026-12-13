@@ -344,7 +344,7 @@ test('skeletal animation, OBJ/glTF models, and Godot multiplayer are supported; 
   if (multiplayer.success) {
     assert.ok(writeFilesOf(multiplayer.plan).some((file: any) => file.path === 'scripts/net_session.gd'));
     assert.ok(multiplayer.plan.warnings.some((warning) =>
-      warning.includes('ENet LAN scaffold') && warning.includes('no online matchmaking')));
+      warning.includes('ENet client-server') && warning.includes('server-authoritative')));
   }
 });
 
@@ -436,7 +436,7 @@ test('multiplayer MOBA brief plans the ENet LAN scaffold with spawner nodes', ()
     assert.ok(net.content.includes(needle), `net session contains ${needle}`);
   }
   assert.ok(result.plan.warnings.some((warning) =>
-    warning.includes('LAN only') && warning.includes('offline bots remain the default')));
+    warning.includes('LAN/direct-IP only') && warning.includes('offline bots remain the default')));
 });
 
 test('subtype without an engine maps to godot; html5 maps to web', () => {
@@ -907,4 +907,156 @@ test('GLB cross-reference edge cases: case duplicates, res:// models, web assets
     ],
   });
   assert.equal(web.success, true);
+});
+
+test('offline MOBA versus bots is never detected as networked multiplayer', () => {
+  const briefs = [
+    'Buat game MOBA 3D offline 5v5 melawan bot AI, tim lawan komputer, tanpa multiplayer',
+    'MOBA 5v5 offline, hero melawan tim musuh bot, lane turret jungle',
+    'Game MOBA melawan AI utility, 5 lawan 5, bukan online',
+  ];
+  for (const prompt of briefs) {
+    const result = planMakerBrief({ projectId: 'maker-offline', engine: 'godot', subtype: '3d', prompt });
+    assert.equal(result.success, true, prompt);
+    if (!result.success) continue;
+    const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+    const nodes = build?.args.nodes as any[];
+    assert.ok(!nodes.some((node) => node.type === 'MultiplayerSpawner'), prompt);
+    assert.ok(!nodes.some((node) => node.name === 'NetSession'), prompt);
+    assert.ok(!result.plan.warnings.some((warning) => warning.includes('Multiplayer implemented')), prompt);
+  }
+  // Explicit networked requests do enable it.
+  for (const prompt of [
+    'MOBA 5v5 online LAN, pemain bisa host dan join room',
+    'Game MOBA dengan dedicated server dan lobby untuk pemain manusia jarak jauh',
+  ]) {
+    const result = planMakerBrief({ projectId: 'maker-online', engine: 'godot', subtype: '3d', prompt });
+    assert.equal(result.success, true, prompt);
+    if (!result.success) continue;
+    const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+    const nodes = build?.args.nodes as any[];
+    assert.ok(nodes.some((node) => node.type === 'MultiplayerSpawner'), prompt);
+  }
+});
+
+test('long offline MOBA brief beyond 16963 characters plans without truncation', () => {
+  const filler = 'Detail arena, hero, item, skill, jungle, turret, dan HUD harus playable. '.repeat(260);
+  const prompt = `Buat game MOBA 3D offline 5v5 Godot Android melawan bot. ${filler}Penanda akhir brief: SEMUA-SISTEM-PLAYABLE.`;
+  assert.ok(prompt.length > 16963, `prompt length ${prompt.length}`);
+  const result = planMakerBrief({
+    projectId: 'maker-long', engine: 'godot', subtype: '3d', prompt,
+    tasks: [{ title: 'Menu pilih hero dan shop 24 item' }, { title: 'Inhibitor dan base' }],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const files = result.plan.steps
+    .filter((step) => step.tool === 'motion_godot_write_files')
+    .flatMap((step) => step.args.files as any[]);
+  const readme = files.find((file) => file.path === 'README-MAKER.md');
+  assert.ok(readme.content.includes('SEMUA-SISTEM-PLAYABLE'), 'full prompt kept in README');
+  assert.ok(readme.content.includes('not an installable APK'), 'ZIP is not labeled installable');
+});
+
+test('models/<name>.glb prompt reference without an asset warns by name', () => {
+  const result = planMakerBrief({
+    projectId: 'maker-modelref', engine: 'godot', subtype: '3d',
+    prompt: 'MOBA offline 5v5 pakai hero dari models/hero-knight.glb dan models/tower.glb',
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  assert.ok(result.plan.warnings.some((warning) => warning.includes("models/hero-knight.glb") && warning.includes('not imported')));
+  assert.ok(result.plan.warnings.some((warning) => warning.includes("models/tower.glb")));
+});
+
+test('MOBA scaffold carries the full playable loop and combat core', () => {
+  const result = planMakerBrief({
+    projectId: 'maker-playable', engine: 'godot', subtype: '3d',
+    prompt: 'MOBA 3D offline 5v5, 10 hero 6 role, 24 item, 6 battle spell, 6 emblem, level 1-15, wave minion 3 lane, jungle buff leash, inhibitor, HUD joystick',
+    tasks: [
+      { title: 'Menu utama pilih hero spell emblem' },
+      { title: 'Shop 24 item dan emblem' },
+      { title: 'Inhibitor per lane' },
+      { title: 'Sistem crafting senjata legendaris' },
+    ],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const files = new Map(result.plan.steps
+    .filter((step) => step.tool === 'motion_godot_write_files')
+    .flatMap((step) => step.args.files as any[])
+    .map((file) => [file.path, file.content as string]));
+  const main = files.get('scripts/main.gd') ?? '';
+  for (const needle of ['HEROES', 'SPELLS', 'EMBLEMS', 'ITEMS', 'start_match', 'set_paused',
+    '_save_progress', '_load_progress', 'buy_item', 'sell_last_item', 'spawn_damage_number',
+    'kill_feed', '_spawn_inhibitors', '_spawn_jungle_camps', '_spawn_brush', 'NavigationRegion3D',
+    '"top", "mid", "bottom"', 'super', '_build_result', '_start_music']) {
+    assert.ok(main.includes(needle), `main.gd contains ${needle}`);
+  }
+  assert.equal((main.match(/"id": "/g) ?? []).length >= 10 + 6 + 6 + 24, true, '10 heroes + 6 spells + 6 emblems + 24 items');
+  const hero = files.get('scripts/hero.gd') ?? '';
+  for (const needle of ['_skill_r', '_battle_spell', 'apply_emblem', 'apply_item', 'mana', 'respawn_left']) {
+    assert.ok(hero.includes(needle), `hero.gd contains ${needle}`);
+  }
+  for (const script of ['scripts/hero.gd', 'scripts/bot.gd', 'scripts/minion.gd']) {
+    const content = files.get(script) ?? '';
+    for (const needle of ['apply_cc', 'apply_shield', 'mitigate', 'crit_chance', 'lifesteal', 'HealthBar3D']) {
+      assert.ok(content.includes(needle), `${script} contains ${needle}`);
+    }
+  }
+  assert.ok(files.has('scripts/inhibitor.gd'), 'inhibitor script generated');
+  assert.ok((files.get('scripts/bot.gd') ?? '').includes('NavigationAgent3D'));
+  assert.ok((files.get('scripts/bot.gd') ?? '').includes('LEASH_RANGE'));
+  // Unmapped preview tasks stay honestly labeled, never silently claimed.
+  assert.ok(result.plan.warnings.some((warning) =>
+    warning.includes('no implemented scaffold system') && warning.includes('crafting')));
+});
+
+test('2D and explorer cores carry menu, pause, save and result loop', () => {
+  const twoD = planMakerBrief({ projectId: 'maker-2d-loop', engine: 'godot', subtype: '2d', prompt: 'Game 2D kumpulkan koin lawan musuh capai bendera' });
+  assert.equal(twoD.success, true);
+  if (twoD.success) {
+    const files = new Map(twoD.plan.steps
+      .filter((step) => step.tool === 'motion_godot_write_files')
+      .flatMap((step) => step.args.files as any[])
+      .map((file) => [file.path, file.content as string]));
+    const main = files.get('scripts/main.gd') ?? '';
+    for (const needle of ['start_game', 'set_paused', '_save_progress', '_show_result', 'ATTACK', 'lives']) {
+      assert.ok(main.includes(needle), `2d main contains ${needle}`);
+    }
+  }
+  const explorer = planMakerBrief({ projectId: 'maker-explorer-loop', engine: 'godot', subtype: '3d', prompt: 'Game eksplorasi taman kumpulkan orb capai beacon' });
+  assert.equal(explorer.success, true);
+  if (explorer.success) {
+    const files = new Map(explorer.plan.steps
+      .filter((step) => step.tool === 'motion_godot_write_files')
+      .flatMap((step) => step.args.files as any[])
+      .map((file) => [file.path, file.content as string]));
+    const main = files.get('scripts/main.gd') ?? '';
+    for (const needle of ['start_game', 'set_paused', '_save_progress', '_show_result', 'time_limit']) {
+      assert.ok(main.includes(needle), `explorer main contains ${needle}`);
+    }
+  }
+});
+
+test('networked brief gets dedicated server, lobby and authoritative validation', () => {
+  const result = planMakerBrief({
+    projectId: 'maker-net', engine: 'godot', subtype: '3d',
+    prompt: 'MOBA 5v5 online LAN host join lobby dedicated server',
+    multiplayer: true,
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const files = result.plan.steps
+    .filter((step) => step.tool === 'motion_godot_write_files')
+    .flatMap((step) => step.args.files as any[]);
+  const net = files.find((file) => file.path === 'scripts/net_session.gd');
+  assert.ok(net, 'net_session.gd generated');
+  for (const needle of ['--server', 'dedicated_server', 'rpc_create_room', 'rpc_join_room',
+    'rpc_quick_match', 'rpc_set_ready', 'rpc_action_intent', 'rpc_move_intent',
+    'action_spam', 'out_of_range', 'cooldown', 'player_token', 'rpc_snapshot',
+    'net_stats', 'RECONNECT_WINDOW_SECONDS']) {
+    assert.ok(net.content.includes(needle), `net session contains ${needle}`);
+  }
+  assert.ok(result.plan.warnings.some((warning) =>
+    warning.includes('server-authoritative') && warning.includes('not replicated')));
 });
