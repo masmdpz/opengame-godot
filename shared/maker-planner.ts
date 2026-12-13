@@ -753,7 +753,10 @@ function synthesizeGodotScaffold(
   notes: string[] = [],
 ): { scenes: NormalizedScene[]; files: MakerFileInput[]; warnings: string[] } {
   const features = detectScaffoldFeatures(brief);
-  const genreDetection = features.moba ? null : detectMakerGenre(brief);
+  // Only an explicit MOBA brief (moba/5v5, handled inside
+  // detectMakerGenre) keeps the MOBA scaffold; incidental words like
+  // turret/hero must not swallow a tower-defense or shooter brief.
+  const genreDetection = detectMakerGenre(brief);
   const taskMapping = mapPreviewTasks(brief.tasks, genreDetection?.genre ?? null);
   const warnings: string[] = [];
   if (taskMapping.mapped.length > 0) {
@@ -1259,9 +1262,7 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     || brief.files?.some((file) => typeof file.content === 'string')
     || (typeof brief.templateId === 'string' && brief.templateId.trim()));
   const scaffoldFeatures = detectScaffoldFeatures(brief);
-  const genreDetection = engine === 'godot' && !scaffoldFeatures.moba
-    ? detectMakerGenre(brief)
-    : null;
+  const genreDetection = engine === 'godot' ? detectMakerGenre(brief) : null;
   const notes: string[] = [];
   const extraFiles: MakerFileInput[] = [];
   if (hasReferenceImage(brief)) {

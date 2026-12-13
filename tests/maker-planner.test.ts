@@ -1060,3 +1060,139 @@ test('networked brief gets dedicated server, lobby and authoritative validation'
   assert.ok(result.plan.warnings.some((warning) =>
     warning.includes('server-authoritative') && warning.includes('not replicated')));
 });
+
+test('genre briefs synthesize their own playable core, not the MOBA arena', () => {
+  const cases: Array<[string, string, string]> = [
+    ['platformer', 'Buat game platformer lompat koin bendera', 'const GENRE := "platformer"'],
+    ['shooter', 'Buat game shooter tembak musuh reload peluru', 'const GENRE := "shooter"'],
+    ['racing', 'Buat game balapan mobil 3 lap checkpoint', 'const GENRE := "racing"'],
+    ['rpg', 'Buat game RPG quest NPC slime naik level', 'const GENRE := "rpg"'],
+    ['puzzle', 'Buat game puzzle dorong kotak sokoban', 'const GENRE := "puzzle"'],
+    ['survival', 'Buat game survival gelombang zombie bertahan hidup', 'const GENRE := "survival"'],
+    ['tower-defense', 'Buat game tower defense bangun turret gelombang musuh', 'const GENRE := "tower-defense"'],
+    ['runner', 'Buat game endless runner lari tanpa henti rintangan', 'const GENRE := "runner"'],
+    ['fighting', 'Buat game fighting duel 1 lawan 1 pukulan block', 'const GENRE := "fighting"'],
+    ['sports', 'Buat game sepak bola cetak gol tendang kiper', 'const GENRE := "sports"'],
+  ];
+  for (const [genre, prompt, needle] of cases) {
+    const result = planMakerBrief({ projectId: `genre-${genre}`, engine: 'godot', subtype: '3d', prompt });
+    assert.equal(result.success, true, genre);
+    if (!result.success) continue;
+    const files = new Map(result.plan.steps
+      .filter((step) => step.tool === 'motion_godot_write_files')
+      .flatMap((step) => step.args.files as any[])
+      .map((file) => [file.path, file.content as string]));
+    const main = files.get('scripts/main.gd') ?? '';
+    assert.ok(main.includes(needle), `${genre} main declares its genre`);
+    for (const shell of ['start_game', 'set_paused', '_show_result', '_save_progress', 'touch_action']) {
+      assert.ok(main.includes(shell), `${genre} main contains ${shell}`);
+    }
+    assert.ok(!files.has('scripts/bot.gd'), `${genre} is not the MOBA scaffold`);
+    assert.ok(result.plan.warnings.some((warning) => warning.includes('Genre core generated')),
+      `${genre} warnings name the genre core`);
+    const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+    assert.ok(build, `${genre} builds a 3D scene`);
+    assert.ok(((build?.args.nodes ?? []) as any[]).length <= 40,
+      `${genre} authored scene leaves GLB room`);
+    assert.match(files.get('README-MAKER.md') ?? '', /not an installable APK/);
+  }
+});
+
+test('genre detection covers English, declared genre, and honest degradation', () => {
+  const english = planMakerBrief({
+    projectId: 'genre-en', engine: 'godot', subtype: '3d',
+    prompt: 'Make a racing game with laps and checkpoints',
+  });
+  assert.equal(english.success, true);
+  if (english.success) {
+    assert.ok(english.plan.warnings.some((warning) => warning.includes('Genre core generated: Racing')));
+  }
+  const declared = planMakerBrief({
+    projectId: 'genre-declared', engine: 'godot', subtype: '3d',
+    prompt: 'A fun game please', genre: 'tower-defense',
+  });
+  assert.equal(declared.success, true);
+  if (declared.success) {
+    assert.ok(declared.plan.warnings.some((warning) => warning.includes('Tower Defense')));
+  }
+  // Horror has no own core: survival core, labeled, never claimed horror.
+  const horror = planMakerBrief({
+    projectId: 'genre-horror', engine: 'godot', subtype: '3d',
+    prompt: 'Buat game horor hantu jumpscare',
+  });
+  assert.equal(horror.success, true);
+  if (horror.success) {
+    assert.ok(horror.plan.warnings.some((warning) =>
+      warning.includes("asked for 'horror'") && warning.includes('not a horror game')));
+    const files = new Map(horror.plan.steps
+      .filter((step) => step.tool === 'motion_godot_write_files')
+      .flatMap((step) => step.args.files as any[])
+      .map((file) => [file.path, file.content as string]));
+    assert.ok((files.get('scripts/main.gd') ?? '').includes('const GENRE := "survival"'));
+    assert.match(files.get('README-MAKER.md') ?? '', /Genre degraded \(labeled\)/);
+  }
+  // Unknown declared genre degrades instead of erroring.
+  const unknown = planMakerBrief({
+    projectId: 'genre-unknown', engine: 'godot', subtype: '3d',
+    prompt: 'A fun game', genre: 'underwater-basket-weaving',
+  });
+  assert.equal(unknown.success, true);
+  if (unknown.success) {
+    assert.ok(unknown.plan.warnings.some((warning) => warning.includes('Genre degraded')));
+  }
+  // 2D genre brief: 3D genre core with the dimension change labeled.
+  const twoD = planMakerBrief({
+    projectId: 'genre-2d-plat', engine: 'godot', subtype: '2d',
+    prompt: 'Buat game platformer 2D lompat koin',
+  });
+  assert.equal(twoD.success, true);
+  if (twoD.success) {
+    assert.ok(twoD.plan.steps.some((step) => step.tool === 'motion_godot_build_scene_3d'));
+    assert.ok(twoD.plan.warnings.some((warning) => warning.includes('dimension degraded')));
+  }
+  // MOBA still wins over genre keywords inside a MOBA brief.
+  const moba = planMakerBrief({
+    projectId: 'genre-moba-wins', engine: 'godot', subtype: '3d',
+    prompt: 'MOBA 5v5 offline hero lane turret jungle quest level',
+  });
+  assert.equal(moba.success, true);
+  if (moba.success) {
+    const files = moba.plan.steps
+      .filter((step) => step.tool === 'motion_godot_write_files')
+      .flatMap((step) => step.args.files as any[]);
+    assert.ok(files.some((file) => file.path === 'scripts/bot.gd'), 'MOBA scaffold kept');
+  }
+});
+
+test('web genre, style and setting degrade with labels instead of erroring', () => {
+  const result = planMakerBrief({
+    projectId: 'genre-web', engine: 'web', prompt: 'game rpg quest fantasi',
+    genre: 'rpg', style: 'watercolor-ultra', setting: 'mars',
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const create = result.plan.steps.find((step) => step.tool === 'motion_game_create');
+  assert.equal((create?.args as any).genre, 'story');
+  assert.equal((create?.args as any).style, undefined);
+  assert.equal((create?.args as any).setting, undefined);
+  assert.ok(result.plan.warnings.some((warning) => warning.includes("Web genre degraded")));
+  assert.ok(result.plan.warnings.some((warning) => warning.includes('Web style degraded')));
+  assert.ok(result.plan.warnings.some((warning) => warning.includes('Web setting degraded')));
+});
+
+test('genre preview tasks map to genre systems; unmapped stay not executed', () => {
+  const result = planMakerBrief({
+    projectId: 'genre-tasks', engine: 'godot', subtype: '3d',
+    prompt: 'Buat game balapan mobil checkpoint lap',
+    tasks: [
+      { id: 't1', title: 'Checkpoint dan lap balapan' },
+      { id: 't2', title: 'Cinematic opening cutscene with voice acting' },
+    ],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  assert.ok(result.plan.warnings.some((warning) =>
+    warning.includes("'Checkpoint dan lap balapan' -> racing checkpoints")));
+  assert.ok(result.plan.warnings.some((warning) =>
+    warning.includes('no implemented scaffold system yet') && warning.includes('Cinematic')));
+});
