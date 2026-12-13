@@ -211,81 +211,232 @@ test('brief with 245 nodes is rejected with LIMIT_EXCEEDED before any file is wr
   }
 });
 
-test('brief with a reference image is rejected as UNSUPPORTED', () => {
+test('brief with a reference image degrades with a labeled warning instead of rejecting', () => {
   const result = planMakerBrief({
-    ...valid2dBrief(),
+    projectId: 'maker-ref', engine: 'godot', subtype: '3d',
+    prompt: 'A small 3D arena game like the reference image',
     referenceImage: 'data:image/png;base64,iVBORw0KGgo=',
   });
-  assert.equal(result.success, false);
-  if (result.success) return;
-  assert.equal(result.error, 'UNSUPPORTED');
-  assert.equal(result.status, 400);
-  assert.equal(result.details.feature, 'referenceImage');
-  // Non-string reference images (object/number/array) are also rejected,
-  // not silently treated as absent.
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  assert.ok(result.plan.warnings.some((warning) =>
+    warning.includes('Reference image received but not used for generation yet')));
+  // The degradation is also written into the generated README.
+  const writeStep = result.plan.steps.find((step) => step.tool === 'motion_godot_write_files');
+  const readme = (writeStep?.args.files as any[]).find((file) => file.path === 'README-MAKER.md');
+  assert.ok(readme.content.includes('Reference image received but not used'));
+  // Non-string reference images (object/number/array) are also accepted
+  // with the same explicit warning, never silently treated as absent.
   for (const referenceImage of [{ url: 'x' }, 123, ['x'], true]) {
-    const rejected = planMakerBrief({ ...valid2dBrief(), referenceImage: referenceImage as any });
-    assert.equal(rejected.success, false, JSON.stringify(referenceImage));
-    if (!rejected.success) {
-      assert.equal(rejected.error, 'UNSUPPORTED');
-      assert.equal(rejected.details.feature, 'referenceImage');
+    const accepted = planMakerBrief({ ...valid2dBrief(), referenceImage: referenceImage as any });
+    assert.equal(accepted.success, true, JSON.stringify(referenceImage));
+    if (accepted.success) {
+      assert.ok(accepted.plan.warnings.some((warning) =>
+        warning.includes('Reference image received but not used')), JSON.stringify(referenceImage));
     }
   }
 });
 
-test('skeletal animation, OBJ/FBX models, and Godot multiplayer are UNSUPPORTED', () => {
-  const cases: Array<{ label: string; brief: MakerBriefInput }> = [
-    {
-      label: 'skeletal node',
-      brief: {
-        projectId: 'maker-skel', engine: 'godot', subtype: '3d', prompt: 'A rigged character',
-        scenes: [{ name: 'Main', rootType: 'Node3D', nodes: [{ name: 'Rig', type: 'Skeleton3D' }] }],
-      },
-    },
-    {
-      label: 'skeletal feature flag',
-      brief: {
-        projectId: 'maker-skel', engine: 'godot', subtype: '3d', prompt: 'A rigged character',
-        features: ['skeletal-animation'],
-      },
-    },
-    {
-      label: 'OBJ asset',
-      brief: {
-        projectId: 'maker-obj', engine: 'godot', subtype: '3d', prompt: 'A model',
-        assets: [{ sourcePath: '/tmp/tree.obj', targetPath: 'assets/tree.obj' }],
-      },
-    },
-    {
-      label: 'FBX asset',
-      brief: {
-        projectId: 'maker-fbx', engine: 'godot', subtype: '3d', prompt: 'A model',
-        assets: [{ sourcePath: '/tmp/tree.fbx', targetPath: 'assets/tree.fbx' }],
-      },
-    },
-    {
-      label: 'Godot multiplayer',
-      brief: {
-        projectId: 'maker-mp', engine: 'godot', subtype: '2d', prompt: 'A versus game',
-        multiplayer: true,
-      },
-    },
-    {
-      label: 'non-self-contained GLB',
-      brief: {
-        projectId: 'maker-glb', engine: 'godot', subtype: '3d', prompt: 'A model',
-        assets: [{ sourcePath: '/tmp/tree.glb', targetPath: 'assets/tree.glb', selfContained: false }],
-      },
-    },
-  ];
-  for (const { label, brief } of cases) {
-    const result = planMakerBrief(brief);
-    assert.equal(result.success, false, label);
-    if (result.success) continue;
-    assert.equal(result.error, 'UNSUPPORTED', label);
-    assert.equal(result.status, 400, label);
-    assert.ok(typeof result.details.feature === 'string' && result.details.feature.length > 0, label);
+test('skeletal animation, OBJ/glTF models, and Godot multiplayer are supported; FBX and non-self-contained models degrade', () => {
+  const writeFilesOf = (plan: any) => plan.steps
+    .filter((step: any) => step.tool === 'motion_godot_write_files')
+    .flatMap((step: any) => step.args.files);
+  const importStepsOf = (plan: any) => plan.steps
+    .filter((step: any) => step.tool === 'motion_godot_import_asset');
+
+  // Structured Skeleton3D/BoneAttachment3D/Multiplayer nodes are kept.
+  const skeletalNode = planMakerBrief({
+    projectId: 'maker-skel', engine: 'godot', subtype: '3d', prompt: 'A rigged character',
+    scenes: [{
+      name: 'Main', rootType: 'Node3D',
+      nodes: [
+        { name: 'Rig', type: 'Skeleton3D', bones: [{ name: 'hips', position: [0, 0.85, 0] }] },
+        { name: 'Torso', type: 'BoneAttachment3D', parent: 'Rig', boneName: 'hips' },
+        { name: 'Spawner', type: 'MultiplayerSpawner', spawnPath: '..' },
+        { name: 'Sync', type: 'MultiplayerSynchronizer', rootPath: '..', replicationProperties: ['.:position'] },
+      ],
+    }],
+  });
+  assert.equal(skeletalNode.success, true);
+  if (skeletalNode.success) {
+    const build = skeletalNode.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+    assert.deepEqual((build?.args.nodes as any[]).map((node) => node.type),
+      ['Skeleton3D', 'BoneAttachment3D', 'MultiplayerSpawner', 'MultiplayerSynchronizer']);
   }
+
+  // Declared skeletal animation on a prompt-only brief gets the rig.
+  const skeletalFeature = planMakerBrief({
+    projectId: 'maker-skel', engine: 'godot', subtype: '3d', prompt: 'A rigged character arena',
+    features: ['skeletal-animation'],
+  });
+  assert.equal(skeletalFeature.success, true);
+  if (skeletalFeature.success) {
+    assert.ok(writeFilesOf(skeletalFeature.plan).some((file: any) => file.path === 'scripts/unit_rig.gd'));
+    assert.ok(skeletalFeature.plan.warnings.some((warning) => warning.includes('Skeletal animation implemented')));
+  }
+
+  // OBJ imports and instances; the .mtl caveat is labeled.
+  const obj = planMakerBrief({
+    projectId: 'maker-obj', engine: 'godot', subtype: '3d', prompt: 'A model arena',
+    assets: [{ sourcePath: '/tmp/tree.obj', targetPath: 'assets/tree.obj' }],
+  });
+  assert.equal(obj.success, true);
+  if (obj.success) {
+    assert.equal(importStepsOf(obj.plan).length, 1);
+    assert.ok(obj.plan.warnings.some((warning) => warning.includes('.mtl')));
+    const build = obj.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+    assert.ok((build?.args.nodes as any[]).some((node) =>
+      node.type === 'ImportedModel3D' && node.model === 'assets/tree.obj'));
+  }
+
+  // Self-contained glTF imports like GLB.
+  const gltf = planMakerBrief({
+    projectId: 'maker-gltf', engine: 'godot', subtype: '3d', prompt: 'A model arena',
+    assets: [{ sourcePath: '/tmp/tree.gltf', targetPath: 'assets/tree.gltf' }],
+  });
+  assert.equal(gltf.success, true);
+  if (gltf.success) assert.equal(importStepsOf(gltf.plan).length, 1);
+
+  // FBX, non-self-contained GLB, and declared Draco compression skip
+  // the asset with a warning; the brief itself still generates.
+  for (const [label, asset, needle] of [
+    ['FBX', { sourcePath: '/tmp/tree.fbx', targetPath: 'assets/tree.fbx' }, 'FBX model'],
+    ['non-self-contained GLB', { sourcePath: '/tmp/tree.glb', targetPath: 'assets/tree.glb', selfContained: false }, 'non-self-contained'],
+    ['Draco GLB', { sourcePath: '/tmp/tree.glb', targetPath: 'assets/tree.glb', extensions: ['KHR_draco_mesh_compression'] }, 'KHR_draco_mesh_compression'],
+  ] as const) {
+    const result = planMakerBrief({
+      projectId: 'maker-degraded', engine: 'godot', subtype: '3d', prompt: 'A model arena',
+      assets: [asset],
+    });
+    assert.equal(result.success, true, label);
+    if (!result.success) continue;
+    assert.equal(importStepsOf(result.plan).length, 0, label);
+    assert.ok(result.plan.warnings.some((warning) =>
+      warning.includes(needle) && warning.includes('rest of the brief was generated')), label);
+  }
+
+  // A structured scene instancing a skipped model drops that node with
+  // a warning instead of failing the brief.
+  const dropped = planMakerBrief({
+    projectId: 'maker-dropped', engine: 'godot', subtype: '3d', prompt: 'A model scene',
+    assets: [{ sourcePath: '/tmp/tree.fbx', targetPath: 'assets/tree.fbx' }],
+    scenes: [{
+      name: 'Main', rootType: 'Node3D',
+      nodes: [
+        { name: 'Tree', type: 'ImportedModel3D', model: 'assets/tree.fbx' },
+        { name: 'Ground', type: 'MeshInstance3D', mesh: { kind: 'plane', size: [10, 10] } },
+      ],
+    }],
+  });
+  assert.equal(dropped.success, true);
+  if (dropped.success) {
+    const build = dropped.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+    assert.deepEqual((build?.args.nodes as any[]).map((node) => node.name), ['Ground']);
+    assert.ok(dropped.plan.warnings.some((warning) => warning.includes("node 'Tree'") && warning.includes('dropped')));
+  }
+
+  // Godot multiplayer gets the ENet LAN scaffold, 2D included.
+  const multiplayer = planMakerBrief({
+    projectId: 'maker-mp', engine: 'godot', subtype: '2d', prompt: 'A versus game',
+    multiplayer: true,
+  });
+  assert.equal(multiplayer.success, true);
+  if (multiplayer.success) {
+    assert.ok(writeFilesOf(multiplayer.plan).some((file: any) => file.path === 'scripts/net_session.gd'));
+    assert.ok(multiplayer.plan.warnings.some((warning) =>
+      warning.includes('ENet LAN scaffold') && warning.includes('no online matchmaking')));
+  }
+});
+
+test('engine and subtype aliases resolve; foreign engines stay UNSUPPORTED', () => {
+  for (const [brief, engine, subtype] of [
+    [{ projectId: 'maker-a', engine: 'godot4', prompt: 'A game' }, 'godot', '3d'],
+    [{ projectId: 'maker-a', engine: 'godot-4', subtype: '2d', prompt: 'A game' }, 'godot', '2d'],
+    [{ projectId: 'maker-a', engine: '2d', prompt: 'A game' }, 'godot', '2d'],
+    [{ projectId: 'maker-a', engine: '3d', prompt: 'A game' }, 'godot', '3d'],
+    [{ projectId: 'maker-a', engine: 'html', prompt: 'A game' }, 'web', 'web'],
+    [{ projectId: 'maker-a', engine: 'browser', prompt: 'A game' }, 'web', 'web'],
+    [{ projectId: 'maker-a', subtype: 'browser', prompt: 'A game' }, 'web', 'web'],
+  ] as const) {
+    const result = planMakerBrief(brief as MakerBriefInput);
+    assert.equal(result.success, true, JSON.stringify(brief));
+    if (result.success) {
+      assert.equal(result.plan.engine, engine);
+      assert.equal(result.plan.subtype, subtype);
+    }
+  }
+  const unity = planMakerBrief({ projectId: 'maker-a', engine: 'unity', subtype: '3d', prompt: 'A Unity game' });
+  assert.equal(unity.success, false);
+  if (!unity.success) assert.equal(unity.error, 'UNSUPPORTED');
+});
+
+test('offline MOBA 5v5 brief with declared skeletal animation plans a rigged scaffold', () => {
+  const result = planMakerBrief({
+    projectId: 'maker-moba-5v5',
+    engine: 'godot',
+    subtype: '3d',
+    title: 'MOBA 5v5 Offline',
+    prompt: 'Buat game MOBA 3D offline 5v5, arena 240x240, 10 hero 6 role, 24 item, '
+      + '6 battle spell, 6 emblem, level 1-15, wave minion, jungle dengan leash, '
+      + 'NavigationAgent3D, HUD joystick, skeletal animation untuk semua hero bot dan minion',
+    features: ['skeletal-animation'],
+    skeletalAnimation: true,
+    tasks: [
+      { title: 'Skeletal animation rig untuk hero bot minion' },
+      { title: 'Wave minion dan jungle leash' },
+      { title: 'HUD joystick dan minimap' },
+    ],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+  const nodes = build?.args.nodes as any[];
+  assert.ok(nodes.length <= 200, `scene node cap (${nodes.length})`);
+  // Offline MOBA must not grow LAN nodes.
+  assert.ok(!nodes.some((node) => node.type === 'MultiplayerSpawner'));
+  const files = result.plan.steps
+    .filter((step) => step.tool === 'motion_godot_write_files')
+    .flatMap((step) => step.args.files as any[]);
+  const rig = files.find((file) => file.path === 'scripts/unit_rig.gd');
+  assert.ok(rig, 'unit_rig.gd is generated');
+  for (const needle of ['Skeleton3D', 'BoneAttachment3D', 'AnimationPlayer', 'AnimationLibrary',
+    '"idle"', '"run"', '"attack"', '"skill"', '"death"', 'hips', 'spine', 'head',
+    'upper_arm_l', 'forearm_r', 'upper_leg_l', 'lower_leg_r']) {
+    assert.ok(rig.content.includes(needle), `rig contains ${needle}`);
+  }
+  for (const script of ['scripts/hero.gd', 'scripts/bot.gd', 'scripts/minion.gd']) {
+    const file = files.find((entry) => entry.path === script);
+    assert.ok(file?.content.includes('_attach_rig'), `${script} attaches the rig`);
+    assert.ok(file?.content.includes('_play_rig_action("attack")'), `${script} plays attack`);
+  }
+  assert.ok(result.plan.warnings.some((warning) => warning.includes('Skeletal animation implemented')));
+});
+
+test('multiplayer MOBA brief plans the ENet LAN scaffold with spawner nodes', () => {
+  const result = planMakerBrief({
+    projectId: 'maker-moba-mp', engine: 'godot', subtype: '3d',
+    prompt: 'MOBA 3D 5v5 multiplayer LAN dengan bot offline sebagai default',
+    multiplayer: true,
+    features: ['multiplayer', 'skeletal-animation'],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+  const nodes = build?.args.nodes as any[];
+  assert.ok(nodes.length <= 200, `scene node cap (${nodes.length})`);
+  assert.ok(nodes.some((node) => node.name === 'NetSession' && node.script === 'scripts/net_session.gd'));
+  assert.ok(nodes.some((node) => node.type === 'MultiplayerSpawner'));
+  const files = result.plan.steps
+    .filter((step) => step.tool === 'motion_godot_write_files')
+    .flatMap((step) => step.args.files as any[]);
+  const net = files.find((file) => file.path === 'scripts/net_session.gd');
+  assert.ok(net, 'net_session.gd is generated');
+  for (const needle of ['ENetMultiplayerPeer', 'create_server', 'create_client',
+    'peer_connected', 'peer_disconnected', 'MultiplayerSynchronizer', 'spawn_function']) {
+    assert.ok(net.content.includes(needle), `net session contains ${needle}`);
+  }
+  assert.ok(result.plan.warnings.some((warning) =>
+    warning.includes('LAN only') && warning.includes('offline bots remain the default')));
 });
 
 test('subtype without an engine maps to godot; html5 maps to web', () => {
@@ -685,7 +836,7 @@ test('orphan GLB instancing is capped and the remainder is warned about', () => 
   const nodes = build?.args.nodes as Array<any>;
   assert.ok(nodes.length <= 200, `scene stays within the node cap (${nodes.length})`);
   assert.equal(nodes.filter((node) => node.type === 'ImportedModel3D').length, 64);
-  assert.ok(result.plan.warnings.some((warning) => warning.includes('16 imported GLB model(s) were not instanced')));
+  assert.ok(result.plan.warnings.some((warning) => warning.includes('16 imported model(s) were not instanced')));
 });
 
 test('GLB assets on web and 2D briefs produce explicit warnings', () => {

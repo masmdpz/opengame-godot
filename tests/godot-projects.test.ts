@@ -2501,14 +2501,13 @@ test('Godot GLB model import instances an imported model in a structured 3D scen
     dispatchGodotTool('motion_godot_import_asset', { id: 'model-game', ...await plan.gate('import'), sourcePath: externalGlb, targetPath: 'models/external.glb' }, workspace),
     /self-contained; external buffer\/image URIs/,
   );
-  // Phase 1 GLB limits are rejected by name, not left to fail in Godot:
-  // compression extensions, skins, animations, and empty meshes/scenes.
+  // Compression extensions and empty meshes/scenes are rejected by
+  // name, not left to fail in Godot. Skins and animations are supported
+  // (Godot imports glTF skeletal animation natively) and pass below.
   const rejectedGlbs: Array<[string, Record<string, unknown>, RegExp]> = [
     ['draco', { extensionsUsed: ['KHR_draco_mesh_compression'], extensionsRequired: ['KHR_draco_mesh_compression'] }, /KHR_draco_mesh_compression is not supported/],
     ['meshopt', { extensionsRequired: ['EXT_meshopt_compression'] }, /EXT_meshopt_compression is not supported/],
     ['basisu', { extensionsRequired: ['KHR_texture_basisu'] }, /KHR_texture_basisu is not supported/],
-    ['skinned', { skins: [{ joints: [0] }] }, /skins are not supported/],
-    ['animated', { animations: [{ channels: [], samplers: [] }] }, /animations are not supported/],
     ['meshless', { meshes: [] }, /declares no meshes/],
     ['sceneless', { scenes: [] }, /declares no scenes/],
   ];
@@ -2545,6 +2544,170 @@ test('Godot GLB model import instances an imported model in a structured 3D scen
       ],
     }, workspace),
     /imported model children are not editable/,
+  );
+}));
+
+test('Godot skinned and animated GLB, self-contained glTF, and OBJ models import and instance', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'rigged-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'rigged-game', ...plan.createGate }, workspace);
+
+  // A GLB carrying a skin and an animation passes container inspection:
+  // Godot imports glTF skeletal animation natively.
+  const riggedPath = path.join(workspace, 'hero.glb');
+  await writeFile(riggedPath, minimalGlb({
+    skins: [{ name: 'HeroSkin', joints: [0], skeleton: 0 }],
+    animations: [{ name: 'idle', channels: [], samplers: [] }],
+  }));
+  const rigged = await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'rigged-game', ...await plan.gate('import'), sourcePath: riggedPath, targetPath: 'models/hero.glb',
+  }, workspace) as any;
+  assert.equal(rigged.kind, 'glb');
+
+  // Self-contained text glTF (data-URI buffer) imports as a scene model;
+  // a multi-file glTF referencing an external .bin is rejected by name.
+  const gltfDocument = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0, skin: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    skins: [{ joints: [0] }],
+    animations: [{ name: 'run', channels: [], samplers: [] }],
+    buffers: [{ byteLength: 4, uri: 'data:application/octet-stream;base64,AAAAAA==' }],
+  };
+  const gltfPath = path.join(workspace, 'hero.gltf');
+  await writeFile(gltfPath, JSON.stringify(gltfDocument));
+  const gltf = await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'rigged-game', ...await plan.gate('import'), sourcePath: gltfPath, targetPath: 'models/hero.gltf',
+  }, workspace) as any;
+  assert.equal(gltf.kind, 'gltf');
+  const externalGltfPath = path.join(workspace, 'external.gltf');
+  await writeFile(externalGltfPath, JSON.stringify({
+    ...gltfDocument, buffers: [{ byteLength: 4, uri: 'hero.bin' }],
+  }));
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_import_asset', {
+      id: 'rigged-game', ...await plan.gate('import'), sourcePath: externalGltfPath, targetPath: 'models/external.gltf',
+    }, workspace),
+    /self-contained; external buffer\/image URIs/,
+  );
+
+  // OBJ imports as a mesh and instances as MeshInstance3D + ArrayMesh.
+  const objPath = path.join(workspace, 'tree.obj');
+  await writeFile(objPath, [
+    'mtllib tree.mtl', 'o Tree',
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'v 0 0 1',
+    'f 1 2 3', 'f 1 2 4', '',
+  ].join('\n'));
+  const obj = await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'rigged-game', ...await plan.gate('import'), sourcePath: objPath, targetPath: 'models/tree.obj',
+  }, workspace) as any;
+  assert.equal(obj.kind, 'obj');
+  const fakeObjPath = path.join(workspace, 'fake.obj');
+  await writeFile(fakeObjPath, 'this is not an obj mesh at all\n');
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_import_asset', {
+      id: 'rigged-game', ...await plan.gate('import'), sourcePath: fakeObjPath, targetPath: 'models/fake.obj',
+    }, workspace),
+    /Invalid OBJ asset fake\.obj/,
+  );
+
+  const built = await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'rigged-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      { name: 'HeroModel', type: 'ImportedModel3D', model: 'models/hero.glb' },
+      { name: 'GltfModel', type: 'ImportedModel3D', model: 'models/hero.gltf', position: [3, 0, 0] },
+      { name: 'TreeModel', type: 'ImportedModel3D', model: 'models/tree.obj', position: [-3, 0, 0] },
+    ],
+  }, workspace) as any;
+  assert.deepEqual(built.extResources.map((entry: any) => entry.type),
+    ['PackedScene', 'PackedScene', 'ArrayMesh']);
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'rigged-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="TreeModel" type="MeshInstance3D" parent="\."\]/);
+  assert.match(scene.content, /mesh = ExtResource\("3_ext3"\)/);
+
+  const validation = await dispatchGodotTool('motion_godot_validate_project', {
+    id: 'rigged-game', ...await plan.gate('validate'),
+  }, workspace) as any;
+  assert.equal(validation.ok, true, validation.errors.join('; '));
+}));
+
+test('Godot 3D scene builder serializes Skeleton3D, BoneAttachment3D, and multiplayer nodes', () => temporaryWorkspace(async workspace => {
+  const plan = await godotExecution(workspace, 'skeleton-game');
+  await dispatchGodotTool('motion_godot_create_project', { name: 'skeleton-game', ...plan.createGate }, workspace);
+  await dispatchGodotTool('motion_godot_build_scene_3d', {
+    id: 'skeleton-game', ...await plan.gate('build'),
+    scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+    nodes: [
+      {
+        name: 'Hero', type: 'CharacterBody3D', position: [0, 1, 0],
+      },
+      {
+        name: 'Skeleton3D', type: 'Skeleton3D', parent: 'Hero',
+        bones: [
+          { name: 'hips', position: [0, 0.85, 0] },
+          { name: 'spine', parent: 'hips', position: [0, 0.35, 0] },
+          { name: 'upper_arm_r', parent: 'spine', position: [-0.45, 0.28, 0], rotation: [0, 0, -0.1] },
+        ],
+      },
+      { name: 'Torso', type: 'BoneAttachment3D', parent: 'Hero/Skeleton3D', boneName: 'spine' },
+      {
+        name: 'TorsoMesh', type: 'MeshInstance3D', parent: 'Hero/Skeleton3D/Torso',
+        mesh: { kind: 'capsule', radius: 0.33, height: 0.82 },
+        material: { albedoColor: [0.1, 0.85, 0.75, 1] },
+      },
+      {
+        name: 'AnimationPlayer', type: 'AnimationPlayer', parent: 'Hero', autoplay: 'attack',
+        animations: [{
+          name: 'attack', length: 0.45, loopMode: 'none',
+          tracks: [{
+            type: 'rotation', nodePath: 'Hero/Skeleton3D', bone: 'upper_arm_r',
+            keys: [
+              { time: 0, value: [0, 0, 0, 1] },
+              { time: 0.3, value: [0.555, 0, 0, 0.832] },
+            ],
+          }],
+        }],
+      },
+      { name: 'PlayerSpawner', type: 'MultiplayerSpawner', spawnPath: '..', spawnLimit: 16 },
+      {
+        name: 'HeroSync', type: 'MultiplayerSynchronizer', parent: 'Hero', rootPath: '..',
+        replicationInterval: 0.05, replicationProperties: ['.:position', 'rotation'],
+      },
+    ],
+  }, workspace);
+  const scene = await dispatchGodotTool('motion_godot_read_file', { id: 'skeleton-game', path: 'main.tscn' }, workspace) as any;
+  assert.match(scene.content, /\[node name="Skeleton3D" type="Skeleton3D" parent="Hero"\]/);
+  assert.match(scene.content, /bones\/0\/name = "hips"/);
+  assert.match(scene.content, /bones\/1\/parent = 0/);
+  assert.match(scene.content, /bones\/2\/parent = 1/);
+  assert.match(scene.content, /bones\/2\/rest = Transform3D\(/);
+  assert.match(scene.content, /\[node name="Torso" type="BoneAttachment3D" parent="Hero\/Skeleton3D"\]\nbone_name = "spine"/);
+  assert.match(scene.content, /tracks\/0\/path = NodePath\("Skeleton3D:upper_arm_r"\)/);
+  assert.match(scene.content, /\[node name="PlayerSpawner" type="MultiplayerSpawner" parent="\."\]\nspawn_path = NodePath\("\.\."\)\nspawn_limit = 16/);
+  assert.match(scene.content, /type="SceneReplicationConfig"/);
+  assert.match(scene.content, /properties\/0\/path = NodePath\("\.:position"\)/);
+  assert.match(scene.content, /properties\/1\/path = NodePath\("\.:rotation"\)/);
+  assert.match(scene.content, /replication_config = SubResource\("SceneReplicationConfig_\d+"\)/);
+
+  // Misuse is rejected by name: unknown parent bone, attachment outside
+  // a skeleton, bone track targeting a non-skeleton.
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'skeleton-game', ...await plan.gate('build'),
+      scenePath: 'bad.tscn', rootName: 'Main', rootType: 'Node3D',
+      nodes: [{ name: 'Skeleton3D', type: 'Skeleton3D', bones: [{ name: 'hips', parent: 'missing' }] }],
+    }, workspace),
+    /must name an earlier bone/,
+  );
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_build_scene_3d', {
+      id: 'skeleton-game', ...await plan.gate('build'),
+      scenePath: 'bad.tscn', rootName: 'Main', rootType: 'Node3D',
+      nodes: [{ name: 'Torso', type: 'BoneAttachment3D', boneName: 'spine' }],
+    }, workspace),
+    /must be a child of a Skeleton3D/,
   );
 }));
 

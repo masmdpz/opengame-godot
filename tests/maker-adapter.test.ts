@@ -9,7 +9,8 @@
 // These tests pin the adapter's contract behaviour:
 //   (a) a run without explicit approval is rejected with GATE_REQUIRED
 //       (409) before any plan or project is written;
-//   (b) a non-null referenceImage is rejected with UNSUPPORTED (400);
+//   (b) a non-null referenceImage degrades with a labeled warning
+//       on the job instead of rejecting the run;
 //   (c) a valid small Godot 2D run (runtime:false) succeeds with an
 //       archiveId + sha256 matching the exported ZIP, and progress moves
 //       0 -> 100 through the contract steps;
@@ -112,31 +113,30 @@ test('Maker run without explicit approval is rejected with GATE_REQUIRED and wri
   await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
 }));
 
-test('Maker run with a reference image is rejected with UNSUPPORTED before execution', () => temporaryWorkspace(async workspace => {
-  await assertRejectsMaker(
-    dispatchMakerTool('motion_maker_run', {
-      brief: { ...valid2dBrief(), referenceImage: 'data:image/png;base64,iVBORw0KGgo=' },
-      runtime: false,
-      approval: APPROVAL,
-    }, workspace),
-    'UNSUPPORTED', 400,
-  );
-  // Non-string reference images are rejected too, at brief and top level.
-  for (const referenceImage of [{ url: 'x' }, 123]) {
-    await assertRejectsMaker(
-      dispatchMakerTool('motion_maker_run', {
-        brief: { ...valid2dBrief(), referenceImage }, runtime: false, approval: APPROVAL,
-      }, workspace),
-      'UNSUPPORTED', 400,
-    );
-    await assertRejectsMaker(
-      dispatchMakerTool('motion_maker_run', {
-        brief: valid2dBrief(), referenceImage, runtime: false, approval: APPROVAL,
-      }, workspace),
-      'UNSUPPORTED', 400,
-    );
-  }
-  await assert.rejects(lstat(path.join(workspace, 'godot-projects', 'maker-platformer')), /ENOENT/);
+test('Maker run with a reference image succeeds with a labeled degradation warning', () => temporaryWorkspace(async workspace => {
+  const started = await dispatchMakerTool('motion_maker_run', {
+    brief: { ...valid2dBrief(), referenceImage: 'data:image/png;base64,iVBORw0KGgo=' },
+    runtime: false,
+    approval: APPROVAL,
+  }, workspace) as any;
+  assert.equal(started.success, true);
+  assert.ok(started.job.warnings.some((warning: string) =>
+    warning.includes('Reference image received but not used for generation yet')));
+  const { job } = await pollJob(workspace, started.runId);
+  assert.equal(job.status, 'succeeded');
+  assert.ok(job.warnings.some((warning: string) =>
+    warning.includes('Reference image received but not used')));
+
+  // Run-level referenceImage (brief without one) is folded into the
+  // planned brief copy and warned about the same way.
+  const startedTop = await dispatchMakerTool('motion_maker_run', {
+    brief: valid2dBrief('maker-ref-top'), referenceImage: { url: 'x' },
+    runtime: false, approval: APPROVAL,
+  }, workspace) as any;
+  assert.ok(startedTop.job.warnings.some((warning: string) =>
+    warning.includes('Reference image received but not used')));
+  const top = await pollJob(workspace, startedTop.runId);
+  assert.equal(top.job.status, 'succeeded');
 }));
 
 test('Maker valid Godot 2D run succeeds with an archive whose sha256 matches the exported ZIP', () => temporaryWorkspace(async workspace => {
