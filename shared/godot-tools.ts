@@ -566,12 +566,13 @@ export const godotTools = [
   {
     name: 'openmotion_godot_import_asset',
     title: 'OpenMotion · Import Godot Asset',
-    description: 'Import one asset (PNG, JPEG, WebP, WAV, Ogg, or GLB model) from an absolute local file path on the OpenGame host into a Godot project. Validates the file signature or GLB container header and JSON chunk against its extension, copies it through the execution gate and journaled transaction, and returns its SHA-256 hash. Godot generates import metadata when the project is opened in the editor; this tool does not run the editor.',
+    description: 'Import one asset (PNG, JPEG, WebP, WAV, Ogg, or GLB model) from an absolute local file path on the OpenGame host into a Godot project. Validates the file signature against its extension; GLB models must be self-contained glTF 2.0 with meshes and scenes, without Draco/Meshopt/BasisU compression extensions and without skins or animations (Maker Phase 1 has no skeletal animation). An optional sha256 binds the import to the exact source bytes. Copies through the execution gate and journaled transaction, and returns its SHA-256 hash. Godot generates import metadata when the project is opened in the editor; this tool does not run the editor.',
     inputSchema: object({
       id: projectId,
       ...executionGateProperties,
       sourcePath: { type: 'string', minLength: 1, maxLength: 1024, description: 'Absolute path to the asset file on the local OpenGame host.' },
       targetPath: { type: 'string', minLength: 5, maxLength: 240, pattern: '^[A-Za-z0-9_./-]+\\.(png|jpg|jpeg|webp|wav|ogg|glb)$', description: 'Project-relative destination path; its extension must match the source asset type.' },
+      sha256: { type: 'string', pattern: '^[a-fA-F0-9]{64}$', description: 'Optional expected SHA-256 of the source file bytes; the import fails hard when the file on disk hashes differently.' },
     }, ['id', 'sourcePath', 'targetPath', ...executionGateRequired]),
     annotations: writes,
   },

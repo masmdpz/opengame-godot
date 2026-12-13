@@ -94,7 +94,7 @@ esac
 exit 0
 `;
 
-function minimalGlb() {
+function minimalGlb(overrides: Record<string, unknown> = {}) {
   const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
   const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
   const indices = new Uint16Array([0, 1, 2]);
@@ -119,6 +119,7 @@ function minimalGlb() {
       { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
       { bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' },
     ],
+    ...overrides,
   };
   const json = Buffer.from(JSON.stringify(gltf), 'utf8');
   const jsonChunk = Buffer.alloc(Math.ceil(json.length / 4) * 4, 0x20);
@@ -2471,7 +2472,7 @@ test('Godot GLB model import instances an imported model in a structured 3D scen
   await writeFile(fakeGlb, Buffer.from('glTF-not-a-real-container'));
   await assert.rejects(
     dispatchGodotTool('motion_godot_import_asset', { id: 'model-game', ...await plan.gate('import'), sourcePath: fakeGlb, targetPath: 'models/fake.glb' }, workspace),
-    /signature does not match/,
+    /Invalid GLB asset fake\.glb/,
   );
   // Self-contained only: a valid GLB container that references external
   // buffer/image files must be rejected, because those files would not
@@ -2494,8 +2495,42 @@ test('Godot GLB model import instances an imported model in a structured 3D scen
   await writeFile(externalGlb, Buffer.concat([externalHeader, externalJsonHeader, externalChunk]));
   await assert.rejects(
     dispatchGodotTool('motion_godot_import_asset', { id: 'model-game', ...await plan.gate('import'), sourcePath: externalGlb, targetPath: 'models/external.glb' }, workspace),
-    /signature does not match/,
+    /self-contained; external buffer\/image URIs/,
   );
+  // Phase 1 GLB limits are rejected by name, not left to fail in Godot:
+  // compression extensions, skins, animations, and empty meshes/scenes.
+  const rejectedGlbs: Array<[string, Record<string, unknown>, RegExp]> = [
+    ['draco', { extensionsUsed: ['KHR_draco_mesh_compression'], extensionsRequired: ['KHR_draco_mesh_compression'] }, /KHR_draco_mesh_compression is not supported/],
+    ['meshopt', { extensionsRequired: ['EXT_meshopt_compression'] }, /EXT_meshopt_compression is not supported/],
+    ['basisu', { extensionsRequired: ['KHR_texture_basisu'] }, /KHR_texture_basisu is not supported/],
+    ['skinned', { skins: [{ joints: [0] }] }, /skins are not supported/],
+    ['animated', { animations: [{ channels: [], samplers: [] }] }, /animations are not supported/],
+    ['meshless', { meshes: [] }, /declares no meshes/],
+    ['sceneless', { scenes: [] }, /declares no scenes/],
+  ];
+  for (const [label, overrides, pattern] of rejectedGlbs) {
+    const variantPath = path.join(workspace, `${label}.glb`);
+    await writeFile(variantPath, minimalGlb(overrides));
+    await assert.rejects(
+      dispatchGodotTool('motion_godot_import_asset', { id: 'model-game', ...await plan.gate('import'), sourcePath: variantPath, targetPath: `models/${label}.glb` }, workspace),
+      pattern,
+      label,
+    );
+  }
+  // A declared sha256 binds the import to the exact source bytes.
+  await assert.rejects(
+    dispatchGodotTool('motion_godot_import_asset', {
+      id: 'model-game', ...await plan.gate('import'), sourcePath,
+      targetPath: 'models/triangle-copy.glb', sha256: '0'.repeat(64),
+    }, workspace),
+    /Asset sha256 mismatch for triangle\.glb: expected 0{64}, actual [a-f0-9]{64}/,
+  );
+  const bound = await dispatchGodotTool('motion_godot_import_asset', {
+    id: 'model-game', ...await plan.gate('import'), sourcePath,
+    targetPath: 'models/triangle-copy.glb',
+    sha256: createHash('sha256').update(glb).digest('hex'),
+  }, workspace) as any;
+  assert.equal(bound.sha256, createHash('sha256').update(glb).digest('hex'));
   await assert.rejects(
     dispatchGodotTool('motion_godot_build_scene_3d', {
       id: 'model-game', ...await plan.gate('build'),

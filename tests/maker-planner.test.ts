@@ -16,6 +16,7 @@ import {
   makerBriefContentHash,
   makerPlanContentHash,
   planMakerBrief,
+  validateMakerPlanLimits,
   resolveMakerPlanGate,
   type MakerBriefInput,
 } from '../shared/maker-planner.ts';
@@ -87,10 +88,10 @@ test('valid 2D brief produces a deterministic plan with the contract tool order'
   assert.equal(plan.id, 'mk_plan_9f8e7d');
   assert.deepEqual(
     plan.tasks.map((task) => task.id),
-    ['create_project', 'import_asset_1', 'apply_template', 'build_scene', 'write_files', 'validate_project', 'export_archive'],
+    ['create_project', 'import_asset_1', 'apply_template', 'write_files', 'build_scene', 'validate_project', 'export_archive'],
   );
   // Each task depends on the previous one: the run is a deterministic chain.
-  assert.deepEqual(plan.tasks.map((task) => task.dependsOn), [[], ['create_project'], ['import_asset_1'], ['apply_template'], ['build_scene'], ['write_files'], ['validate_project']]);
+  assert.deepEqual(plan.tasks.map((task) => task.dependsOn), [[], ['create_project'], ['import_asset_1'], ['apply_template'], ['write_files'], ['build_scene'], ['validate_project']]);
   assert.deepEqual(toolSequence(plan), [
     'motion_execution_plan:create_plan',
     'motion_execution_plan:approve_task',
@@ -103,8 +104,8 @@ test('valid 2D brief produces a deterministic plan with the contract tool order'
     'motion_godot_create_project',
     'motion_godot_import_asset',
     'motion_godot_apply_template',
-    'motion_godot_build_scene',
     'motion_godot_write_files',
+    'motion_godot_build_scene',
     'motion_godot_validate_project',
     'motion_godot_export_archive',
   ]);
@@ -407,4 +408,232 @@ test('content hashes bind approval to brief and execution content', () => {
     makerBriefContentHash({ ...brief, prompt: 'A different game entirely' }),
     makerBriefContentHash(brief),
   );
+});
+
+test('prompt-only Godot 3D brief synthesizes a non-empty gameplay scaffold', () => {
+  const result = planMakerBrief({
+    projectId: 'moba-5v5-offline',
+    engine: 'godot',
+    subtype: '3d',
+    title: 'Moba 5v5 Offline',
+    prompt: 'Offline 5v5 MOBA with three lanes, turrets, jungle and AI heroes.',
+    tasks: [
+      { id: 't1', title: 'Build the arena and lanes' },
+      { id: 't2', title: 'Hero movement and camera' },
+    ],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const plan = result.plan;
+  const build = plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+  assert.ok(build, 'a 3D scene build step is planned');
+  assert.equal(build.args.scenePath, 'main.tscn');
+  assert.equal(build.args.rootType, 'Node3D');
+  assert.equal(build.args.rootScript, 'scripts/main.gd');
+  const nodeNames = (build.args.nodes as Array<{ name: string }>).map((node) => node.name);
+  for (const expected of ['Ground', 'MidLane', 'AllyBase', 'EnemyBase', 'AllyTurretMid', 'Hero', 'Camera', 'Sun']) {
+    assert.ok(nodeNames.includes(expected), `scene contains ${expected}`);
+  }
+  assert.ok(nodeNames.length >= 25, `scene is not empty (${nodeNames.length} nodes)`);
+  const write = plan.steps.find((step) => step.tool === 'motion_godot_write_files');
+  assert.ok(write, 'gameplay scripts are written');
+  const files = write.args.files as Array<{ path: string; content: string }>;
+  const hero = files.find((file) => file.path === 'scripts/hero.gd');
+  assert.ok(hero && hero.content.includes('move_and_slide'), 'hero movement script exists');
+  assert.ok(files.some((file) => file.path === 'scripts/camera_rig.gd'), 'camera rig script exists');
+  assert.ok(files.some((file) => file.path === 'README-MAKER.md'), 'scaffold readme exists');
+  // Scripts are written before the scene that references them is built.
+  const tools = plan.steps.map((step) => step.tool);
+  assert.ok(tools.indexOf('motion_godot_write_files') < tools.indexOf('motion_godot_build_scene_3d'));
+  assert.ok(plan.warnings.some((warning) => warning.includes('scaffold was synthesized')));
+});
+
+test('GLB asset sha256 is carried into the import step and bound by the plan hash', () => {
+  const sha256 = 'a'.repeat(64);
+  const result = planMakerBrief({
+    projectId: 'glb-sha', engine: 'godot', subtype: '3d', prompt: 'Arena with a tree model',
+    scenes: [{ name: 'Main', rootType: 'Node3D', nodes: [
+      { name: 'Tree', type: 'ImportedModel3D', model: 'models/tree.glb' },
+    ] }],
+    assets: [{ sourcePath: '/tmp/tree.glb', targetPath: 'models/tree.glb', sha256: sha256.toUpperCase(), selfContained: true }],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const importStep = result.plan.steps.find((step) => step.tool === 'motion_godot_import_asset');
+  assert.equal(importStep?.args.sha256, sha256);
+  const changed = structuredClone(result.plan);
+  (changed.steps.find((step: any) => step.tool === 'motion_godot_import_asset') as any).args.sha256 = 'b'.repeat(64);
+  assert.notEqual(makerPlanContentHash(changed), result.plan.contentHash);
+
+  const malformed = planMakerBrief({
+    projectId: 'glb-sha', engine: 'godot', subtype: '3d', prompt: 'Arena',
+    assets: [{ sourcePath: '/tmp/tree.glb', targetPath: 'models/tree.glb', sha256: 'not-a-hash' }],
+  });
+  assert.equal(malformed.success, false);
+  if (!malformed.success) assert.equal(malformed.error, 'INVALID_ARGUMENT');
+});
+
+test('duplicate asset targetPath and model cross-reference mismatches are rejected', () => {
+  const duplicate = planMakerBrief({
+    projectId: 'glb-dup', engine: 'godot', subtype: '3d', prompt: 'Arena',
+    assets: [
+      { sourcePath: '/tmp/a.glb', targetPath: 'models/tree.glb' },
+      { sourcePath: '/tmp/b.glb', targetPath: './models/tree.glb' },
+    ],
+  });
+  assert.equal(duplicate.success, false);
+  if (!duplicate.success) {
+    assert.equal(duplicate.error, 'INVALID_ARGUMENT');
+    assert.match(duplicate.message, /Duplicate asset targetPath 'models\/tree\.glb'/);
+  }
+
+  const mismatch = planMakerBrief({
+    projectId: 'glb-mismatch', engine: 'godot', subtype: '3d', prompt: 'Arena',
+    scenes: [{ name: 'Main', rootType: 'Node3D', nodes: [
+      { name: 'Tree', type: 'ImportedModel3D', model: 'models/missing.glb' },
+    ] }],
+    assets: [{ sourcePath: '/tmp/tree.glb', targetPath: 'models/tree.glb' }],
+  });
+  assert.equal(mismatch.success, false);
+  if (!mismatch.success) assert.match(mismatch.message, /models\/missing\.glb.*not an imported asset/);
+
+  // A model path the brief itself writes is a valid cross-reference.
+  const written = planMakerBrief({
+    projectId: 'glb-written', engine: 'godot', subtype: '3d', prompt: 'Arena',
+    scenes: [{ name: 'Main', rootType: 'Node3D', nodes: [
+      { name: 'Tree', type: 'ImportedModel3D', model: 'res://models/tree.glb' },
+    ] }],
+    files: [{ path: 'models/tree.glb', content: 'placeholder bytes written by the brief' }],
+  });
+  assert.equal(written.success, true);
+
+  // Supplied plans get the same cross-checks, not just briefs.
+  const planned = planMakerBrief({
+    projectId: 'glb-supplied', engine: 'godot', subtype: '3d', prompt: 'Arena',
+    assets: [{ sourcePath: '/tmp/tree.glb', targetPath: 'models/tree.glb' }],
+  });
+  assert.equal(planned.success, true);
+  if (!planned.success) return;
+  const tampered = structuredClone(planned.plan);
+  const build = tampered.steps.find((step: any) => step.tool === 'motion_godot_build_scene_3d') as any;
+  build.args.nodes.push({ name: 'Ghost', type: 'ImportedModel3D', model: 'models/ghost.glb' });
+  const limitError = validateMakerPlanLimits(tampered);
+  assert.equal(limitError?.error, 'INVALID_ARGUMENT');
+  assert.match(limitError?.message ?? '', /models\/ghost\.glb/);
+});
+
+test('orphan GLB assets on a sceneless 3D brief are instanced by the scaffold', () => {
+  const result = planMakerBrief({
+    projectId: 'glb-orphan', engine: 'godot', subtype: '3d',
+    prompt: 'A 3D arena showing my imported models',
+    assets: [
+      { sourcePath: '/tmp/tree.glb', targetPath: 'models/tree.glb', selfContained: true },
+      { sourcePath: '/tmp/rock.glb', targetPath: 'models/rock.glb', selfContained: true },
+    ],
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+  const nodes = build?.args.nodes as Array<any>;
+  const models = nodes.filter((node) => node.type === 'ImportedModel3D');
+  assert.deepEqual(models.map((node) => node.model), ['models/tree.glb', 'models/rock.glb']);
+  assert.deepEqual(models.map((node) => node.name), ['tree', 'rock']);
+  for (const model of models) {
+    assert.equal(model.position.length, 3);
+    assert.deepEqual(model.scale, [1, 1, 1]);
+  }
+  assert.notDeepEqual(models[0].position, models[1].position);
+  assert.ok(nodes.length <= 200);
+  assert.ok(result.plan.warnings.some((warning) => warning.includes('instances 2 imported model')));
+  // Import steps still precede the scene build that instances them.
+  const tools = result.plan.steps.map((step) => step.tool);
+  assert.ok(tools.lastIndexOf('motion_godot_import_asset') < tools.indexOf('motion_godot_build_scene_3d'));
+});
+
+test('orphan GLB instancing is capped and the remainder is warned about', () => {
+  const assets = Array.from({ length: 80 }, (_, index) => ({
+    sourcePath: `/tmp/model-${index}.glb`,
+    targetPath: `models/model-${index}.glb`,
+    selfContained: true,
+  }));
+  const result = planMakerBrief({
+    projectId: 'glb-many', engine: 'godot', subtype: '3d', prompt: 'Many models', assets,
+  });
+  assert.equal(result.success, true);
+  if (!result.success) return;
+  const build = result.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+  const nodes = build?.args.nodes as Array<any>;
+  assert.ok(nodes.length <= 200, `scene stays within the node cap (${nodes.length})`);
+  assert.equal(nodes.filter((node) => node.type === 'ImportedModel3D').length, 64);
+  assert.ok(result.plan.warnings.some((warning) => warning.includes('16 imported GLB model(s) were not instanced')));
+});
+
+test('GLB assets on web and 2D briefs produce explicit warnings', () => {
+  const web = planMakerBrief({
+    projectId: 'glb-web', engine: 'web', prompt: 'A web game',
+    assets: [{ sourcePath: '/tmp/tree.glb', targetPath: 'models/tree.glb' }],
+  });
+  assert.equal(web.success, true);
+  if (web.success) {
+    assert.ok(web.plan.warnings.some((warning) => warning.includes("GLB asset 'models/tree.glb' is not imported or instanced")));
+    assert.ok(!web.plan.steps.some((step) => step.tool === 'motion_godot_import_asset'));
+  }
+  const twoD = planMakerBrief({
+    projectId: 'glb-2d', engine: 'godot', subtype: '2d', prompt: 'A 2D game',
+    scenes: [{ name: 'Main', rootType: 'Node2D', nodes: [{ name: 'Player', type: 'CharacterBody2D' }] }],
+    assets: [{ sourcePath: '/tmp/tree.glb', targetPath: 'models/tree.glb' }],
+  });
+  assert.equal(twoD.success, true);
+  if (twoD.success) {
+    assert.ok(twoD.plan.warnings.some((warning) => warning.includes('imported but not instanced')));
+  }
+  // Structured 3D scene that never instances its GLB: warned, not silent.
+  const unused = planMakerBrief({
+    projectId: 'glb-unused', engine: 'godot', subtype: '3d', prompt: 'Arena',
+    scenes: [{ name: 'Main', rootType: 'Node3D', nodes: [{ name: 'Floor', type: 'MeshInstance3D' }] }],
+    assets: [{ sourcePath: '/tmp/tree.glb', targetPath: 'models/tree.glb' }],
+  });
+  assert.equal(unused.success, true);
+  if (unused.success) {
+    assert.ok(unused.plan.warnings.some((warning) => warning.includes('no ImportedModel3D node instances it')));
+  }
+});
+
+test('GLB cross-reference edge cases: case duplicates, res:// models, web assets', () => {
+  const caseDup = planMakerBrief({
+    projectId: 'glb-case-dup', engine: 'godot', subtype: '3d', prompt: 'Arena',
+    assets: [
+      { sourcePath: '/tmp/a.glb', targetPath: 'models/Tree.glb' },
+      { sourcePath: '/tmp/b.glb', targetPath: 'models/tree.glb' },
+    ],
+  });
+  assert.equal(caseDup.success, false);
+  if (!caseDup.success) assert.match(caseDup.message, /Duplicate asset targetPath/);
+
+  // res:// model spelling is normalized into the emitted scene step so the
+  // scene builder (which rejects ':') can execute the approved plan.
+  const resModel = planMakerBrief({
+    projectId: 'glb-res', engine: 'godot', subtype: '3d', prompt: 'Arena',
+    scenes: [{ name: 'Main', rootType: 'Node3D', nodes: [
+      { name: 'Tree', type: 'ImportedModel3D', model: 'res://models//tree.glb' },
+    ] }],
+    assets: [{ sourcePath: '/tmp/tree.glb', targetPath: './models/tree.glb' }],
+  });
+  assert.equal(resModel.success, true);
+  if (resModel.success) {
+    const build = resModel.plan.steps.find((step) => step.tool === 'motion_godot_build_scene_3d');
+    assert.equal((build?.args.nodes as Array<any>)[0].model, 'models/tree.glb');
+    const imp = resModel.plan.steps.find((step) => step.tool === 'motion_godot_import_asset');
+    assert.equal(imp?.args.targetPath, 'models/tree.glb');
+  }
+
+  // Web briefs warn about GLB assets instead of hard-failing on them.
+  const web = planMakerBrief({
+    projectId: 'glb-web-dup', engine: 'web', prompt: 'A web game',
+    assets: [
+      { sourcePath: '/tmp/a.glb', targetPath: 'models/tree.glb', sha256: 'bad' },
+      { sourcePath: '/tmp/b.glb', targetPath: 'models/tree.glb' },
+    ],
+  });
+  assert.equal(web.success, true);
 });

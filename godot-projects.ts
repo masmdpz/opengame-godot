@@ -165,40 +165,94 @@ async function readAssetRange(filePath: string, length: number, position = 0): P
   }
 }
 
-async function glbContainerMatches(filePath: string, size: number): Promise<boolean> {
-  if (size < 20 || size > MAX_ASSET_BYTES) return false;
-  const header = await readAssetRange(filePath, 20);
-  if (header.length < 20) return false;
-  if (header.toString('ascii', 0, 4) !== 'glTF') return false;
-  if (header.readUInt32LE(4) !== 2) return false;
-  if (header.readUInt32LE(8) !== size) return false;
-  const jsonLength = header.readUInt32LE(12);
-  if (header.readUInt32LE(16) !== 0x4e4f534a) return false;
-  if (jsonLength === 0 || jsonLength > size - 20 || jsonLength > MAX_ASSET_BYTES) return false;
-  const jsonBytes = await readAssetRange(filePath, jsonLength, 20);
-  if (jsonBytes.length !== jsonLength) return false;
-  try {
-    const parsed = JSON.parse(jsonBytes.toString('utf8')) as {
-      asset?: { version?: unknown };
-      buffers?: Array<{ uri?: unknown }>;
-      images?: Array<{ uri?: unknown }>;
-    };
-    if (parsed.asset?.version !== '2.0') return false;
-    // Self-contained only: external buffer/image references would break
-    // when Godot imports the archive on the user's device, because the
-    // referenced files are not part of the project. Embedded (no uri)
-    // and data: URIs are fine.
-    const external = (entries?: Array<{ uri?: unknown }>) =>
-      (entries ?? []).some(entry => typeof entry?.uri === 'string' && entry.uri !== '' && !entry.uri.startsWith('data:'));
-    return !external(parsed.buffers) && !external(parsed.images);
-  } catch {
-    return false;
-  }
-}
+/**
+ * glTF extensions Phase 1 cannot import honestly: compressed geometry /
+ * textures would need decoder support the pipeline does not verify, so
+ * they are rejected by name instead of failing opaquely in Godot.
+ */
+const UNSUPPORTED_GLB_EXTENSIONS = new Set([
+  'KHR_draco_mesh_compression',
+  'EXT_meshopt_compression',
+  'KHR_texture_basisu',
+]);
 
-async function assetFileMatches(kind: string, filePath: string, size: number): Promise<boolean> {
-  if (kind === 'glb') return glbContainerMatches(filePath, size);
-  return assetSignatureMatches(kind, await readAssetRange(filePath, 16));
+/**
+ * Validate a GLB container beyond its header: self-contained buffers and
+ * images, no unsupported compression extensions, no skins/animations
+ * (Maker Phase 1 has no skeletal animation), and real meshes + scenes
+ * to instance. Throws with the specific reason; returns nothing on pass.
+ */
+async function inspectGlbContainer(filePath: string, size: number): Promise<void> {
+  const name = path.basename(filePath);
+  const invalid = (reason: string): Error => new Error(`Invalid GLB asset ${name}: ${reason}`);
+  if (size < 20 || size > MAX_ASSET_BYTES) throw invalid('file size is outside the GLB container bounds');
+  const header = await readAssetRange(filePath, 20);
+  if (header.length < 20 || header.toString('ascii', 0, 4) !== 'glTF') {
+    throw invalid('missing glTF binary magic');
+  }
+  if (header.readUInt32LE(4) !== 2) throw invalid('only GLB version 2 is supported');
+  if (header.readUInt32LE(8) !== size) throw invalid('declared container length does not match the file size');
+  const jsonLength = header.readUInt32LE(12);
+  if (header.readUInt32LE(16) !== 0x4e4f534a) throw invalid('first chunk is not the JSON chunk');
+  if (jsonLength === 0 || jsonLength > size - 20 || jsonLength > MAX_ASSET_BYTES) {
+    throw invalid('JSON chunk length is outside the container');
+  }
+  const jsonBytes = await readAssetRange(filePath, jsonLength, 20);
+  if (jsonBytes.length !== jsonLength) throw invalid('JSON chunk is truncated');
+  let parsed: {
+    asset?: { version?: unknown };
+    buffers?: Array<{ uri?: unknown }>;
+    images?: Array<{ uri?: unknown }>;
+    extensionsUsed?: unknown;
+    extensionsRequired?: unknown;
+    skins?: unknown;
+    animations?: unknown;
+    meshes?: unknown;
+    scenes?: unknown;
+  };
+  try {
+    parsed = JSON.parse(jsonBytes.toString('utf8'));
+  } catch {
+    throw invalid('JSON chunk does not parse');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw invalid('JSON chunk is not a glTF object');
+  }
+  if (parsed.asset?.version !== '2.0') throw invalid('asset.version must be "2.0"');
+  if ((parsed.buffers !== undefined && !Array.isArray(parsed.buffers))
+    || (parsed.images !== undefined && !Array.isArray(parsed.images))) {
+    throw invalid('buffers/images must be arrays');
+  }
+  // Self-contained only: external buffer/image references would break
+  // when Godot imports the archive on the user's device, because the
+  // referenced files are not part of the project. Embedded (no uri)
+  // and data: URIs are fine.
+  const external = (entries?: Array<{ uri?: unknown }>) =>
+    (entries ?? []).some(entry => typeof entry?.uri === 'string' && entry.uri !== '' && !entry.uri.startsWith('data:'));
+  if (external(parsed.buffers) || external(parsed.images)) {
+    throw invalid('GLB must be self-contained; external buffer/image URIs are not supported');
+  }
+  const declaredExtensions = [
+    ...(Array.isArray(parsed.extensionsRequired) ? parsed.extensionsRequired : []),
+    ...(Array.isArray(parsed.extensionsUsed) ? parsed.extensionsUsed : []),
+  ].filter((entry): entry is string => typeof entry === 'string');
+  const unsupportedExtension = declaredExtensions.find(entry =>
+    UNSUPPORTED_GLB_EXTENSIONS.has(entry) || /draco|meshopt|basisu/i.test(entry));
+  if (unsupportedExtension) {
+    throw invalid(`extension ${unsupportedExtension} is not supported in Maker Phase 1 (no Draco/Meshopt/BasisU decoding); re-export the model without compression`);
+  }
+  if (Array.isArray(parsed.skins) && parsed.skins.length > 0) {
+    throw invalid('skins are not supported in Maker Phase 1 (no skeletal animation)');
+  }
+  if (Array.isArray(parsed.animations) && parsed.animations.length > 0) {
+    throw invalid('animations are not supported in Maker Phase 1 (no skeletal animation)');
+  }
+  if (!Array.isArray(parsed.meshes) || parsed.meshes.length === 0) {
+    throw invalid('GLB declares no meshes; there is nothing to instance');
+  }
+  if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+    throw invalid('GLB declares no scenes; there is nothing to instance');
+  }
 }
 
 const GODOT_TEMPLATES_DIRECTORY = path.join(fileURLToPath(new URL('./', import.meta.url)), 'godot-templates');
@@ -222,7 +276,9 @@ async function inspectGodotAsset(sourcePath: unknown): Promise<{ path: string; s
   const info = await lstat(resolved);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Asset source must be a regular, non-symlink file');
   if (info.size < 12 || info.size > MAX_ASSET_BYTES) throw new Error('Asset must be between 12 bytes and 32 MiB');
-  if (!await assetFileMatches(kind, resolved, info.size)) {
+  if (kind === 'glb') {
+    await inspectGlbContainer(resolved, info.size);
+  } else if (!assetSignatureMatches(kind, await readAssetRange(resolved, 16))) {
     throw new Error('Asset file signature does not match its extension: ' + path.basename(resolved));
   }
   return { path: resolved, size: info.size, kind, hash: await fileHash(resolved) };
@@ -862,7 +918,9 @@ function sceneShaderPath(value: unknown, label: string): string {
 const MODEL_EXTENSIONS = new Set(['.glb']);
 
 function sceneModelPath(value: unknown, label: string): string {
-  const relative = cleanRelativePath(value);
+  // Godot's own res:// spelling is accepted and normalized away.
+  const relative = cleanRelativePath(
+    typeof value === 'string' ? value.trim().replace(/^res:\/\//, '') : value);
   if (!MODEL_EXTENSIONS.has(path.extname(relative).toLowerCase())) {
     throw new Error(`${label} must reference a supported model file`);
   }
@@ -3407,6 +3465,19 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
     assertProjectId(args.id);
     const gate = godotGate(args, args.id);
     const inspected = await inspectGodotAsset(args.sourcePath);
+    // A declared sha256 binds the import to the exact approved bytes:
+    // a different file at sourcePath fails hard before any mutation.
+    if (args.sha256 !== undefined) {
+      if (typeof args.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(args.sha256)) {
+        throw new Error('Asset sha256 must be 64 hex characters');
+      }
+      if (args.sha256.toLowerCase() !== inspected.hash.toLowerCase()) {
+        throw new Error(
+          'Asset sha256 mismatch for ' + path.basename(inspected.path)
+          + ': expected ' + args.sha256.toLowerCase() + ', actual ' + inspected.hash.toLowerCase(),
+        );
+      }
+    }
     const targetPath = cleanRelativePath(args.targetPath);
     if (ASSET_KINDS[path.extname(targetPath).toLowerCase()] !== inspected.kind) {
       throw new Error('Asset targetPath extension must match the source asset type');
@@ -3428,6 +3499,7 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
             kind: current.kind,
             size: current.size,
             hash: current.hash,
+            sha256: current.hash,
             note: 'Asset copied and signature/container-checked. Godot generates import metadata when the project is opened in the editor.',
             execution: { planId: gate.planId, taskId: gate.taskId, planRevision: gate.planRevision, projectRevision: revision },
           };
@@ -3919,7 +3991,13 @@ export async function dispatchGodotTool(name: string, args: Record<string, unkno
           const android = { presetPresent: Boolean(presetFile), presets: androidPresets };
           for (const file of allFiles) {
             const kind = ASSET_KINDS[path.extname(file.path).toLowerCase()];
-            if (kind && !await assetFileMatches(kind, path.join(directory, file.path), file.size)) {
+            if (kind === 'glb') {
+              try {
+                await inspectGlbContainer(path.join(directory, file.path), file.size);
+              } catch (error) {
+                errors.push((error as Error).message + ' (' + file.path + ')');
+              }
+            } else if (kind && !assetSignatureMatches(kind, await readAssetRange(path.join(directory, file.path), 16))) {
               errors.push('Asset file signature does not match its extension: ' + file.path);
             }
             if (file.path.endsWith('.import')) {

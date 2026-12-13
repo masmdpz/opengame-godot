@@ -30,7 +30,7 @@ const briefSchema = {
     projectId,
     engine: { type: 'string', enum: ['godot', 'web', 'html5', 'godot-2d', 'godot-3d'] },
     subtype: { type: 'string', enum: ['2d', '3d', 'web', 'godot', 'godot-2d', 'godot-3d', 'html5'] },
-    prompt: { type: 'string', minLength: 1, maxLength: 8000 },
+    prompt: { type: 'string', minLength: 1, maxLength: 100000 },
     referenceImage: { type: ['string', 'null'], description: 'Must be null in Maker Phase 1; a non-null value is rejected with UNSUPPORTED before any execution.' },
     summary: { type: 'string', maxLength: 2000 },
     title: { type: 'string', maxLength: 200 },

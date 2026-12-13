@@ -591,8 +591,17 @@ export keep their own bounds.
 Asset formats: PNG / JPEG / WebP / WAV / Ogg / **GLB only**.
 `.gltf` / `.obj` / `.fbx` are rejected; a GLB must be self-contained
 (magic `glTF`, version 2, declared length equal to file size — any
-external `.bin` or texture fails). Imported-model children are not
-editable and scripts cannot attach to `ImportedModel3D`.
+external `.bin` or texture fails), declare meshes and scenes, and must
+not use Draco/Meshopt/BasisU compression extensions or carry
+skins/animations. An asset may declare `sha256` (64 hex) to bind the
+import to the exact source bytes; a mismatch fails the import.
+Duplicate asset `targetPath` values and `ImportedModel3D` nodes whose
+`model` matches no imported asset target or written file are rejected
+by the planner. A sceneless Godot 3D brief with GLB assets instances
+them in the synthesized scaffold scene (capped at 64 models, scene
+≤ 200 nodes); GLB assets on web/2D briefs produce an explicit plan
+warning instead of being silently dropped. Imported-model children
+are not editable and scripts cannot attach to `ImportedModel3D`.
 
 **`UNSUPPORTED` in Phase 1** (planner + adapter):
 reference images (`referenceImage` non-null → 400); skeletal animation
