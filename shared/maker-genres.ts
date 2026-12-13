@@ -792,8 +792,9 @@ func _build_hud() -> void:
     add_child(layer)
     objective_label = Label.new()
     objective_label.position = Vector2(24, 14)
-    objective_label.size = Vector2(900, 30)
-    objective_label.add_theme_font_size_override("font_size", 21)
+    objective_label.size = Vector2(1140, 30)
+    objective_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+    objective_label.add_theme_font_size_override("font_size", 18)
     objective_label.text = GENRE_TITLE + " — " + GENRE_OBJECTIVE
     layer.add_child(objective_label)
     hud_label = Label.new()
