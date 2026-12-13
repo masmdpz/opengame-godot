@@ -71,6 +71,10 @@ import {
   SCAFFOLD_UNIT_RIG_GD,
   SCAFFOLD_2D_COIN_GD, SCAFFOLD_EXPLORER_MAIN_GD, SCAFFOLD_MINIMAP_GD, SCAFFOLD_ORB_GD, SCAFFOLD_2D_ENEMY_GD, SCAFFOLD_2D_MAIN_GD, SCAFFOLD_2D_PLAYER_GD,
 } from './maker-scaffold.ts';
+import {
+  detectMakerGenre, GENRE_INFO, GENRE_MAIN_GD, GENRE_TO_WEB, genreStatusLines,
+  type GenreDetection,
+} from './maker-genres.ts';
 
 export { MAKER_APPROVED_BY };
 
@@ -749,7 +753,8 @@ function synthesizeGodotScaffold(
   notes: string[] = [],
 ): { scenes: NormalizedScene[]; files: MakerFileInput[]; warnings: string[] } {
   const features = detectScaffoldFeatures(brief);
-  const taskMapping = mapPreviewTasks(brief.tasks);
+  const genreDetection = features.moba ? null : detectMakerGenre(brief);
+  const taskMapping = mapPreviewTasks(brief.tasks, genreDetection?.genre ?? null);
   const warnings: string[] = [];
   if (taskMapping.mapped.length > 0) {
     warnings.push(
@@ -769,6 +774,11 @@ function synthesizeGodotScaffold(
   // README-MAKER.md so nothing the brief asked for disappears silently.
   const noteLines = notes.map((note) => `- ${note}`).join('\n');
   const notesSection = `\n## Maker feature notes (implemented / degraded)\n${noteLines || '- (none)'}\n`;
+  if (genreDetection) {
+    return synthesizeGenreScaffold(brief, subtype, features, genreDetection, {
+      warnings, taskLines, mappedLines, unmappedLines, notesSection,
+    });
+  }
   if (subtype !== '3d') {
     // Playable 2D core within the node types the structured 2D builder
     // actually supports (no Label/CanvasLayer; the HUD is runtime-created
@@ -1063,6 +1073,116 @@ function synthesizeGodotScaffold(
   };
 }
 
+
+/**
+ * Genre playable core for briefs that name a genre (platformer,
+ * shooter, racing, RPG, puzzle, survival, tower defense, runner,
+ * fighting, sports, plus honestly degraded neighbours). The authored
+ * scene stays tiny; scripts/main.gd builds the genre world, enemies or
+ * obstacles, HUD and touch controls at runtime. Genre cores are 3D
+ * (side-view where the genre reads that way): a 2D brief naming a genre
+ * gets the 3D genre core with the dimension change labeled, never a
+ * silent substitution and never an error.
+ */
+function synthesizeGenreScaffold(
+  brief: MakerBriefInput,
+  subtype: MakerSubtype,
+  features: ReturnType<typeof detectScaffoldFeatures>,
+  detection: GenreDetection,
+  context: {
+    warnings: string[];
+    taskLines: string;
+    mappedLines: string;
+    unmappedLines: string;
+    notesSection: string;
+  },
+): { scenes: NormalizedScene[]; files: MakerFileInput[]; warnings: string[] } {
+  const info = GENRE_INFO[detection.genre];
+  const warnings = [...context.warnings, ...genreStatusLines(detection)];
+  if (subtype !== '3d') {
+    warnings.push(
+      `Genre dimension degraded (labeled): the brief asked for a 2D ${info.label} game; the Maker ${info.label} core is a 3D (side-view where applicable) playable core, so a 3D scene was generated instead of a 2D scene.`,
+    );
+  }
+  const groundColors: Record<string, [number, number, number, number]> = {
+    platformer: [0.16, 0.38, 0.2, 1],
+    shooter: [0.32, 0.3, 0.28, 1],
+    racing: [0.14, 0.42, 0.18, 1],
+    rpg: [0.2, 0.45, 0.22, 1],
+    puzzle: [0.22, 0.26, 0.34, 1],
+    survival: [0.24, 0.3, 0.2, 1],
+    'tower-defense': [0.2, 0.44, 0.24, 1],
+    runner: [0.16, 0.2, 0.3, 1],
+    fighting: [0.4, 0.32, 0.24, 1],
+    sports: [0.15, 0.48, 0.22, 1],
+  };
+  const nodes: MakerNodeInput[] = [
+    { name: 'Sun', type: 'DirectionalLight3D', rotation: [-0.9, -0.6, 0], shadowEnabled: true },
+    {
+      name: 'Ground', type: 'MeshInstance3D', position: [0, -0.1, 0],
+      mesh: { kind: 'plane', size: [180, 180] },
+      material: { albedoColor: groundColors[detection.genre], roughness: 1 },
+    },
+    {
+      name: 'Environment', type: 'WorldEnvironment',
+      environment: {
+        sky: {
+          skyTopColor: [0.25, 0.5, 0.9, 1], skyHorizonColor: [0.75, 0.85, 0.95, 1],
+          groundBottomColor: [0.12, 0.2, 0.14, 1], groundHorizonColor: [0.6, 0.7, 0.65, 1],
+        },
+        ambientEnergy: 0.4,
+        fogEnabled: true, fogLightColor: [0.75, 0.85, 0.95, 1], fogDensity: 0.0012,
+        adjustmentEnabled: true, adjustmentSaturation: 1.1, adjustmentContrast: 1.04,
+      },
+    },
+    { name: 'Hero', type: 'CharacterBody3D', position: [0, 0, 0] },
+    {
+      name: 'Visual', type: 'MeshInstance3D', parent: 'Hero', position: [0, 0.9, 0],
+      mesh: { kind: 'capsule', radius: 0.55, height: 1.9 },
+      material: { albedoColor: [0.1, 0.85, 0.75, 1] },
+    },
+    {
+      name: 'Collision', type: 'CollisionShape3D', parent: 'Hero', position: [0, 0.9, 0],
+      shape: { kind: 'capsule', radius: 0.55, height: 1.9 },
+    },
+    { name: 'Label', type: 'Label3D', parent: 'Hero', position: [0, 2.4, 0], text: 'HERO' },
+    { name: 'Camera', type: 'Camera3D', position: [0, 18, 24], rotation: [-0.7, 0, 0], current: true, fov: 55 },
+    { name: 'Hud', type: 'CanvasLayer' },
+  ];
+  if (features.multiplayer) addNetNodes(nodes);
+  const escapeGd = (value: string) => value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const mainGd = GENRE_MAIN_GD
+    .replaceAll('__MAKER_GENRE_TITLE__', escapeGd(info.label))
+    .replaceAll('__MAKER_GENRE_OBJECTIVE__', escapeGd(info.objective))
+    .replaceAll('__MAKER_GENRE_CONTROLS__', escapeGd(info.controls))
+    .replaceAll('__MAKER_ACTION_LABEL__', escapeGd(info.actionLabel))
+    .replaceAll('__MAKER_SECONDARY_LABEL__', escapeGd(info.secondaryLabel))
+    .replaceAll('__MAKER_GENRE__', detection.genre)
+    .replaceAll('__MAKER_SKELETAL__', features.skeletal && detection.genre !== 'racing' ? 'true' : 'false');
+  const degradedLine = detection.degraded
+    ? `\n> Genre degraded (labeled): this brief asked for '${detection.requestedLabel}'. Maker does not implement that as its own core yet, so the nearest playable core (${info.label}) was generated. This is not a ${detection.requestedLabel} game.\n`
+    : '';
+  const dimensionLine = subtype !== '3d'
+    ? `\n> Dimension degraded (labeled): the brief asked for 2D; the ${info.label} core is 3D (side-view where applicable), so the generated scene is 3D.\n`
+    : '';
+  return {
+    scenes: [{
+      name: 'Main', scenePath: 'main.tscn', rootName: 'Main', rootType: 'Node3D',
+      rootScript: 'scripts/main.gd', nodes, nodeCount: nodes.length,
+    }],
+    files: [
+      { path: 'scripts/main.gd', content: mainGd },
+      { path: 'scripts/unit_rig.gd', content: SCAFFOLD_UNIT_RIG_GD },
+      ...(features.multiplayer ? [{ path: 'scripts/net_session.gd', content: SCAFFOLD_NET_SESSION_GD }] : []),
+      {
+        path: 'README-MAKER.md',
+        content: `# ${brief.title || 'Maker Game'}\n\nPlayable ${info.label} core generated from the Maker brief. Open main.tscn in Godot 4 and run the project.\n${degradedLine}${dimensionLine}\nObjective: ${info.objective}\n\nControls: ${info.controls} Menu first, Esc/P or the II button pauses. Settings and career progress save locally. This ZIP is a Godot project archive, not an installable APK or .exe.\n\n## Implemented systems\n${info.systems.map((system) => `- ${system}`).join('\n')}\n- main menu, HUD, touch controls, pause, result screen and career save\n\nThis is a playable core with primitive visuals, not a finished game.\n\n## Brief\n${brief.prompt}\n\n## Preview tasks\n${context.taskLines || '- (none)'}\n\n## Preview tasks mapped to implemented systems\n${context.mappedLines || '- (none)'}\n\n## Preview tasks not implemented yet\n${context.unmappedLines || '- (none)'}\n${context.notesSection}`,
+      },
+    ],
+    warnings,
+  };
+}
+
 /**
  * LAN multiplayer nodes for the 3D scaffold: the ENet session script,
  * a MultiplayerSpawner that replicates peer avatars under the scene
@@ -1139,13 +1259,20 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     || brief.files?.some((file) => typeof file.content === 'string')
     || (typeof brief.templateId === 'string' && brief.templateId.trim()));
   const scaffoldFeatures = detectScaffoldFeatures(brief);
+  const genreDetection = engine === 'godot' && !scaffoldFeatures.moba
+    ? detectMakerGenre(brief)
+    : null;
   const notes: string[] = [];
   const extraFiles: MakerFileInput[] = [];
   if (hasReferenceImage(brief)) {
     notes.push('Reference image received but not used for generation yet (Maker Phase 2): the game was generated from the text brief only. The image was accepted and recorded here instead of being silently discarded.');
   }
   if (scaffoldFeatures.skeletal) {
-    if (engine === 'godot' && subtype === '3d' && !hasStructuredContent) {
+    if (engine === 'godot' && !hasStructuredContent && genreDetection) {
+      notes.push(genreDetection.genre === 'racing'
+        ? 'Skeletal animation degraded (labeled): the racing core drives a car, so no humanoid Skeleton3D rig is attached; scripts/unit_rig.gd is still included for reuse.'
+        : `Skeletal animation implemented: the ${GENRE_INFO[genreDetection.genre].label} player carries a procedural Skeleton3D rig (hips/spine/head, upper/forearm, upper/lower leg) with BoneAttachment3D body parts and an AnimationPlayer library (idle/run/attack/skill/death) driven by gameplay state.`);
+    } else if (engine === 'godot' && subtype === '3d' && !hasStructuredContent) {
       notes.push('Skeletal animation implemented: hero, bots, minions and the jungle unit carry a procedural Skeleton3D rig (hips/spine/head, upper/forearm, upper/lower leg) with BoneAttachment3D body parts and an AnimationPlayer library (idle/run/attack/skill/death) driven by gameplay state.');
     } else if (engine === 'godot' && subtype === '3d') {
       notes.push('Skeletal animation supported: Skeleton3D, BoneAttachment3D, AnimationPlayer and AnimationTree nodes are accepted by the scene builder, GLB/glTF skins and animations import natively, and scripts/unit_rig.gd (procedural rig) is included for units that want it. Structured scenes are kept as authored; no rig was injected into them.');
@@ -1165,6 +1292,11 @@ export function planMakerBrief(brief: MakerBriefInput, options: MakerPlannerOpti
     } else {
       notes.push('Multiplayer requested but degraded: web games are single-player in Maker, so the game was generated as single-player. The ENet LAN scaffold is available on Godot briefs.');
     }
+  }
+  if (genreDetection && hasStructuredContent && engine === 'godot') {
+    notes.push(
+      `Genre note: the brief reads as ${GENRE_INFO[genreDetection.genre].label}, but it carries structured scenes/files, so the authored content was kept as-is and no genre core was injected. Send a prompt-only brief to get the synthesized ${GENRE_INFO[genreDetection.genre].label} core.`,
+    );
   }
   if (engine === 'godot') {
     for (const entry of dispositions) {
@@ -1260,7 +1392,7 @@ notes.push(`Prompt references model '${ref}' but the brief carries no matching a
     // must not export models nothing instances. The synthesized scaffold
     // instances them (capped) even when the brief also carries files or
     // a template, which alone would suppress scaffold synthesis.
-    const orphanGlbScaffold = subtype === '3d'
+    const orphanGlbScaffold = (subtype === '3d' || genreDetection !== null)
       && !brief.scenes?.length && !brief.entities?.length
       && importableModelAssets.length > 0;
     if (!hasStructuredContent || orphanGlbScaffold) {
@@ -1383,7 +1515,7 @@ notes.push(`Prompt references model '${ref}' but the brief carries no matching a
         node.model = model;
       }
     }
-    if (subtype === '3d' && !orphanGlbScaffold) {
+    if ((subtype === '3d' || genreDetection !== null) && !orphanGlbScaffold) {
       for (const asset of importableModelAssets) {
         const targetPath = normalizeProjectPath(asset.targetPath);
         if (!referencedModels.has(targetPath)) {
@@ -1406,24 +1538,33 @@ notes.push(`Prompt references model '${ref}' but the brief carries no matching a
         });
       }
     }
-  } else {
-    if (brief.genre !== undefined && !(gameGenres as readonly string[]).includes(brief.genre)) {
-      return fail('INVALID_ARGUMENT', `Unknown web game genre '${brief.genre}'.`, {
-        genre: brief.genre,
-        supported: [...gameGenres],
-      });
+  }
+  // Web genre/style/setting: an unrecognized value degrades with a
+  // labeled warning instead of failing the brief. A recognized Maker
+  // genre (rpg, puzzle, survival, ...) maps to the nearest web genre.
+  let webGenre = brief.genre;
+  let webStyle = brief.style;
+  let webSetting = brief.setting;
+  if (engine === 'web') {
+    if (webGenre !== undefined && !(gameGenres as readonly string[]).includes(webGenre)) {
+      const detection = detectMakerGenre(brief);
+      const mapped = detection ? GENRE_TO_WEB[detection.genre] : 'casual';
+      warnings.push(
+        `Web genre degraded (labeled): '${webGenre}' is not a web Game Studio genre (${gameGenres.join(', ')}); the nearest web genre '${mapped}' was used instead. The Godot Maker path implements more genre cores.`,
+      );
+      webGenre = mapped;
     }
-    if (brief.style !== undefined && !(gameStyles as readonly string[]).includes(brief.style)) {
-      return fail('INVALID_ARGUMENT', `Unknown web game style '${brief.style}'.`, {
-        style: brief.style,
-        supported: [...gameStyles],
-      });
+    if (webStyle !== undefined && !(gameStyles as readonly string[]).includes(webStyle)) {
+      warnings.push(
+        `Web style degraded (labeled): '${webStyle}' is not a supported web style (${gameStyles.join(', ')}); the style was omitted instead of failing the brief.`,
+      );
+      webStyle = undefined;
     }
-    if (brief.setting !== undefined && !(gameSettings as readonly string[]).includes(brief.setting)) {
-      return fail('INVALID_ARGUMENT', `Unknown web game setting '${brief.setting}'.`, {
-        setting: brief.setting,
-        supported: [...gameSettings],
-      });
+    if (webSetting !== undefined && !(gameSettings as readonly string[]).includes(webSetting)) {
+      warnings.push(
+        `Web setting degraded (labeled): '${webSetting}' is not a supported web setting (${gameSettings.join(', ')}); the setting was omitted instead of failing the brief.`,
+      );
+      webSetting = undefined;
     }
   }
 
@@ -1436,6 +1577,10 @@ notes.push(`Prompt references model '${ref}' but the brief carries no matching a
       const format = extensionOf(label).slice(1).toUpperCase() || 'Model';
       if (engine === 'web') {
         warnings.push(`${format} asset '${label}' is not imported or instanced: web games do not use Godot model assets in Maker.`);
+      } else if (isImportableAsset(asset) && genreDetection !== null) {
+        // Genre cores generate a 3D scene even for 2D briefs, and the
+        // orphan-GLB path above instances the model there.
+        continue;
       } else if (isImportableAsset(asset)) {
         warnings.push(`${format} asset '${label}' is imported but not instanced: ImportedModel3D models require a Godot 3D scene, and this brief is 2D.`);
       } else {
@@ -1614,7 +1759,7 @@ notes.push(`Prompt references model '${ref}' but the brief carries no matching a
     }
     scenes.forEach((scene, index) => {
       const taskId = scenes.length === 1 ? 'build_scene' : `build_scene_${index + 1}`;
-      steps.push(stepForTask(taskId, subtype === '3d' ? 'motion_godot_build_scene_3d' : 'motion_godot_build_scene', {
+      steps.push(stepForTask(taskId, MAKER_GODOT_3D_ROOT_TYPES.has(scene.rootType) ? 'motion_godot_build_scene_3d' : 'motion_godot_build_scene', {
         id: brief.projectId,
         scenePath: scene.scenePath,
         rootName: scene.rootName,
@@ -1665,9 +1810,9 @@ notes.push(`Prompt references model '${ref}' but the brief carries no matching a
       args: {
         prompt: brief.prompt,
         multiplayer: false,
-        ...(brief.genre !== undefined ? { genre: brief.genre } : {}),
-        ...(brief.style !== undefined ? { style: brief.style } : {}),
-        ...(brief.setting !== undefined ? { setting: brief.setting } : {}),
+        ...(webGenre !== undefined ? { genre: webGenre } : {}),
+        ...(webStyle !== undefined ? { style: webStyle } : {}),
+        ...(webSetting !== undefined ? { setting: webSetting } : {}),
         ...(brief.orientation !== undefined ? { orientation: brief.orientation } : {}),
         ...gateFor('create_game', false),
       },

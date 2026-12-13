@@ -93,7 +93,19 @@ export function detectScaffoldFeatures(brief: ScaffoldBriefLike): ScaffoldFeatur
  * A preview task matching none of these is reported as unmapped: the plan
  * must not claim it executed a task it only listed in the README.
  */
-const TASK_SYSTEMS: Array<{ system: string; pattern: RegExp }> = [
+const TASK_SYSTEMS: Array<{ system: string; pattern: RegExp; genres?: string[] }> = [
+  // Genre-core systems first, scoped to their genre so a task is only
+  // claimed when the generated core actually implements it.
+  { system: 'platformer jump, coins and goal flag', pattern: /(lompat|jump|double jump|platform|bendera|flag|koin|coin)/, genres: ['platformer'] },
+  { system: 'shooter fire, reload and armed enemies', pattern: /(tembak|shoot|reload|peluru|ammo|sniper|senjata|weapon)/, genres: ['shooter'] },
+  { system: 'racing checkpoints, laps and rival AI', pattern: /(checkpoint|lap|balap|race|drift|sirkuit|mobil|car)/, genres: ['racing'] },
+  { system: 'RPG quest, NPC dialog, XP and levels', pattern: /(quest|npc|dialog|xp|level|gold|potion|slime|desa|village)/, genres: ['rpg'] },
+  { system: 'puzzle crate pushing and target pads', pattern: /(kotak|crate|box|alas|pad|sokoban|dorong|push)/, genres: ['puzzle'] },
+  { system: 'survival waves, base core and supplies', pattern: /(gelombang|wave|zombie|suplai|supply|inti|core|bertahan|survive)/, genres: ['survival'] },
+  { system: 'tower defense build pads, turrets and waves', pattern: /(turret|menara|tower|bangun|build|upgrade|gelombang|wave|markas|base)/, genres: ['tower-defense'] },
+  { system: 'runner lanes, jump/slide and obstacles', pattern: /(jalur|lane|rintangan|obstacle|merunduk|slide|jarak|distance|koin|coin)/, genres: ['runner'] },
+  { system: 'fighting rounds, light/heavy attacks and block', pattern: /(ronde|round|pukul|punch|block|tangkis|ko\b|duel|lawan)/, genres: ['fighting'] },
+  { system: 'sports dribbling, kicking and goalkeeper AI', pattern: /(gol|goal|tendang|kick|kiper|goalkeeper|bola|ball|gawang)/, genres: ['sports'] },
   { system: 'skeletal animation rig', pattern: /(skeletal|skeleton|rig|animasi|animation)/ },
   { system: 'LAN multiplayer session', pattern: /(multiplayer|multi-player|enet|lan\b|online|jaringan|dedicated server|lobby|room)/ },
   { system: 'menu, hero select, pause and settings', pattern: /(menu|pilih hero|hero select|pause|pengaturan|settings|loading|layar hasil|result screen|simpan|save|progres)/ },
@@ -120,9 +132,14 @@ export type PreviewTaskMapping = {
   unmapped: string[];
 };
 
-/** Map each preview task to an implemented scaffold system, or report it. */
+/**
+ * Map each preview task to an implemented scaffold system, or report it.
+ * Genre-scoped systems only match when `genre` is that genre core, so a
+ * MOBA brief never claims a racing checkpoint task as executed.
+ */
 export function mapPreviewTasks(
   tasks: Array<{ id?: string; title?: string; kind?: string }> | undefined,
+  genre?: string | null,
 ): PreviewTaskMapping {
   const mapped: PreviewTaskMapping['mapped'] = [];
   const unmapped: string[] = [];
@@ -130,7 +147,8 @@ export function mapPreviewTasks(
     const title = (task.title ?? task.id ?? '').trim();
     if (!title) continue;
     const haystack = `${title} ${task.kind ?? ''}`.toLowerCase();
-    const hit = TASK_SYSTEMS.find((entry) => entry.pattern.test(haystack));
+    const hit = TASK_SYSTEMS.find((entry) => entry.pattern.test(haystack)
+      && (!entry.genres || (genre != null && entry.genres.includes(genre))));
     if (hit) mapped.push({ title, system: hit.system });
     else unmapped.push(title);
   }
