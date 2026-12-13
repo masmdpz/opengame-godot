@@ -1,6 +1,8 @@
 # Build a per-game Android debug APK from a Maker Godot project ZIP.
-# Manual dispatch only. The ZIP URL must be reachable by the runner and
-# its SHA-256 must match the input; the export preset is generated per
+# Manual dispatch only. The ZIP URL is either a public HTTPS URL or a
+# GitHub release-asset API URL uploaded by the OASIS backend (downloaded
+# here with the workflow token, so the phone backend needs no public
+# URL); its SHA-256 must match the input. The export preset is generated per
 # game (package name / app name / version). Debug signing: installable
 # for testing, not a Play Store release build.
 name: Build Game APK (Maker)
@@ -50,8 +52,14 @@ jobs:
         env:
           ZIP_URL: ${{ inputs.project-zip-url }}
           ZIP_SHA: ${{ inputs.project-sha256 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fL "$ZIP_URL" -o game.zip
+          case "$ZIP_URL" in
+            https://api.github.com/*)
+              curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$ZIP_URL" -o game.zip ;;
+            *)
+              curl -fL "$ZIP_URL" -o game.zip ;;
+          esac
           if [ -n "$ZIP_SHA" ]; then echo "$ZIP_SHA  game.zip" | sha256sum -c -; fi
           mkdir -p game-src && unzip -q game.zip -d game-src
           PROJECT_FILE="$(find game-src -name project.godot | head -1)"

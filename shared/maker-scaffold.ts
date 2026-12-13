@@ -166,7 +166,7 @@ export function scaffoldSystemList(features: ScaffoldFeatures): string[] {
     'touch controls: left-half virtual joystick, attack/skill/ultimate/spell/shop buttons with hold-to-aim range rings, camera follow with pan and minimap tap, live minimap, HUD with HP/mana/cooldowns/gold/score/timer/kill feed/respawn countdown, health bars, damage numbers, skill/hit VFX, procedural SFX and looping music',
     'result screen with score, K/D/A and career record, plus play-again',
   ];
-  if (features.multiplayer) systems.push('ENet client-server multiplayer: dedicated headless server mode (--server), lobby rooms with ready/start and quick match, server-authoritative player-hero state (position/HP/mana/cooldown/gold/XP/level/K-D/score) with intent validation and anti-cheat rejection, snapshot replication with remote interpolation and local prediction/reconciliation, reconnect by player token; LAN/direct-IP only, no NAT traversal or matchmaking service, and local bots/minions/structures are not replicated');
+  if (features.multiplayer) systems.push('ENet client-server multiplayer: dedicated headless server mode (--server), lobby rooms with ready/start and quick match, server-authoritative player-hero state (position/HP/mana/cooldown/gold/XP/level/K-D/score) with intent validation and anti-cheat rejection, snapshot replication with remote interpolation and local prediction/reconciliation, reconnect by player token; plus oasis-ws transport (--transport=oasis-ws --join=<ip> --port=<port>) joining the OASIS backend Node server (protocol oasis-net-v1, JSON WebSocket, server-authoritative) for hosts without a Godot binary such as Termux on a phone; LAN/direct-IP only, no NAT traversal or matchmaking service, and local bots/minions/structures are not replicated');
   if (features.minions) systems.push('minion waves on all three lanes (melee/caster/siege, super minions while an inhibitor is down) that push, fight and scale over time');
   if (features.turrets) systems.push('turrets that target lane units before heroes, fire homing projectiles with ramping hero damage, and can be destroyed');
   if (features.bots) systems.push('5v5 roster: player plus 4 ally bots against 5 enemy bots (top/mid/bottom/support/roam) with lane farming, skill use, turret pushes behind waves, retreat/heal, support healing and NavigationAgent3D pathing with steering fallback');
@@ -393,7 +393,6 @@ func _ensure_health_bar() -> void:
     shield_mat.no_depth_test = true
     _bar_shield.material_override = shield_mat
     bar_root.add_child(_bar_shield)
-
 func _update_label() -> void:
     var label = get_node_or_null("Label")
     if label != null:
@@ -4077,6 +4076,11 @@ export const SCAFFOLD_NET_SESSION_GD = `extends Node
 ##   --server [--port=N]            dedicated headless server (no local hero)
 ##   --host [--port=N]              listen server + local player
 ##   --join=<ip> [--port=N]         client
+##   --transport=oasis-ws --join=<ip> [--port=N]
+##       client of the OASIS backend Node server (oasis-net-v1 JSON
+##       WebSocket, server-authoritative). Use this when the host has
+##       no Godot binary (e.g. OASIS backend in Termux on a phone):
+##       create the session in OASIS, then join its LAN address here.
 ## Keys: H host, J join 127.0.0.1, L leave.
 ## Lobby: create_room / join_room / quick_match / set_ready / start;
 ## the server validates every intent (cooldown, mana, range, target,
@@ -4132,6 +4136,19 @@ var _probe_duration := 20.0
 var _probe_cheat_done := false
 var _auto_start := false
 var _stats_write_accumulator := 0.0
+var _oasis_ws: WebSocketPeer = null
+var _oasis_join_sent := false
+var _oasis_welcomed := false
+var _oasis_player_id := ""
+var _oasis_team := -1
+var _oasis_players := {}
+var _oasis_targets := {}
+var _oasis_input_accumulator := 0.0
+var _oasis_ready_sent := false
+var _oasis_start_pos := Vector3.ZERO
+var _oasis_last_pos := Vector3.ZERO
+var _oasis_max_players_seen := 0
+var _oasis_states_received := 0
 
 func _ready() -> void:
     hero = get_parent().get_node_or_null("Hero") if get_parent() != null else null
@@ -4182,16 +4199,25 @@ func _ready() -> void:
             cfg.set_value("net", "token", player_token)
             cfg.save("user://maker_net.cfg")
     _probe_started_at = Time.get_ticks_msec() / 1000.0
-    if host:
+    if transport == "oasis-ws":
+        if join_address != "":
+            join_oasis_ws(join_address, port)
+        else:
+            status = "oasis-ws is client-only; create the session in the OASIS backend and pass --join=<ip> --port=<port>"
+    elif host:
         host_game(port)
     elif join_address != "":
         join_game(join_address, port)
     _update_label()
 
 func is_online() -> bool:
+    if transport == "oasis-ws":
+        return _oasis_ws != null and _oasis_ws.get_ready_state() == WebSocketPeer.STATE_OPEN
     return multiplayer.multiplayer_peer != null and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
 
 func peer_count() -> int:
+    if transport == "oasis-ws":
+        return _oasis_players.size()
     return multiplayer.get_peers().size() if is_online() else 0
 
 func host_game(port: int = DEFAULT_PORT) -> Error:
@@ -4244,6 +4270,11 @@ func join_game(address: String = "127.0.0.1", port: int = DEFAULT_PORT) -> Error
     return OK
 
 func leave_game() -> void:
+    if _oasis_ws != null:
+        _oasis_ws.close()
+        _oasis_ws = null
+        _oasis_welcomed = false
+        _oasis_join_sent = false
     if multiplayer.multiplayer_peer != null:
         multiplayer.multiplayer_peer.close()
         multiplayer.multiplayer_peer = null
@@ -4761,6 +4792,11 @@ func _unhandled_input(event: InputEvent) -> void:
                 leave_game()
 
 func _process(delta: float) -> void:
+    if transport == "oasis-ws":
+        _oasis_process(delta)
+        if _probe_mode:
+            _oasis_probe_step()
+        return
     if not is_online():
         return
     if multiplayer.is_server():
@@ -4853,6 +4889,222 @@ func _write_probe_result() -> void:
         "room": my_room, "match_running": match_running, "score": score,
         "rtt_ms": rtt_ms, "events": _probe_events,
         "players": _snapshot()["players"], "stats": net_stats(),
+    }
+    print("PROBE_RESULT ", JSON.stringify(result))
+    if _probe_out != "":
+        var file := FileAccess.open(_probe_out, FileAccess.WRITE)
+        if file != null:
+            file.store_string(JSON.stringify(result, "  "))
+            file.close()
+
+
+# --- oasis-ws transport: OASIS backend Node server (oasis-net-v1) ---
+# JSON WebSocket, server-authoritative. The backend (Termux on a phone,
+# no Godot binary) owns position/HP/mana/cooldown/score; this client
+# sends join/ready/input/action intents and renders replicated state.
+
+func join_oasis_ws(address: String, port: int) -> Error:
+    leave_game()
+    _oasis_ws = WebSocketPeer.new()
+    var url := "ws://%s:%d" % [address, port]
+    var error := _oasis_ws.connect_to_url(url)
+    if error != OK:
+        status = "oasis-ws connect failed (error %d)" % error
+        _oasis_ws = null
+        _update_label()
+        return error
+    status = "oasis-ws joining %s ..." % url
+    print("Maker net: ", status)
+    _update_label()
+    return OK
+
+func _oasis_send(msg: Dictionary) -> void:
+    if _oasis_ws != null and _oasis_ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
+        _oasis_ws.send_text(JSON.stringify(msg))
+
+func _oasis_process(delta: float) -> void:
+    if _oasis_ws == null:
+        return
+    _oasis_ws.poll()
+    var state := _oasis_ws.get_ready_state()
+    if state == WebSocketPeer.STATE_OPEN:
+        if not _oasis_join_sent:
+            _oasis_join_sent = true
+            _oasis_send({"type": "join", "name": player_name, "token": player_token, "room": _probe_room})
+        while _oasis_ws.get_available_packet_count() > 0:
+            var text := _oasis_ws.get_packet().get_string_from_utf8()
+            var msg = JSON.parse_string(text)
+            if msg is Dictionary:
+                _oasis_handle(msg)
+        # Local move intent at 20 Hz; server integrates with speed cap.
+        _oasis_input_accumulator += delta
+        if _oasis_welcomed and match_running and not _probe_mode and _oasis_input_accumulator >= 0.05:
+            _oasis_input_accumulator = 0.0
+            var input_dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+            var touch_dir: Vector2 = hero.call("touch_move_vector") if hero != null and hero.has_method("touch_move_vector") else Vector2.ZERO
+            if touch_dir.length() > 0.12:
+                input_dir = touch_dir
+            _oasis_send({"type": "input", "move": {"x": input_dir.x, "z": input_dir.y}})
+        # Interpolate remote avatars toward authoritative positions.
+        for pid in _oasis_targets.keys():
+            if String(pid) == _oasis_player_id:
+                continue
+            var avatar = get_parent().get_node_or_null("OasisAvatar_%s" % String(pid)) if get_parent() != null else null
+            if avatar != null:
+                avatar.global_position = avatar.global_position.lerp(_oasis_targets[pid], clampf(10.0 * delta, 0.0, 1.0))
+    elif state == WebSocketPeer.STATE_CLOSED:
+        _probe_events.append("oasis_closed welcomed=%s" % str(_oasis_welcomed))
+        status = "oasis-ws disconnected (offline bots still running)"
+        _oasis_ws = null
+        _oasis_welcomed = false
+        _oasis_join_sent = false
+        _update_label()
+
+func _oasis_handle(msg: Dictionary) -> void:
+    var kind := String(msg.get("type", ""))
+    if kind == "welcome":
+        _oasis_welcomed = true
+        _oasis_player_id = String(msg.get("playerId", ""))
+        _oasis_team = int(msg.get("team", -1))
+        var spawn: Dictionary = msg.get("spawn", {})
+        _oasis_start_pos = Vector3(float(spawn.get("x", 0)), float(spawn.get("y", 1)), float(spawn.get("z", 0)))
+        _oasis_last_pos = _oasis_start_pos
+        status = "oasis-ws connected (team %d, id %s)" % [_oasis_team, _oasis_player_id]
+        _probe_events.append("oasis_welcome team=%d id=%s" % [_oasis_team, _oasis_player_id])
+        if hero != null and not dedicated_server:
+            hero.global_position = _oasis_start_pos
+            hero.set("team", _oasis_team)
+            hero.set("spawn_position", _oasis_start_pos)
+        print("Maker net: ", status)
+        if msg.get("state") is Dictionary:
+            _oasis_handle(msg["state"])
+        _update_label()
+    elif kind == "state":
+        _oasis_states_received += 1
+        match_running = bool(msg.get("matchRunning", match_running))
+        var sc = msg.get("score", score)
+        if sc is Array and sc.size() >= 2:
+            score = [int(sc[0]), int(sc[1])]
+        var list: Array = msg.get("players", [])
+        _oasis_max_players_seen = maxi(_oasis_max_players_seen, list.size())
+        for entry in list:
+            if not (entry is Dictionary):
+                continue
+            var pid := String(entry.get("playerId", ""))
+            if pid == "":
+                continue
+            _oasis_players[pid] = entry
+            var pos := Vector3(float(entry.get("x", 0)), float(entry.get("y", 1)), float(entry.get("z", 0)))
+            _oasis_targets[pid] = pos
+            if pid == _oasis_player_id:
+                _oasis_last_pos = pos
+                if hero != null and not dedicated_server:
+                    hero.set("health", float(entry.get("hp", 680)))
+                    hero.set("max_health", float(entry.get("maxHp", 680)))
+                    hero.set("mana", float(entry.get("mana", 320)))
+                    hero.set("gold", int(entry.get("gold", 300)))
+                    hero.set("level", int(entry.get("level", 1)))
+                    hero.set("kills", int(entry.get("kills", 0)))
+                    hero.set("deaths", int(entry.get("deaths", 0)))
+                    if hero.global_position.distance_to(pos) > 7.0:
+                        hero.global_position = hero.global_position.lerp(pos, 0.6)
+                    if hero.has_method("_update_label"):
+                        hero.call("_update_label")
+            else:
+                _oasis_ensure_avatar(pid, entry)
+    elif kind == "event":
+        _probe_events.append("oasis_event:%s" % String(msg.get("kind", "")))
+        print("Maker net oasis event: ", msg.get("kind", ""), " ", msg.get("fromId", ""), " -> ", msg.get("toId", ""))
+    elif kind == "pong":
+        rtt_ms = (Time.get_ticks_msec() / 1000.0 - float(msg.get("t", 0))) * 1000.0
+    elif kind == "error":
+        _probe_events.append("oasis_error:%s" % String(msg.get("code", "")))
+        status = "oasis-ws error: %s" % String(msg.get("message", ""))
+
+func _oasis_ensure_avatar(pid: String, entry: Dictionary) -> void:
+    if get_parent() == null:
+        return
+    var node_name := "OasisAvatar_%s" % pid
+    var avatar = get_parent().get_node_or_null(node_name)
+    if avatar == null:
+        avatar = Node3D.new()
+        avatar.name = node_name
+        var visual := MeshInstance3D.new()
+        visual.name = "Visual"
+        var mesh := CapsuleMesh.new()
+        mesh.radius = 0.55
+        mesh.height = 1.9
+        visual.mesh = mesh
+        var material := StandardMaterial3D.new()
+        material.albedo_color = Color(0.25, 0.75, 1.0) if int(entry.get("team", 0)) == 0 else Color(1.0, 0.45, 0.3)
+        visual.material_override = material
+        visual.position = Vector3(0, 0.9, 0)
+        avatar.add_child(visual)
+        var label := Label3D.new()
+        label.name = "Label"
+        label.position = Vector3(0, 2.3, 0)
+        label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+        label.font_size = 56
+        label.pixel_size = 0.011
+        avatar.add_child(label)
+        avatar.global_position = _oasis_targets.get(pid, Vector3.ZERO)
+        get_parent().add_child(avatar)
+    avatar.visible = bool(entry.get("alive", true)) and bool(entry.get("connected", true))
+    var lbl = avatar.get_node_or_null("Label")
+    if lbl != null:
+        lbl.text = "%s HP %d Lv%d" % [String(entry.get("name", "PEER")), int(entry.get("hp", 0)), int(entry.get("level", 1))]
+
+func _oasis_probe_step() -> void:
+    var now := Time.get_ticks_msec() / 1000.0
+    var elapsed := now - _probe_started_at
+    if elapsed >= _probe_duration:
+        _oasis_write_probe_result()
+        get_tree().quit()
+        return
+    if not _oasis_welcomed:
+        return
+    if not _oasis_ready_sent:
+        _oasis_ready_sent = true
+        _oasis_send({"type": "ready", "ready": true})
+        _probe_events.append("oasis_ready_sent")
+    if now < _probe_next_action:
+        return
+    _probe_next_action = now + 0.1
+    _oasis_send({"type": "ping", "t": now})
+    # Move toward nearest enemy from replicated state (or +x when alone);
+    # the server integrates and replicates the authoritative position.
+    var dir := Vector3(1, 0, 0) if _oasis_team == 0 else Vector3(-1, 0, 0)
+    var best := 1.0e9
+    for pid in _oasis_players.keys():
+        if String(pid) == _oasis_player_id:
+            continue
+        var entry: Dictionary = _oasis_players[pid]
+        if int(entry.get("team", -1)) == _oasis_team:
+            continue
+        var target := Vector3(float(entry.get("x", 0)), 1, float(entry.get("z", 0)))
+        var dist: float = _oasis_last_pos.distance_to(target)
+        if dist < best:
+            best = dist
+            dir = target - _oasis_last_pos
+            dir.y = 0.0
+            dir = dir.normalized() if dir.length() > 0.01 else Vector3.ZERO
+    _oasis_send({"type": "input", "move": {"x": dir.x, "z": dir.z}})
+
+func _oasis_write_probe_result() -> void:
+    var plist: Array = []
+    for pid in _oasis_players.keys():
+        plist.append(_oasis_players[pid])
+    var result := {
+        "transport": "oasis-ws", "protocol": "oasis-net-v1",
+        "player_id": _oasis_player_id, "name": player_name,
+        "team": _oasis_team, "welcomed": _oasis_welcomed,
+        "match_running": match_running, "score": score,
+        "rtt_ms": rtt_ms, "events": _probe_events,
+        "players": plist, "max_players_seen": _oasis_max_players_seen,
+        "states_received": _oasis_states_received,
+        "start_pos": [_oasis_start_pos.x, _oasis_start_pos.y, _oasis_start_pos.z],
+        "last_pos": [_oasis_last_pos.x, _oasis_last_pos.y, _oasis_last_pos.z],
+        "moved_distance": _oasis_start_pos.distance_to(_oasis_last_pos),
     }
     print("PROBE_RESULT ", JSON.stringify(result))
     if _probe_out != "":

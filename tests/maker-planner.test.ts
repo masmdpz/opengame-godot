@@ -432,7 +432,11 @@ test('multiplayer MOBA brief plans the ENet LAN scaffold with spawner nodes', ()
   const net = files.find((file) => file.path === 'scripts/net_session.gd');
   assert.ok(net, 'net_session.gd is generated');
   for (const needle of ['ENetMultiplayerPeer', 'create_server', 'create_client',
-    'peer_connected', 'peer_disconnected', 'MultiplayerSynchronizer', 'spawn_function']) {
+    'peer_connected', 'peer_disconnected', 'MultiplayerSynchronizer', 'spawn_function',
+    // oasis-ws: client for the OASIS backend Node server (oasis-net-v1),
+    // for hosts without a Godot binary (Termux on a phone).
+    'oasis-ws', 'oasis-net-v1', 'WebSocketPeer', 'join_oasis_ws',
+    '"type": "join"', '"type": "input"', 'oasis_welcome']) {
     assert.ok(net.content.includes(needle), `net session contains ${needle}`);
   }
   assert.ok(result.plan.warnings.some((warning) =>
