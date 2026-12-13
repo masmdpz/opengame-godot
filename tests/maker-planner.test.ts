@@ -499,6 +499,10 @@ test('MOBA scaffold executes preview tasks as real gameplay systems', () => {
   assert.match(files.get('scripts/minion.gd') ?? '', /func setup/);
   assert.match(files.get('scripts/minimap.gd') ?? '', /combat_units/);
   assert.match(files.get('scripts/hero.gd') ?? '', /touch_move_vector/);
+  assert.equal(byName.get('Environment')?.type, 'WorldEnvironment');
+  assert.ok(nodes.some((node) => node.name === 'Tree1Foliage'), 'jungle decoration present');
+  assert.ok(nodes.some((node) => node.name === 'Crystal' && node.parent === 'EnemyBase'), 'base crystal present');
+  assert.ok(nodes.length <= 136, `scene leaves room for 64 GLB instances (${nodes.length} nodes)`);
   // Mapped tasks are reported with their system; unmapped tasks are named
   // as not executed instead of being silently claimed.
   assert.ok(plan.warnings.some((warning) => warning.includes("'Minion wave pushes the mid lane' -> minion waves")));

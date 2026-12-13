@@ -140,6 +140,7 @@ func _update_label() -> void:
     if label != null:
         label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
         label.font_size = 64
+        label.pixel_size = 0.02
         label.text = "%s %d/%d" % [display_name, int(ceil(health)), int(max_health)]
 `;
 
@@ -780,6 +781,7 @@ func _update_label() -> void:
     if label != null:
         label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
         label.font_size = 64
+        label.pixel_size = 0.02
         label.text = "%s %d/%d" % [display_name, int(ceil(health)), int(max_health)]
 `;
 
@@ -833,11 +835,17 @@ func take_damage(amount: float, attacker = null) -> void:
         return
     _update_label()
 
+func _process(delta: float) -> void:
+    var crystal = get_node_or_null("Crystal")
+    if crystal != null:
+        crystal.rotate_y(1.2 * delta)
+
 func _update_label() -> void:
     var label = get_node_or_null("Label")
     if label != null:
         label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
         label.font_size = 72
+        label.pixel_size = 0.02
         var suffix := " (protected)" if is_protected() else ""
         label.text = "%s %d/%d%s" % [display_name, int(ceil(health)), int(max_health), suffix]
 `;
@@ -879,6 +887,21 @@ func _ready() -> void:
     _wire_button("Hud/SkillQButton", "_skill_q")
     _wire_button("Hud/SkillEButton", "_skill_e")
     _wire_button("Hud/ShopButton", "_buy_item")
+    if health_bar != null:
+        var fill := StyleBoxFlat.new()
+        fill.bg_color = Color(0.15, 0.85, 0.35)
+        fill.corner_radius_top_left = 4
+        fill.corner_radius_top_right = 4
+        fill.corner_radius_bottom_left = 4
+        fill.corner_radius_bottom_right = 4
+        var background := StyleBoxFlat.new()
+        background.bg_color = Color(0.08, 0.1, 0.1, 0.8)
+        background.corner_radius_top_left = 4
+        background.corner_radius_top_right = 4
+        background.corner_radius_bottom_left = 4
+        background.corner_radius_bottom_right = 4
+        health_bar.add_theme_stylebox_override("fill", fill)
+        health_bar.add_theme_stylebox_override("background", background)
     if objective_label != null:
         objective_label.text = "Objective: destroy an enemy turret, then the enemy base."
     print("Maker scaffold ready. WASD move, Space attack, Q skill, E heal, B shop.")

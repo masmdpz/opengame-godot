@@ -791,14 +791,59 @@ function synthesizeGodotScaffold(
   }
   const nodes: MakerNodeInput[] = [
     { name: 'Sun', type: 'DirectionalLight3D', rotation: [-0.9, -0.6, 0], shadowEnabled: true },
-    { name: 'Ground', type: 'MeshInstance3D', position: [0, -0.1, 0], mesh: { kind: 'plane', size: [120, 120] }, material: { albedoColor: [0.16, 0.35, 0.2, 1] } },
-    { name: 'MidLane', type: 'MeshInstance3D', position: [0, 0.02, 0], rotation: [0, Math.PI / 4, 0], mesh: { kind: 'box', size: [150, 0.08, 7] }, material: { albedoColor: [0.55, 0.5, 0.42, 1] } },
-    { name: 'TopLane', type: 'MeshInstance3D', position: [0, 0.02, -52], mesh: { kind: 'box', size: [112, 0.08, 7] }, material: { albedoColor: [0.55, 0.5, 0.42, 1] } },
-    { name: 'BottomLane', type: 'MeshInstance3D', position: [0, 0.02, 52], mesh: { kind: 'box', size: [112, 0.08, 7] }, material: { albedoColor: [0.55, 0.5, 0.42, 1] } },
-    { name: 'LeftLane', type: 'MeshInstance3D', position: [-52, 0.02, 0], mesh: { kind: 'box', size: [7, 0.08, 112] }, material: { albedoColor: [0.55, 0.5, 0.42, 1] } },
-    { name: 'RightLane', type: 'MeshInstance3D', position: [52, 0.02, 0], mesh: { kind: 'box', size: [7, 0.08, 112] }, material: { albedoColor: [0.55, 0.5, 0.42, 1] } },
+    { name: 'Ground', type: 'MeshInstance3D', position: [0, -0.1, 0], mesh: { kind: 'plane', size: [120, 120] }, material: { albedoColor: [0.1, 0.3, 0.15, 1], roughness: 1 } },
+    { name: 'MidLane', type: 'MeshInstance3D', position: [0, 0.02, 0], rotation: [0, Math.PI / 4, 0], mesh: { kind: 'box', size: [150, 0.08, 7] }, material: { albedoColor: [0.45, 0.4, 0.32, 1], roughness: 1 } },
+    { name: 'TopLane', type: 'MeshInstance3D', position: [0, 0.02, -52], mesh: { kind: 'box', size: [112, 0.08, 7] }, material: { albedoColor: [0.45, 0.4, 0.32, 1], roughness: 1 } },
+    { name: 'BottomLane', type: 'MeshInstance3D', position: [0, 0.02, 52], mesh: { kind: 'box', size: [112, 0.08, 7] }, material: { albedoColor: [0.45, 0.4, 0.32, 1], roughness: 1 } },
+    { name: 'LeftLane', type: 'MeshInstance3D', position: [-52, 0.02, 0], mesh: { kind: 'box', size: [7, 0.08, 112] }, material: { albedoColor: [0.45, 0.4, 0.32, 1], roughness: 1 } },
+    { name: 'RightLane', type: 'MeshInstance3D', position: [52, 0.02, 0], mesh: { kind: 'box', size: [7, 0.08, 112] }, material: { albedoColor: [0.45, 0.4, 0.32, 1], roughness: 1 } },
     { name: 'River', type: 'MeshInstance3D', position: [0, 0.03, 0], rotation: [0, -Math.PI / 4, 0], mesh: { kind: 'box', size: [150, 0.06, 9] }, material: { albedoColor: [0.1, 0.35, 0.65, 1] } },
+    {
+      name: 'Environment', type: 'WorldEnvironment',
+      environment: {
+        sky: {
+          skyTopColor: [0.25, 0.5, 0.9, 1], skyHorizonColor: [0.75, 0.85, 0.95, 1],
+          groundBottomColor: [0.12, 0.2, 0.14, 1], groundHorizonColor: [0.6, 0.7, 0.65, 1],
+        },
+        ambientEnergy: 0.35,
+        fogEnabled: true, fogLightColor: [0.75, 0.85, 0.95, 1], fogDensity: 0.0015,
+        adjustmentEnabled: true, adjustmentSaturation: 1.12, adjustmentContrast: 1.05,
+      },
+    },
   ];
+  // Deterministic jungle decoration between the lanes: trees and rocks so
+  // (count bounded so orphan-GLB instancing keeps its 64-model room)
+  // the arena reads as a place, not an empty plane. Positions avoid the
+  // three lanes and the river diagonal.
+  const treeSpots: Array<[number, number, number]> = [
+    [-34, -20, 1.1], [-24, -34, 0.9], [-38, -38, 1.25], [-12, -26, 0.85],
+    [14, 26, 1.0], [26, 14, 1.2], [36, 34, 0.9], [24, 38, 1.1],
+    [-26, 8, 1.0], [38, -8, 1.05],
+  ];
+  treeSpots.forEach(([x, z, scale], index) => {
+    nodes.push({
+      name: `Tree${index + 1}Trunk`, type: 'MeshInstance3D', position: [x, 1.1 * scale, z],
+      mesh: { kind: 'cylinder', topRadius: 0.32 * scale, bottomRadius: 0.45 * scale, height: 2.2 * scale },
+      material: { albedoColor: [0.4, 0.26, 0.14, 1], roughness: 0.95 },
+    });
+    nodes.push({
+      name: `Tree${index + 1}Foliage`, type: 'MeshInstance3D', position: [x, 3.1 * scale, z],
+      mesh: { kind: 'sphere', radius: 1.7 * scale, height: 3.4 * scale },
+      material: { albedoColor: [0.13, 0.42, 0.18, 1], roughness: 0.9 },
+    });
+  });
+  const rockSpots: Array<[number, number, number]> = [
+    [-18, -12, 1.2], [18, 12, 1.0], [-30, 26, 0.8], [30, -26, 0.9],
+    [-6, -18, 0.7], [6, 18, 0.75], [-40, 18, 1.0], [40, -18, 1.1],
+  ];
+  rockSpots.forEach(([x, z, scale], index) => {
+    nodes.push({
+      name: `Rock${index + 1}`, type: 'MeshInstance3D', position: [x, 0.45 * scale, z],
+      rotation: [0, index * 0.7, 0], scale: [1.3, 0.65, 1],
+      mesh: { kind: 'sphere', radius: 1.1 * scale, height: 2.2 * scale },
+      material: { albedoColor: [0.42, 0.44, 0.48, 1], roughness: 1 },
+    });
+  });
   // A combat unit: body with a role script, a visual mesh, a collision
   // shape, and a health label the script keeps current. Team is derived
   // from the Ally*/Enemy* name prefix inside the scripts, because the
@@ -861,6 +906,25 @@ function synthesizeGodotScaffold(
   addUnit('JungleMonster', 'CharacterBody3D', 'scripts/bot.gd', [-16, 1, -8],
     { kind: 'sphere', radius: 1.3 }, [0.55, 0.3, 0.85, 1],
     { kind: 'sphere', radius: 1.3 }, 'JUNGLE', 3);
+  // Glowing crystals mark structures as objectives; the base script
+  // rotates its crystal, turret crystals pulse via their material.
+  for (const [parent, color, height] of [
+    ['AllyBase', [0.3, 0.65, 1, 1], 5.2], ['EnemyBase', [1, 0.35, 0.3, 1], 5.2],
+    ['AllyTurretMid', [0.3, 0.65, 1, 1], 5.6], ['EnemyTurretMid', [1, 0.35, 0.3, 1], 5.6],
+    ['AllyTurretTop', [0.3, 0.65, 1, 1], 5.6], ['EnemyTurretTop', [1, 0.35, 0.3, 1], 5.6],
+    ['AllyTurretBottom', [0.3, 0.65, 1, 1], 5.6], ['EnemyTurretBottom', [1, 0.35, 0.3, 1], 5.6],
+  ] as Array<[string, [number, number, number, number], number]>) {
+    nodes.push({
+      name: 'Crystal', type: 'MeshInstance3D', parent, position: [0, height, 0],
+      mesh: { kind: 'sphere', radius: 0.7, height: 1.8 },
+      material: { albedoColor: color, emissionColor: color, emissionEnergy: 1.6, roughness: 0.25 },
+    });
+  }
+  nodes.push({
+    name: 'Weapon', type: 'MeshInstance3D', parent: 'Hero', position: [0.75, 1.15, -0.35],
+    rotation: [0.5, 0, -0.4], mesh: { kind: 'box', size: [0.14, 1.5, 0.3] },
+    material: { albedoColor: [0.85, 0.88, 0.95, 1], metallic: 0.85, roughness: 0.3, emissionColor: [0.2, 0.8, 0.75, 1], emissionEnergy: 0.5 },
+  });
   nodes.push(
     { name: 'CameraRig', type: 'Node3D', position: [-42, 0, 42], script: 'scripts/camera_rig.gd' },
     { name: 'Camera', type: 'Camera3D', parent: 'CameraRig', position: [0, 34, 24], rotation: [-0.95, 0, 0], current: true, fov: 50 },
