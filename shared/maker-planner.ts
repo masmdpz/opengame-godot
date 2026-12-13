@@ -1025,9 +1025,9 @@ function synthesizeGodotScaffold(
     { name: 'ScoreLabel', type: 'Label', parent: 'Hud', anchorsPreset: 'centerTop', position: [-190, 16], size: [380, 30], text: 'ALLY 0 - 0 ENEMY   00:00   K/D 0/0' },
     { name: 'HealthBar', type: 'ProgressBar', parent: 'Hud', position: [24, 84], size: [320, 22], minValue: 0, maxValue: 650, value: 650, showPercentage: false },
     { name: 'HealthLabel', type: 'Label', parent: 'Hud', position: [356, 84], size: [240, 28], text: 'HP 650/650  Lv 1' },
-    { name: 'GoldLabel', type: 'Label', parent: 'Hud', position: [24, 114], size: [420, 28], text: 'Gold 300  Items 0/6 (B/Tab shop)' },
-    { name: 'SkillLabel', type: 'Label', parent: 'Hud', position: [24, 142], size: [420, 28], text: 'ATK  Q 0s  E 0s  R 0s  SPELL 0s' },
-    { name: 'Minimap', type: 'Panel', parent: 'Hud', position: [24, 180], size: [168, 168], script: 'scripts/minimap.gd' },
+    { name: 'GoldLabel', type: 'Label', parent: 'Hud', position: [24, 130], size: [420, 28], text: 'Gold 300  Items 0/6 (B/Tab shop)' },
+    { name: 'SkillLabel', type: 'Label', parent: 'Hud', position: [24, 158], size: [420, 28], text: 'ATK  Q 0s  E 0s  R 0s  SPELL 0s' },
+    { name: 'Minimap', type: 'Panel', parent: 'Hud', position: [24, 192], size: [168, 168], script: 'scripts/minimap.gd' },
     // Touch controls for phones: drag on the left half to move (virtual
     // joystick in hero.gd), tap these buttons to attack/use skills/shop.
     { name: 'AttackButton', type: 'Button', parent: 'Hud', anchorsPreset: 'bottomRight', position: [-156, -156], size: [132, 132], text: 'ATTACK' },
