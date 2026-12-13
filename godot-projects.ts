@@ -1263,7 +1263,7 @@ function sceneTransform3d(node: Record<string, unknown>, nodePath: string): stri
   if (node.position === undefined && node.rotation === undefined && node.scale === undefined) return null;
   const position = node.position === undefined ? [0, 0, 0] : sceneVector3(node.position, `position of ${nodePath}`);
   const rotation: [number, number, number] = node.rotation === undefined ? [0, 0, 0] : sceneVector3(node.rotation, `rotation of ${nodePath}`);
-  const scale = node.scale === undefined ? [1, 1, 1] : sceneVector3(node.scale, `scale of ${nodePath}`);
+  const scale: [number, number, number] = node.scale === undefined ? [1, 1, 1] : sceneVector3(node.scale, `scale of ${nodePath}`);
   if (scale.some(item => item === 0)) throw new Error(`scale of ${nodePath} must not contain zero`);
   const values = [
     ...sceneBasisRowValues(rotation, scale),
@@ -2829,7 +2829,7 @@ function buildGodotScene3d(args: Record<string, unknown>) {
         assertSceneOnlyKeys(instance, ['position', 'rotation', 'scale'], `instance ${instanceIndex} of ${nodePath}`);
         const position = sceneVector3(instance.position, `position of instance ${instanceIndex} of ${nodePath}`);
         const rotation: [number, number, number] = instance.rotation === undefined ? [0, 0, 0] : sceneVector3(instance.rotation, `rotation of instance ${instanceIndex} of ${nodePath}`);
-        const scale = instance.scale === undefined ? [1, 1, 1] : sceneVector3(instance.scale, `scale of instance ${instanceIndex} of ${nodePath}`);
+        const scale: [number, number, number] = instance.scale === undefined ? [1, 1, 1] : sceneVector3(instance.scale, `scale of instance ${instanceIndex} of ${nodePath}`);
         if (scale.some(item => item === 0)) throw new Error(`scale of instance ${instanceIndex} of ${nodePath} must not contain zero`);
         const rows = sceneBasisRowValues(rotation, scale);
         buffer.push(
