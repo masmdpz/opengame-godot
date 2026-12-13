@@ -65,10 +65,11 @@ export function detectScaffoldFeatures(brief: ScaffoldBriefLike): ScaffoldFeatur
   const declaredItems = [
     ...(brief.features ?? []).map((feature) => String(feature)),
     ...(brief.tasks ?? []).map((task) => `${task.title ?? ''} ${task.kind ?? ''}`),
+    brief.prompt,
   ];
   const declaredMultiplayer = declaredItems.some((item) =>
     /(multiplayer|multi-player|enet)/.test(item.toLowerCase())
-    && !/(tanpa|no |not |non-|offline|bot|\bai\b|lawan komputer)/.test(item.toLowerCase()));
+    && !/(tanpa|bukan|no |not |non-|offline|bot|\bai\b|lawan komputer)/.test(item.toLowerCase()));
   return {
     moba,
     skeletal: brief.skeletalAnimation === true
@@ -90,6 +91,8 @@ export function detectScaffoldFeatures(brief: ScaffoldBriefLike): ScaffoldFeatur
  * must not claim it executed a task it only listed in the README.
  */
 const TASK_SYSTEMS: Array<{ system: string; pattern: RegExp }> = [
+  { system: 'skeletal animation rig', pattern: /(skeletal|skeleton|rig|animasi|animation)/ },
+  { system: 'LAN multiplayer session', pattern: /(multiplayer|multi-player|enet|lan\b|online|jaringan)/ },
   // Specific systems first: "minion wave pushes the mid lane" is a minion
   // task, not an arena task, even though it mentions a lane.
   { system: 'minion waves', pattern: /(minion|creep|wave|gelombang|pasukan)/ },
@@ -103,8 +106,6 @@ const TASK_SYSTEMS: Array<{ system: string; pattern: RegExp }> = [
   { system: 'combat and damage', pattern: /(combat|attack|damage|fight|battle|serang|tempur|bertarung|health|darah|hp\b)/ },
   { system: 'HUD', pattern: /(hud|health bar|minimap|antarmuka|interface|ui\b|tampilan)/ },
   { system: 'hero movement and camera', pattern: /(hero|movement|gerak|kamera|camera|kontrol|control|player|pemain|karakter|character)/ },
-  { system: 'skeletal animation rig', pattern: /(skeletal|skeleton|rig|animasi|animation)/ },
-  { system: 'LAN multiplayer session', pattern: /(multiplayer|multi-player|enet|lan\b|online|jaringan)/ },
   { system: 'arena and lanes', pattern: /(arena|lane|map|peta|jalur|base|markas)/ },
 ];
 
@@ -1720,6 +1721,10 @@ func _idle_animation() -> Animation:
         "upper_arm_r": {"rot": [[0.0, Vector3(0, 0, -0.08)], [1.0, Vector3(-0.06, 0, -0.13)], [2.0, Vector3(0, 0, -0.08)]]},
         "forearm_l": {"rot": [[0.0, Vector3(0.18, 0, 0)], [2.0, Vector3(0.18, 0, 0)]]},
         "forearm_r": {"rot": [[0.0, Vector3(0.18, 0, 0)], [2.0, Vector3(0.18, 0, 0)]]},
+        "upper_leg_l": {"rot": [[0.0, Vector3.ZERO], [2.0, Vector3.ZERO]]},
+        "upper_leg_r": {"rot": [[0.0, Vector3.ZERO], [2.0, Vector3.ZERO]]},
+        "lower_leg_l": {"rot": [[0.0, Vector3(-0.06, 0, 0)], [2.0, Vector3(-0.06, 0, 0)]]},
+        "lower_leg_r": {"rot": [[0.0, Vector3(-0.06, 0, 0)], [2.0, Vector3(-0.06, 0, 0)]]},
     })
 
 func _run_animation() -> Animation:
