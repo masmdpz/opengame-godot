@@ -615,8 +615,9 @@ delivery (Phase 3, OG-6).
 **Prompt-only briefs** (no scenes/entities/files/template — the shape the
 OASIS backend sends) are synthesized into a playable Godot 3D gameplay
 core by the planner (`shared/maker-scaffold.ts`): three-lane arena, hero
-with movement/basic attack/Q area skill/E heal/B gold shop/respawn, ally
-and enemy lane bots that fight and retreat, a neutral jungle camp,
+with movement/basic attack/Q area skill/E heal/B gold shop/respawn, a 5v5 roster (player plus four ally bots against five enemy bots;
+top/mid/bottom/support/roam roles with distinct stats, lane routes,
+support healing, and retreat behaviour), a neutral jungle camp,
 turrets that acquire targets and fire projectiles, bases protected until
 one of their turrets falls, HUD (health bar, gold/level, skill cooldowns,
 objective), and a victory/defeat condition when a base is destroyed.

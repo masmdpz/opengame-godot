@@ -840,10 +840,24 @@ function synthesizeGodotScaffold(
   }
   addUnit('Hero', 'CharacterBody3D', 'scripts/hero.gd', [-42, 1, 42],
     capsuleMesh, [0.1, 0.85, 0.75, 1], capsuleShape, 'HERO', 2.4);
-  addUnit('AllyBot', 'CharacterBody3D', 'scripts/bot.gd', [-38, 1, 38],
-    capsuleMesh, [0.3, 0.6, 1, 1], capsuleShape, 'ALLY BOT', 2.4);
-  addUnit('EnemyBot', 'CharacterBody3D', 'scripts/bot.gd', [38, 1, -38],
-    capsuleMesh, [1, 0.35, 0.3, 1], capsuleShape, 'ENEMY BOT', 2.4);
+  // 5v5 roster: the player hero plus four ally bots against five enemy
+  // bots. Role (lane + stats) is encoded in the node name suffix, which
+  // scripts/bot.gd reads in _ready (the builder cannot set exports).
+  const roster: Array<[string, [number, number, number], [number, number, number, number], string]> = [
+    ['AllyBotTop', [-44, 1, 36], [0.25, 0.5, 1, 1], 'ALLY BOT TOP'],
+    ['AllyBotMid', [-38, 1, 38], [0.3, 0.6, 1, 1], 'ALLY BOT MID'],
+    ['AllyBotBottom', [-36, 1, 44], [0.35, 0.7, 1, 1], 'ALLY BOT BOTTOM'],
+    ['AllyBotSupport', [-40, 1, 46], [0.5, 0.85, 1, 1], 'ALLY BOT SUPPORT'],
+    ['EnemyBotTop', [44, 1, -36], [1, 0.3, 0.28, 1], 'ENEMY BOT TOP'],
+    ['EnemyBotMid', [38, 1, -38], [1, 0.35, 0.3, 1], 'ENEMY BOT MID'],
+    ['EnemyBotBottom', [36, 1, -44], [1, 0.45, 0.3, 1], 'ENEMY BOT BOTTOM'],
+    ['EnemyBotSupport', [40, 1, -46], [1, 0.6, 0.35, 1], 'ENEMY BOT SUPPORT'],
+    ['EnemyBotRoam', [42, 1, -34], [0.95, 0.25, 0.45, 1], 'ENEMY BOT ROAM'],
+  ];
+  for (const [name, position, color, label] of roster) {
+    addUnit(name, 'CharacterBody3D', 'scripts/bot.gd', position,
+      capsuleMesh, color, capsuleShape, label, 2.4);
+  }
   addUnit('JungleMonster', 'CharacterBody3D', 'scripts/bot.gd', [-16, 1, -8],
     { kind: 'sphere', radius: 1.3 }, [0.55, 0.3, 0.85, 1],
     { kind: 'sphere', radius: 1.3 }, 'JUNGLE', 3);

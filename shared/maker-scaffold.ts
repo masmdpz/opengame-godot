@@ -112,7 +112,7 @@ export function scaffoldSystemList(features: ScaffoldFeatures): string[] {
   const systems = ['arena with three lanes and two bases', 'hero movement, basic attack, skills, shop and respawn', 'HUD with health, gold, level and objective'];
   if (features.minions) systems.push('minion waves that push the mid lane');
   if (features.turrets) systems.push('turrets that target and shoot enemy units');
-  if (features.bots) systems.push('ally and enemy bots that follow lanes, fight and retreat');
+  if (features.bots) systems.push('5v5 roster: player plus 4 ally bots against 5 enemy bots (top/mid/bottom/support/roam roles) that follow lanes, fight, heal and retreat');
   if (features.jungle) systems.push('a neutral jungle camp that fights back and respawns');
   systems.push('win/lose condition when a base is destroyed');
   return systems;
@@ -318,6 +318,7 @@ var level := 1
 var xp := 0
 var xp_next := 100
 var attack_cooldown_left := 0.0
+var heal_cooldown_left := 0.0
 var respawn_left := 0.0
 var retreating := false
 var spawn_position := Vector3.ZERO
@@ -343,22 +344,51 @@ func _ready() -> void:
         health = 900.0
         damage = 35.0
         aggro_range = 9.0
+    _apply_role()
     waypoints = _lane_waypoints()
     _update_label()
+
+func _apply_role() -> void:
+    # Role comes from the node name suffix (builder cannot set exports).
+    if name.contains("Top"):
+        display_name = display_name + " TOP"
+        max_health = 820.0
+        damage = 36.0
+    elif name.contains("Mid"):
+        display_name = display_name + " MID"
+        max_health = 560.0
+        damage = 62.0
+    elif name.contains("Support"):
+        display_name = display_name + " SUPPORT"
+        max_health = 520.0
+        damage = 26.0
+        move_speed = 6.0
+    elif name.contains("Bottom"):
+        display_name = display_name + " BOTTOM"
+        max_health = 540.0
+        damage = 56.0
+        attack_range = 9.0
+    elif name.contains("Roam"):
+        display_name = display_name + " ROAM"
+        max_health = 600.0
+        damage = 44.0
+        move_speed = 8.0
+    health = max_health
 
 func _lane_waypoints() -> Array[Vector3]:
     if team == 2:
         return []
     var mid: Array[Vector3] = [
         Vector3(-30, 1, 30), Vector3(-18, 1, 18), Vector3(0, 1, 0),
-        Vector3(18, 1, -18), Vector3(30, 1, -30), Vector3(42, 1, -42),
+        Vector3(18, 1, -18), Vector3(30, 1, -30), Vector3(42, 1, -42), Vector3(46, 1, -46),
     ]
     var top: Array[Vector3] = [
         Vector3(-48, 1, 0), Vector3(-48, 1, -52), Vector3(0, 1, -52),
-        Vector3(48, 1, -52),
+        Vector3(48, 1, -52), Vector3(46, 1, -46),
     ]
     var bottom: Array[Vector3] = [
-        Vector3(0, 1, 52), Vector3(48, 1, 52), Vector3(48, 1, 0),
+        Vector3(-46, 1, 46), Vector3(0, 1, 52), Vector3(48, 1, 52),
+        Vector3(48, 1, 0), Vector3(46, 1, -46),
     ]
     var route := mid
     if name.contains("Top"):
@@ -436,6 +466,22 @@ func _move_toward(goal: Vector3, delta: float) -> void:
     global_position.y = 1.0
     look_at(global_position + direction, Vector3.UP)
 
+func _nearest_wounded_ally(max_range: float):
+    var best = null
+    var best_ratio := 0.95
+    for unit in get_tree().get_nodes_in_group("combat_units"):
+        if unit == self or int(unit.get("team")) != team:
+            continue
+        if not bool(unit.call("is_alive")) or not unit.has_method("heal"):
+            continue
+        if global_position.distance_to(unit.global_position) > max_range:
+            continue
+        var ratio := float(unit.call("health_ratio"))
+        if ratio < best_ratio:
+            best_ratio = ratio
+            best = unit
+    return best
+
 func _physics_process(delta: float) -> void:
     attack_cooldown_left = maxf(0.0, attack_cooldown_left - delta)
     if not alive:
@@ -456,6 +502,13 @@ func _physics_process(delta: float) -> void:
             _move_toward(spawn_position, delta)
             heal(30.0 * delta)
         return
+    if name.contains("Support"):
+        heal_cooldown_left = maxf(0.0, heal_cooldown_left - delta)
+        if heal_cooldown_left <= 0.0:
+            var patient = _nearest_wounded_ally(14.0)
+            if patient != null:
+                heal_cooldown_left = 4.0
+                patient.call("heal", 70.0)
     if health_ratio() < 0.25:
         retreating = true
     elif health_ratio() > 0.65:

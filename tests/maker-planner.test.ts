@@ -474,8 +474,14 @@ test('MOBA scaffold executes preview tasks as real gameplay systems', () => {
   assert.equal(byName.get('AllyTurretMid')?.type, 'StaticBody3D');
   assert.equal(byName.get('AllyTurretMid')?.script, 'scripts/turret.gd');
   assert.equal(byName.get('EnemyBase')?.script, 'scripts/base.gd');
-  assert.equal(byName.get('AllyBot')?.type, 'CharacterBody3D');
-  assert.equal(byName.get('EnemyBot')?.script, 'scripts/bot.gd');
+  assert.equal(byName.get('AllyBotMid')?.type, 'CharacterBody3D');
+  assert.equal(byName.get('EnemyBotMid')?.script, 'scripts/bot.gd');
+  // 5v5 roster: player hero + 4 ally bots vs 5 enemy bots, role-suffixed.
+  const botNames = [...byName.keys()].filter((name) => /Bot(Top|Mid|Bottom|Support|Roam)$/.test(name));
+  assert.deepEqual(botNames.sort(), [
+    'AllyBotBottom', 'AllyBotMid', 'AllyBotSupport', 'AllyBotTop',
+    'EnemyBotBottom', 'EnemyBotMid', 'EnemyBotRoam', 'EnemyBotSupport', 'EnemyBotTop',
+  ]);
   assert.equal(byName.get('JungleMonster')?.script, 'scripts/bot.gd');
   for (const hud of ['HealthBar', 'HealthLabel', 'GoldLabel', 'SkillLabel', 'ObjectiveLabel']) {
     assert.ok(nodes.some((node) => node.name === hud && node.parent === 'Hud'), `HUD contains ${hud}`);
