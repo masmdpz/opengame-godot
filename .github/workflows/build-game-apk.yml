@@ -79,7 +79,31 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      # android-actions/setup-android@v3 breaks on current runner images
+      # (sdkmanager can no longer find the removed 'tools' package), and
+      # ubuntu-24.04 already ships the Android SDK. Configure Godot's
+      # editor settings against it and create a debug keystore instead.
+      - name: Configure Android SDK and debug keystore for Godot
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$SDK" || { echo "Android SDK not found at $SDK"; exit 1; }
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          mkdir -p "$HOME/.local/share/godot/keystores" "$HOME/.config/godot"
+          keytool -genkeypair -v -keystore "$HOME/.local/share/godot/keystores/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          cat > "$HOME/.config/godot/editor_settings-4.7.tres" <<TRES
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$SDK"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/.local/share/godot/keystores/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          TRES
+          echo "SDK=$SDK JAVA_HOME=$JAVA_HOME"
 
       - name: Install Godot editor and export templates
         run: |
