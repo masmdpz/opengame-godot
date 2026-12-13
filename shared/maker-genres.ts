@@ -1273,7 +1273,9 @@ func _setup_racing() -> void:
     state["rival"] = rival
     state["rival_checkpoint"] = 0
     state["rival_lap"] = 1
-    state["rival_speed"] = 13.2
+    state["rival_speed"] = 15.0
+    state["rival_corners"] = [Vector3(34, 0, 34), Vector3(34, 0, -34), Vector3(-34, 0, -34), Vector3(-34, 0, 34)]
+    state["rival_waypoint"] = 0
     for spot in [Vector3(0, 0, 0), Vector3(-16, 0, -14), Vector3(16, 0, 14), Vector3(18, 0, -18), Vector3(-18, 0, 18)]:
         _decor_tree(spot, 1.25)
     dialog_text = "Ikuti checkpoint CP1 sampai CP4, 3 lap!"
@@ -1341,7 +1343,8 @@ func _tick_racing(dt: float) -> void:
             _banner("Checkpoint " + str(checkpoint) + "/4")
     # Rival AI drives checkpoint to checkpoint.
     var rival: Node3D = state["rival"]
-    var rival_target: Vector3 = checkpoints[int(state["rival_checkpoint"])]
+    var rival_corners: Array = state["rival_corners"]
+    var rival_target: Vector3 = rival_corners[int(state["rival_waypoint"])]
     var to_target := rival_target - rival.position
     to_target.y = 0.0
     var player_progress := float((lap - 1) * 4 + checkpoint)
@@ -1350,10 +1353,11 @@ func _tick_racing(dt: float) -> void:
     if to_target.length() > 0.5:
         rival.position += to_target.normalized() * rival_speed * dt
         rival.rotation.y = atan2(-to_target.x, -to_target.z)
-    if rival.position.distance_to(rival_target) < 8.5:
-        state["rival_checkpoint"] = int(state["rival_checkpoint"]) + 1
-        if int(state["rival_checkpoint"]) >= checkpoints.size():
-            state["rival_checkpoint"] = 0
+    if rival.position.distance_to(rival_target) < 7.0:
+        state["rival_waypoint"] = int(state["rival_waypoint"]) + 1
+        state["rival_checkpoint"] = int(state["rival_waypoint"]) % checkpoints.size()
+        if int(state["rival_waypoint"]) >= rival_corners.size():
+            state["rival_waypoint"] = 0
             state["rival_lap"] = int(state["rival_lap"]) + 1
             if int(state["rival_lap"]) > 3:
                 _lose("Rival finis duluan.")
