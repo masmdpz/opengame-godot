@@ -39,7 +39,15 @@ export async function withProcessLock<T>(filename: string, work: () => Promise<T
       try { await link(candidate, filename); break; }
       catch (error) {
         const code = (error as NodeJS.ErrnoException).code!;
-        if (code !== 'EEXIST' && !(process.platform === 'win32' && busyCodes.has(code))) throw error;
+        // Android/Termux denies hard links (EACCES/EPERM); publish the owner
+        // record with an exclusive create instead, which is equally atomic
+        // for claiming the lock and never replaces an existing lock.
+        if (process.platform !== 'win32' && (code === 'EACCES' || code === 'EPERM')) {
+          try { await writeFile(filename, JSON.stringify({ pid: process.pid, token }), { mode: 0o600, flag: 'wx' }); break; }
+          catch (fallbackError) {
+            if ((fallbackError as NodeJS.ErrnoException).code !== 'EEXIST') throw fallbackError;
+          }
+        } else if (code !== 'EEXIST' && !(process.platform === 'win32' && busyCodes.has(code))) throw error;
         const owner = await ownerOf(filename);
         if (owner === null) throw new Error(`Lock has no verifiable owner: ${filename}. Close all OpenMotion processes before removing this legacy lock. For an empty workspace.lock, run scripts/recover-workspace-lock.ts --data-dir with this workspace directory to inspect offline recovery.`);
         if (owner && !alive(owner.pid)) {
