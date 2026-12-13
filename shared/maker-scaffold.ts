@@ -27,6 +27,8 @@
 
 export type ScaffoldFeatures = {
   moba: boolean;
+  skeletal: boolean;
+  multiplayer: boolean;
   minions: boolean;
   turrets: boolean;
   bots: boolean;
@@ -41,19 +43,33 @@ export type ScaffoldBriefLike = {
   summary?: string;
   prompt: string;
   tasks?: Array<{ id?: string; title?: string; kind?: string }>;
+  features?: string[];
+  skeletalAnimation?: boolean;
+  multiplayer?: boolean;
 };
 
 function briefContext(brief: ScaffoldBriefLike): string {
   const tasks = (brief.tasks ?? []).map((task) => `${task.title ?? ''} ${task.kind ?? ''}`).join(' ');
-  return `${brief.title ?? ''} ${brief.summary ?? ''} ${brief.prompt} ${tasks}`.toLowerCase();
+  const features = (brief.features ?? []).join(' ');
+  return `${brief.title ?? ''} ${brief.summary ?? ''} ${brief.prompt} ${tasks} ${features}`.toLowerCase();
 }
 
 /** Gameplay systems the brief asks for, from prompt + preview tasks. */
 export function detectScaffoldFeatures(brief: ScaffoldBriefLike): ScaffoldFeatures {
   const context = briefContext(brief);
   const moba = /(moba|5v5|lane|turret|hero)/.test(context);
+  // Offline MOBA melawan AI/bot bukan multiplayer jaringan: deklarasi
+  // multiplayer yang dinegasikan atau dalam konteks offline tidak
+  // mengaktifkan scaffold LAN. Flag eksplisit brief.multiplayer menang.
+  const offlineContext = /(offline|tanpa multiplayer|no multiplayer|melawan ai|ai utility)/.test(context);
+  const declaredMultiplayer = (brief.features ?? []).some((feature) =>
+    /(multiplayer|multi-player|enet)/.test(String(feature).toLowerCase())
+    && !/(tanpa|no |not |non-|offline|bot|\bai\b)/.test(String(feature).toLowerCase()));
   return {
     moba,
+    skeletal: brief.skeletalAnimation === true
+      || /(skeletal|skeleton|rigged|retarget|animasi tulang)/.test(context),
+    multiplayer: brief.multiplayer === true || (!offlineContext && declaredMultiplayer),
     minions: moba || /(minion|creep|gelombang pasukan|pasukan)/.test(context),
     turrets: moba || /(turret|tower|menara)/.test(context),
     bots: moba || /(bot|npc|\bai\b|musuh|enemy|komputer)/.test(context),
@@ -83,6 +99,8 @@ const TASK_SYSTEMS: Array<{ system: string; pattern: RegExp }> = [
   { system: 'combat and damage', pattern: /(combat|attack|damage|fight|battle|serang|tempur|bertarung|health|darah|hp\b)/ },
   { system: 'HUD', pattern: /(hud|health bar|minimap|antarmuka|interface|ui\b|tampilan)/ },
   { system: 'hero movement and camera', pattern: /(hero|movement|gerak|kamera|camera|kontrol|control|player|pemain|karakter|character)/ },
+  { system: 'skeletal animation rig', pattern: /(skeletal|skeleton|rig|animasi|animation)/ },
+  { system: 'LAN multiplayer session', pattern: /(multiplayer|multi-player|enet|lan\b|online|jaringan)/ },
   { system: 'arena and lanes', pattern: /(arena|lane|map|peta|jalur|base|markas)/ },
 ];
 
@@ -110,7 +128,8 @@ export function mapPreviewTasks(
 
 /** Human-readable list of systems the synthesized scaffold implements. */
 export function scaffoldSystemList(features: ScaffoldFeatures): string[] {
-  const systems = ['arena with three lanes and two bases', 'hero movement, basic attack, skills, shop and respawn', 'HUD with health, gold, level and objective'];
+  const systems = ['arena with three lanes and two bases', 'hero movement, basic attack, skills, shop and respawn', 'procedural skeletal animation rig (Skeleton3D + BoneAttachment3D body parts + AnimationPlayer idle/run/attack/skill/death) on hero, bots and minions', 'HUD with health, gold, level and objective'];
+  if (features.multiplayer) systems.push('ENet LAN multiplayer scaffold (host/join, peer avatars replicated with MultiplayerSpawner + MultiplayerSynchronizer; no online matchmaking or authoritative server)');
   if (features.minions) systems.push('minion waves that push the mid lane');
   if (features.turrets) systems.push('turrets that target and shoot enemy units');
   if (features.bots) systems.push('5v5 roster: player plus 4 ally bots against 5 enemy bots (top/mid/bottom/support/roam roles) that follow lanes, fight, heal and retreat');
@@ -135,6 +154,24 @@ func _nearest_enemy(max_range: float):
             best_distance = distance
             best = unit
     return best
+
+const UnitRigScript = preload("res://scripts/unit_rig.gd")
+
+var rig = null
+
+func _attach_rig(rig_scale: float) -> void:
+    # Procedural Skeleton3D rig replaces the capsule Visual. The rig
+    # reads the Visual material color, hides the capsule, and drives
+    # idle/run from this body's velocity and death from alive.
+    rig = Node3D.new()
+    rig.name = "Rig"
+    rig.set_script(UnitRigScript)
+    add_child(rig)
+    rig.call("build", rig_scale)
+
+func _play_rig_action(action: String) -> void:
+    if rig != null and is_instance_valid(rig):
+        rig.call("play_action", action)
 
 func _update_label() -> void:
     var label = get_node_or_null("Label")
@@ -181,6 +218,7 @@ func _ready() -> void:
     collision_layer = 2
     collision_mask = 4
     spawn_position = global_position
+    _attach_rig(1.0)
     _update_label()
 
 func is_alive() -> bool:
@@ -196,7 +234,8 @@ func take_damage(amount: float, attacker = null) -> void:
     if health <= 0.0:
         health = 0.0
         alive = false
-        visible = false
+        # Stay visible: the rig plays the death animation while the
+        # respawn timer runs, then _respawn returns it to idle.
         velocity = Vector3.ZERO
         respawn_left = 5.0
         var collision = get_node_or_null("Collision")
@@ -244,6 +283,7 @@ func _basic_attack() -> void:
     if target == null:
         return
     attack_cooldown_left = 0.8
+    _play_rig_action("attack")
     target.call("take_damage", damage, self)
     _sfx("attack")
 
@@ -256,6 +296,7 @@ func _skill_q() -> void:
     if q_cooldown_left > 0.0:
         return
     q_cooldown_left = 6.0
+    _play_rig_action("skill")
     _sfx("skill")
     for unit in get_tree().get_nodes_in_group("combat_units"):
         if unit == self or int(unit.get("team")) == team:
@@ -269,6 +310,7 @@ func _skill_e() -> void:
     if e_cooldown_left > 0.0:
         return
     e_cooldown_left = 10.0
+    _play_rig_action("skill")
     _sfx("heal")
     heal(160.0 + 15.0 * float(level))
 
@@ -409,6 +451,7 @@ func _ready() -> void:
         aggro_range = 9.0
     _apply_role()
     waypoints = _lane_waypoints()
+    _attach_rig(1.45 if unit_kind == "jungle" else 1.0)
     _update_label()
 
 func _apply_role() -> void:
@@ -475,7 +518,6 @@ func take_damage(amount: float, attacker = null) -> void:
     if health <= 0.0:
         health = 0.0
         alive = false
-        visible = false
         velocity = Vector3.ZERO
         respawn_left = 20.0 if unit_kind == "jungle" else 6.0
         var collision = get_node_or_null("Collision")
@@ -558,6 +600,7 @@ func _physics_process(delta: float) -> void:
             if global_position.distance_to(intruder.global_position) <= attack_range:
                 if attack_cooldown_left <= 0.0:
                     attack_cooldown_left = 1.0
+                    _play_rig_action("attack")
                     intruder.call("take_damage", damage, self)
             else:
                 _move_toward(intruder.global_position, delta)
@@ -571,6 +614,7 @@ func _physics_process(delta: float) -> void:
             var patient = _nearest_wounded_ally(14.0)
             if patient != null:
                 heal_cooldown_left = 4.0
+                _play_rig_action("skill")
                 patient.call("heal", 70.0)
     if health_ratio() < 0.25:
         retreating = true
@@ -586,6 +630,7 @@ func _physics_process(delta: float) -> void:
     if target != null:
         if skill_cooldown_left <= 0.0 and global_position.distance_to(target.global_position) <= 8.0:
             skill_cooldown_left = 9.0
+            _play_rig_action("skill")
             for unit in get_tree().get_nodes_in_group("combat_units"):
                 if unit == self or int(unit.get("team")) == team:
                     continue
@@ -598,6 +643,7 @@ func _physics_process(delta: float) -> void:
             velocity = Vector3.ZERO
             if attack_cooldown_left <= 0.0:
                 attack_cooldown_left = 0.9
+                _play_rig_action("attack")
                 target.call("take_damage", damage, self)
         else:
             _move_toward(target.global_position, delta)
@@ -647,6 +693,7 @@ func _ready() -> void:
     add_to_group("combat_units")
     collision_layer = 2
     collision_mask = 0
+    _attach_rig(1.2 if display_name == "SIEGE" else 0.75)
     _update_label()
 
 func is_alive() -> bool:
@@ -663,6 +710,12 @@ func take_damage(amount: float, attacker = null) -> void:
         health = 0.0
         alive = false
         died.emit(self, attacker)
+        # Play the rig death animation, then free the corpse.
+        var collision = get_node_or_null("Collision")
+        if collision != null:
+            collision.set_deferred("disabled", true)
+        _play_rig_action("death")
+        await get_tree().create_timer(0.95).timeout
         queue_free()
         return
     _update_label()
@@ -677,6 +730,7 @@ func _physics_process(delta: float) -> void:
             velocity = Vector3.ZERO
             if attack_cooldown_left <= 0.0:
                 attack_cooldown_left = 1.0
+                _play_rig_action("attack")
                 target.call("take_damage", damage, self)
         else:
             _move_toward(target.global_position)
@@ -1482,4 +1536,492 @@ func _process(_delta: float) -> void:
         play_sfx("victory")
         _update_objective()
         print("Explorer goal reached: victory")
+`;
+
+/**
+ * Procedural skeletal rig for scaffold combat units (hero, bots,
+ * minions, jungle). Built at runtime by each unit's _ready so the
+ * authored scene stays inside the 200-node builder cap: a real
+ * Skeleton3D (hips/spine/head, upper+forearm, upper+lower leg),
+ * BoneAttachment3D body-part meshes, and an AnimationPlayer whose
+ * AnimationLibrary (idle/run/attack/skill/death) is authored in code
+ * with bone rotation/position tracks. Locomotion follows the parent
+ * body's horizontal velocity; death follows its alive flag and
+ * respawn returns to idle. One-shot attack/skill come from
+ * play_action() calls in the unit scripts.
+ */
+export const SCAFFOLD_UNIT_RIG_GD = `extends Node3D
+## Procedural skeletal animation rig: Skeleton3D bones, BoneAttachment3D
+## body parts, and a code-authored AnimationLibrary (idle, run, attack,
+## skill, death). build(scale) is called by the owning unit in _ready.
+
+var skeleton: Skeleton3D = null
+var player: AnimationPlayer = null
+var attachments := {}
+var action := ""
+var dead := false
+var built := false
+
+# Bone table: name, parent bone ("" for root), rest offset from parent.
+const BONES := [
+    ["hips", "", Vector3(0, 0.85, 0)],
+    ["spine", "hips", Vector3(0, 0.35, 0)],
+    ["head", "spine", Vector3(0, 0.42, 0)],
+    ["upper_arm_l", "spine", Vector3(0.45, 0.28, 0)],
+    ["forearm_l", "upper_arm_l", Vector3(0, -0.36, 0)],
+    ["upper_arm_r", "spine", Vector3(-0.45, 0.28, 0)],
+    ["forearm_r", "upper_arm_r", Vector3(0, -0.36, 0)],
+    ["upper_leg_l", "hips", Vector3(0.2, -0.05, 0)],
+    ["lower_leg_l", "upper_leg_l", Vector3(0, -0.4, 0)],
+    ["upper_leg_r", "hips", Vector3(-0.2, -0.05, 0)],
+    ["lower_leg_r", "upper_leg_r", Vector3(0, -0.4, 0)],
+]
+
+func build(rig_scale: float) -> void:
+    if built:
+        return
+    built = true
+    scale = Vector3.ONE * rig_scale
+    var primary := _unit_color()
+    var dark := primary.darkened(0.4)
+    var light := primary.lightened(0.35)
+    skeleton = Skeleton3D.new()
+    skeleton.name = "Skeleton3D"
+    add_child(skeleton)
+    for entry in BONES:
+        skeleton.add_bone(entry[0])
+    for entry in BONES:
+        var index := skeleton.find_bone(entry[0])
+        if entry[1] != "":
+            skeleton.set_bone_parent(index, skeleton.find_bone(entry[1]))
+        skeleton.set_bone_rest(index, Transform3D(Basis.IDENTITY, entry[2]))
+    skeleton.reset_bone_poses()
+    for entry in BONES:
+        var attachment := BoneAttachment3D.new()
+        attachment.name = "Attach_" + entry[0]
+        skeleton.add_child(attachment)
+        attachment.bone_name = entry[0]
+        attachments[entry[0]] = attachment
+    _part("hips", _box(Vector3(0.52, 0.34, 0.34)), dark, Vector3.ZERO)
+    _part("spine", _capsule(0.33, 0.82), primary, Vector3(0, 0.16, 0))
+    _part("spine", _box(Vector3(0.56, 0.2, 0.4)), light, Vector3(0, 0.34, 0))
+    _part("head", _sphere(0.3), light, Vector3(0, 0.06, 0))
+    _part("head", _box(Vector3(0.38, 0.13, 0.12)), Color(0.08, 0.1, 0.14), Vector3(0, 0.1, -0.25))
+    for side in ["l", "r"]:
+        _part("upper_arm_" + side, _capsule(0.14, 0.44), primary, Vector3(0, -0.18, 0))
+        _part("forearm_" + side, _capsule(0.11, 0.42), dark, Vector3(0, -0.18, 0))
+        _part("forearm_" + side, _sphere(0.13), light, Vector3(0, -0.4, 0))
+        _part("upper_leg_" + side, _capsule(0.17, 0.5), dark, Vector3(0, -0.2, 0))
+        _part("lower_leg_" + side, _capsule(0.13, 0.48), primary, Vector3(0, -0.2, 0))
+        _part("lower_leg_" + side, _box(Vector3(0.2, 0.1, 0.36)), Color(0.1, 0.1, 0.12), Vector3(0, -0.42, -0.07))
+    _adopt_weapon()
+    player = AnimationPlayer.new()
+    player.name = "AnimationPlayer"
+    add_child(player)
+    var library := AnimationLibrary.new()
+    library.add_animation("idle", _idle_animation())
+    library.add_animation("run", _run_animation())
+    library.add_animation("attack", _attack_animation())
+    library.add_animation("skill", _skill_animation())
+    library.add_animation("death", _death_animation())
+    player.add_animation_library("", library)
+    player.animation_finished.connect(_on_animation_finished)
+    player.play("idle")
+
+func _unit_color() -> Color:
+    var unit = get_parent()
+    if unit != null:
+        var visual = unit.get_node_or_null("Visual")
+        if visual != null:
+            var material = visual.get("material_override")
+            if material == null and visual.has_method("get_surface_override_material"):
+                material = visual.call("get_surface_override_material", 0)
+            if material != null and material.get("albedo_color") != null:
+                visual.visible = false
+                return material.get("albedo_color")
+            visual.visible = false
+    return Color(0.3, 0.6, 1.0)
+
+func _adopt_weapon() -> void:
+    # The hero scene weapon becomes a real forearm attachment so it
+    # follows the attack swing instead of floating beside the capsule.
+    var unit = get_parent()
+    if unit == null:
+        return
+    var weapon = unit.get_node_or_null("Weapon")
+    if weapon == null:
+        return
+    unit.remove_child(weapon)
+    attachments["forearm_r"].add_child(weapon)
+    weapon.position = Vector3(0, -0.42, -0.05)
+    weapon.rotation = Vector3(0.9, 0, -0.2)
+
+func _material(color: Color) -> StandardMaterial3D:
+    var material := StandardMaterial3D.new()
+    material.albedo_color = color
+    material.roughness = 0.65
+    return material
+
+func _box(size: Vector3) -> BoxMesh:
+    var mesh := BoxMesh.new()
+    mesh.size = size
+    return mesh
+
+func _capsule(radius: float, height: float) -> CapsuleMesh:
+    var mesh := CapsuleMesh.new()
+    mesh.radius = radius
+    mesh.height = height
+    return mesh
+
+func _sphere(radius: float) -> SphereMesh:
+    var mesh := SphereMesh.new()
+    mesh.radius = radius
+    mesh.height = radius * 2.0
+    return mesh
+
+func _part(bone: String, mesh: Mesh, color: Color, offset: Vector3) -> void:
+    var instance := MeshInstance3D.new()
+    instance.mesh = mesh
+    instance.material_override = _material(color)
+    instance.position = offset
+    attachments[bone].add_child(instance)
+
+# Animation authoring: tracks maps bone name to rotation keys
+# [time, euler Vector3] and optional position keys [time, Vector3].
+# Bone track paths use the Skeleton3D:bone form Godot itself writes.
+func _make_animation(length: float, loop: bool, tracks: Dictionary) -> Animation:
+    var animation := Animation.new()
+    animation.length = length
+    animation.loop_mode = Animation.LOOP_LINEAR if loop else Animation.LOOP_NONE
+    for bone in tracks.keys():
+        var spec: Dictionary = tracks[bone]
+        if spec.has("rot"):
+            var track := animation.add_track(Animation.TYPE_ROTATION_3D)
+            animation.track_set_path(track, NodePath("Skeleton3D:" + bone))
+            for key in spec["rot"]:
+                animation.rotation_track_insert_key(track, key[0], Quaternion.from_euler(key[1]))
+        if spec.has("pos"):
+            var track := animation.add_track(Animation.TYPE_POSITION_3D)
+            animation.track_set_path(track, NodePath("Skeleton3D:" + bone))
+            for key in spec["pos"]:
+                animation.position_track_insert_key(track, key[0], key[1])
+    return animation
+
+func _idle_animation() -> Animation:
+    return _make_animation(2.0, true, {
+        "hips": {"pos": [[0.0, Vector3(0, 0.85, 0)], [1.0, Vector3(0, 0.87, 0)], [2.0, Vector3(0, 0.85, 0)]]},
+        "spine": {"rot": [[0.0, Vector3(0.03, 0, 0)], [1.0, Vector3(0.06, 0.04, 0)], [2.0, Vector3(0.03, 0, 0)]]},
+        "head": {"rot": [[0.0, Vector3(0, -0.12, 0)], [1.0, Vector3(0, 0.12, 0)], [2.0, Vector3(0, -0.12, 0)]]},
+        "upper_arm_l": {"rot": [[0.0, Vector3(0, 0, 0.08)], [1.0, Vector3(0.06, 0, 0.13)], [2.0, Vector3(0, 0, 0.08)]]},
+        "upper_arm_r": {"rot": [[0.0, Vector3(0, 0, -0.08)], [1.0, Vector3(-0.06, 0, -0.13)], [2.0, Vector3(0, 0, -0.08)]]},
+        "forearm_l": {"rot": [[0.0, Vector3(0.18, 0, 0)], [2.0, Vector3(0.18, 0, 0)]]},
+        "forearm_r": {"rot": [[0.0, Vector3(0.18, 0, 0)], [2.0, Vector3(0.18, 0, 0)]]},
+    })
+
+func _run_animation() -> Animation:
+    return _make_animation(0.6, true, {
+        "hips": {"pos": [[0.0, Vector3(0, 0.88, 0)], [0.15, Vector3(0, 0.82, 0)], [0.3, Vector3(0, 0.88, 0)], [0.45, Vector3(0, 0.82, 0)], [0.6, Vector3(0, 0.88, 0)]]},
+        "spine": {"rot": [[0.0, Vector3(0.14, 0.1, 0)], [0.3, Vector3(0.14, -0.1, 0)], [0.6, Vector3(0.14, 0.1, 0)]]},
+        "upper_leg_l": {"rot": [[0.0, Vector3(0.8, 0, 0)], [0.3, Vector3(-0.7, 0, 0)], [0.6, Vector3(0.8, 0, 0)]]},
+        "upper_leg_r": {"rot": [[0.0, Vector3(-0.7, 0, 0)], [0.3, Vector3(0.8, 0, 0)], [0.6, Vector3(-0.7, 0, 0)]]},
+        "lower_leg_l": {"rot": [[0.0, Vector3(-0.25, 0, 0)], [0.15, Vector3(-1.0, 0, 0)], [0.3, Vector3(-0.15, 0, 0)], [0.45, Vector3(-0.5, 0, 0)], [0.6, Vector3(-0.25, 0, 0)]]},
+        "lower_leg_r": {"rot": [[0.0, Vector3(-0.15, 0, 0)], [0.15, Vector3(-0.5, 0, 0)], [0.3, Vector3(-0.25, 0, 0)], [0.45, Vector3(-1.0, 0, 0)], [0.6, Vector3(-0.15, 0, 0)]]},
+        "upper_arm_l": {"rot": [[0.0, Vector3(-0.75, 0, 0.1)], [0.3, Vector3(0.75, 0, 0.1)], [0.6, Vector3(-0.75, 0, 0.1)]]},
+        "upper_arm_r": {"rot": [[0.0, Vector3(0.75, 0, -0.1)], [0.3, Vector3(-0.75, 0, -0.1)], [0.6, Vector3(0.75, 0, -0.1)]]},
+        "forearm_l": {"rot": [[0.0, Vector3(0.7, 0, 0)], [0.6, Vector3(0.7, 0, 0)]]},
+        "forearm_r": {"rot": [[0.0, Vector3(0.7, 0, 0)], [0.6, Vector3(0.7, 0, 0)]]},
+    })
+
+func _attack_animation() -> Animation:
+    return _make_animation(0.45, false, {
+        "spine": {"rot": [[0.0, Vector3(0.05, 0, 0)], [0.15, Vector3(-0.08, -0.35, 0)], [0.3, Vector3(0.22, 0.4, 0)], [0.45, Vector3(0.05, 0, 0)]]},
+        "upper_arm_r": {"rot": [[0.0, Vector3(0, 0, -0.08)], [0.15, Vector3(-2.5, 0, -0.3)], [0.3, Vector3(1.25, 0, 0.15)], [0.45, Vector3(0, 0, -0.08)]]},
+        "forearm_r": {"rot": [[0.0, Vector3(0.18, 0, 0)], [0.15, Vector3(-0.7, 0, 0)], [0.3, Vector3(0.25, 0, 0)], [0.45, Vector3(0.18, 0, 0)]]},
+        "upper_arm_l": {"rot": [[0.0, Vector3(0, 0, 0.08)], [0.3, Vector3(-0.5, 0, 0.35)], [0.45, Vector3(0, 0, 0.08)]]},
+        "hips": {"pos": [[0.0, Vector3(0, 0.85, 0)], [0.3, Vector3(0, 0.8, -0.12)], [0.45, Vector3(0, 0.85, 0)]]},
+    })
+
+func _skill_animation() -> Animation:
+    return _make_animation(0.7, false, {
+        "hips": {"pos": [[0.0, Vector3(0, 0.85, 0)], [0.25, Vector3(0, 0.72, 0)], [0.45, Vector3(0, 1.02, 0)], [0.7, Vector3(0, 0.85, 0)]]},
+        "spine": {"rot": [[0.0, Vector3(0.03, 0, 0)], [0.25, Vector3(0.3, 0, 0)], [0.45, Vector3(-0.22, 0, 0)], [0.7, Vector3(0.03, 0, 0)]]},
+        "head": {"rot": [[0.0, Vector3(0, 0, 0)], [0.45, Vector3(-0.3, 0, 0)], [0.7, Vector3(0, 0, 0)]]},
+        "upper_arm_l": {"rot": [[0.0, Vector3(0, 0, 0.08)], [0.25, Vector3(0.4, 0, 0.5)], [0.45, Vector3(0, 0, 2.7)], [0.7, Vector3(0, 0, 0.08)]]},
+        "upper_arm_r": {"rot": [[0.0, Vector3(0, 0, -0.08)], [0.25, Vector3(0.4, 0, -0.5)], [0.45, Vector3(0, 0, -2.7)], [0.7, Vector3(0, 0, -0.08)]]},
+        "forearm_l": {"rot": [[0.0, Vector3(0.18, 0, 0)], [0.45, Vector3(0.5, 0, 0)], [0.7, Vector3(0.18, 0, 0)]]},
+        "forearm_r": {"rot": [[0.0, Vector3(0.18, 0, 0)], [0.45, Vector3(0.5, 0, 0)], [0.7, Vector3(0.18, 0, 0)]]},
+        "upper_leg_l": {"rot": [[0.0, Vector3(0, 0, 0)], [0.25, Vector3(0.45, 0, 0.1)], [0.7, Vector3(0, 0, 0)]]},
+        "upper_leg_r": {"rot": [[0.0, Vector3(0, 0, 0)], [0.25, Vector3(-0.3, 0, -0.1)], [0.7, Vector3(0, 0, 0)]]},
+    })
+
+func _death_animation() -> Animation:
+    return _make_animation(0.9, false, {
+        "hips": {
+            "pos": [[0.0, Vector3(0, 0.85, 0)], [0.35, Vector3(0, 0.45, 0.15)], [0.9, Vector3(0, 0.22, 0.3)]],
+            "rot": [[0.0, Vector3(0, 0, 0)], [0.35, Vector3(-0.7, 0, 0.15)], [0.9, Vector3(-1.5, 0, 0.2)]],
+        },
+        "spine": {"rot": [[0.0, Vector3(0.03, 0, 0)], [0.9, Vector3(-0.25, 0.2, 0)]]},
+        "head": {"rot": [[0.0, Vector3(0, 0, 0)], [0.9, Vector3(-0.4, 0.5, 0)]]},
+        "upper_arm_l": {"rot": [[0.0, Vector3(0, 0, 0.08)], [0.9, Vector3(-0.4, 0, 1.25)]]},
+        "upper_arm_r": {"rot": [[0.0, Vector3(0, 0, -0.08)], [0.9, Vector3(0.3, 0, -1.1)]]},
+        "upper_leg_l": {"rot": [[0.0, Vector3(0, 0, 0)], [0.9, Vector3(0.35, 0, 0.12)]]},
+        "upper_leg_r": {"rot": [[0.0, Vector3(0, 0, 0)], [0.9, Vector3(-0.15, 0, -0.1)]]},
+        "lower_leg_l": {"rot": [[0.0, Vector3(0, 0, 0)], [0.9, Vector3(-0.5, 0, 0)]]},
+    })
+
+func play_action(action_name: String) -> void:
+    if player == null:
+        return
+    if dead and action_name != "death":
+        return
+    if not player.has_animation(action_name):
+        return
+    action = action_name
+    player.speed_scale = 1.0
+    player.play(action_name, 0.08)
+
+func _on_animation_finished(finished: StringName) -> void:
+    if String(finished) == action and action != "death":
+        action = ""
+
+func _process(_delta: float) -> void:
+    if player == null:
+        return
+    var unit = get_parent()
+    if unit == null:
+        return
+    var unit_alive := true
+    if unit.get("alive") != null:
+        unit_alive = bool(unit.get("alive"))
+    if not unit_alive and not dead:
+        dead = true
+        action = "death"
+        player.speed_scale = 1.0
+        player.play("death", 0.1)
+        return
+    if unit_alive and dead:
+        dead = false
+        action = ""
+        player.play("idle", 0.15)
+        return
+    if dead:
+        return
+    if action != "" and player.is_playing():
+        return
+    action = ""
+    var speed := 0.0
+    if unit is CharacterBody3D:
+        var velocity: Vector3 = unit.velocity
+        speed = Vector2(velocity.x, velocity.z).length()
+    if speed > 0.6:
+        player.speed_scale = clampf(speed / 6.0, 0.7, 1.9)
+        if player.current_animation != "run":
+            player.play("run", 0.15)
+    else:
+        player.speed_scale = 1.0
+        if player.current_animation != "idle":
+            player.play("idle", 0.2)
+`;
+
+/**
+ * ENet LAN multiplayer scaffold. Offline bots stay the default: no peer
+ * is created until host/join is requested (H/J keys, --host / --join=IP
+ * user args, or host_game()/join_game() calls). The host spawns one
+ * avatar per peer through the scene MultiplayerSpawner; each avatar
+ * carries a MultiplayerSynchronizer (authority = owning peer) that
+ * replicates its transform, and the owning peer copies its hero
+ * transform onto its avatar every frame. This is a LAN scaffold only:
+ * no online matchmaking, NAT traversal, authentication, or
+ * authoritative simulation of bots/minions/combat (those stay local
+ * per peer).
+ */
+export const SCAFFOLD_NET_SESSION_GD = `extends Node
+## ENet LAN session scaffold. Press H to host, J to join 127.0.0.1,
+## L to leave; or launch with --host / --join=<ip> [--port=<n>].
+## Offline bots are the default and keep running locally on every peer;
+## only peer hero avatars are replicated. LAN only: no matchmaking,
+## NAT traversal, authentication, or authoritative server simulation.
+
+const DEFAULT_PORT := 7777
+const MAX_CLIENTS := 9
+
+var status := "offline (H host, J join LAN)"
+var hero = null
+var spawner = null
+var net_label = null
+
+func _ready() -> void:
+    hero = get_parent().get_node_or_null("Hero") if get_parent() != null else null
+    spawner = get_parent().get_node_or_null("PlayerSpawner") if get_parent() != null else null
+    net_label = get_parent().get_node_or_null("Hud/NetLabel") if get_parent() != null else null
+    if spawner != null:
+        spawner.spawn_function = Callable(self, "_make_peer_avatar")
+    multiplayer.peer_connected.connect(_on_peer_connected)
+    multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+    multiplayer.connected_to_server.connect(_on_connected_to_server)
+    multiplayer.connection_failed.connect(_on_connection_failed)
+    multiplayer.server_disconnected.connect(_on_server_disconnected)
+    var port := DEFAULT_PORT
+    var join_address := ""
+    var host := false
+    for arg in OS.get_cmdline_user_args():
+        if arg == "--host":
+            host = true
+        elif arg.begins_with("--join="):
+            join_address = arg.trim_prefix("--join=")
+        elif arg.begins_with("--port="):
+            port = int(arg.trim_prefix("--port="))
+    if host:
+        host_game(port)
+    elif join_address != "":
+        join_game(join_address, port)
+    _update_label()
+
+func is_online() -> bool:
+    return multiplayer.multiplayer_peer != null \\
+        and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
+
+func peer_count() -> int:
+    return multiplayer.get_peers().size() if is_online() else 0
+
+func host_game(port: int = DEFAULT_PORT) -> Error:
+    leave_game()
+    var peer := ENetMultiplayerPeer.new()
+    var error := peer.create_server(port, MAX_CLIENTS)
+    if error != OK:
+        status = "host failed (error %d)" % error
+        _update_label()
+        return error
+    multiplayer.multiplayer_peer = peer
+    status = "hosting LAN on port %d (id %d)" % [port, multiplayer.get_unique_id()]
+    _spawn_avatar_for(multiplayer.get_unique_id())
+    _update_label()
+    print("Maker net: ", status)
+    return OK
+
+func join_game(address: String = "127.0.0.1", port: int = DEFAULT_PORT) -> Error:
+    leave_game()
+    var peer := ENetMultiplayerPeer.new()
+    var error := peer.create_client(address, port)
+    if error != OK:
+        status = "join failed (error %d)" % error
+        _update_label()
+        return error
+    multiplayer.multiplayer_peer = peer
+    status = "joining %s:%d ..." % [address, port]
+    _update_label()
+    print("Maker net: ", status)
+    return OK
+
+func leave_game() -> void:
+    if multiplayer.multiplayer_peer != null:
+        multiplayer.multiplayer_peer.close()
+        multiplayer.multiplayer_peer = null
+    status = "offline (H host, J join LAN)"
+    _update_label()
+
+func _spawn_avatar_for(peer_id: int) -> void:
+    # Only the server spawns; the MultiplayerSpawner replicates the
+    # avatar node to every connected peer (and to later joiners).
+    if spawner == null or not multiplayer.is_server():
+        return
+    if get_parent().get_node_or_null("PeerAvatar_%d" % peer_id) != null:
+        return
+    spawner.spawn({"peer_id": peer_id})
+
+func _make_peer_avatar(data) -> Node:
+    var peer_id := 0
+    if data is Dictionary:
+        peer_id = int(data.get("peer_id", 0))
+    var avatar := Node3D.new()
+    avatar.name = "PeerAvatar_%d" % peer_id
+    var visual := MeshInstance3D.new()
+    var mesh := CapsuleMesh.new()
+    mesh.radius = 0.55
+    mesh.height = 1.9
+    visual.mesh = mesh
+    var material := StandardMaterial3D.new()
+    material.albedo_color = Color.from_hsv(fmod(float(peer_id) * 0.37, 1.0), 0.65, 0.95)
+    visual.material_override = material
+    visual.position = Vector3(0, 0.9, 0)
+    avatar.add_child(visual)
+    var label := Label3D.new()
+    label.text = "PEER %d" % peer_id
+    label.position = Vector3(0, 2.3, 0)
+    label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+    label.font_size = 64
+    label.pixel_size = 0.012
+    avatar.add_child(label)
+    var config := SceneReplicationConfig.new()
+    config.add_property(NodePath(".:position"))
+    config.property_set_spawn(NodePath(".:position"), true)
+    config.property_set_replication_mode(NodePath(".:position"), SceneReplicationConfig.REPLICATION_MODE_ALWAYS)
+    config.add_property(NodePath(".:rotation"))
+    config.property_set_spawn(NodePath(".:rotation"), true)
+    config.property_set_replication_mode(NodePath(".:rotation"), SceneReplicationConfig.REPLICATION_MODE_ALWAYS)
+    var synchronizer := MultiplayerSynchronizer.new()
+    synchronizer.name = "Sync"
+    synchronizer.replication_config = config
+    synchronizer.root_path = NodePath("..")
+    avatar.add_child(synchronizer)
+    avatar.set_multiplayer_authority(peer_id)
+    # Each peer hides its own avatar; the local hero is already visible.
+    avatar.visible = peer_id != multiplayer.get_unique_id()
+    return avatar
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_ping(from_peer: int) -> void:
+    print("Maker net: ping from peer ", from_peer, " (I am ", multiplayer.get_unique_id(), ")")
+
+func _on_peer_connected(peer_id: int) -> void:
+    print("Maker net: peer connected ", peer_id)
+    _spawn_avatar_for(peer_id)
+    net_ping.rpc_id(peer_id, multiplayer.get_unique_id())
+    _update_label()
+
+func _on_peer_disconnected(peer_id: int) -> void:
+    print("Maker net: peer disconnected ", peer_id)
+    var avatar = get_parent().get_node_or_null("PeerAvatar_%d" % peer_id) if get_parent() != null else null
+    if avatar != null and multiplayer.is_server():
+        avatar.queue_free()
+    _update_label()
+
+func _on_connected_to_server() -> void:
+    status = "connected to LAN host (id %d)" % multiplayer.get_unique_id()
+    _update_label()
+    print("Maker net: ", status)
+
+func _on_connection_failed() -> void:
+    status = "connection failed (offline bots still running)"
+    multiplayer.multiplayer_peer = null
+    _update_label()
+
+func _on_server_disconnected() -> void:
+    status = "host disconnected (offline bots still running)"
+    multiplayer.multiplayer_peer = null
+    _update_label()
+
+func _unhandled_input(event: InputEvent) -> void:
+    if event is InputEventKey and event.pressed and not event.echo:
+        match event.physical_keycode:
+            KEY_H:
+                host_game()
+            KEY_J:
+                join_game()
+            KEY_L:
+                leave_game()
+
+func _process(_delta: float) -> void:
+    if not is_online() or hero == null or not is_instance_valid(hero):
+        return
+    # Copy the local hero transform onto our own avatar; its
+    # MultiplayerSynchronizer (authority = this peer) replicates it.
+    var own = get_parent().get_node_or_null("PeerAvatar_%d" % multiplayer.get_unique_id())
+    if own != null:
+        own.global_position = hero.global_position
+        own.rotation.y = hero.rotation.y
+
+func _update_label() -> void:
+    if net_label != null:
+        net_label.text = "Net: " + status + ("  peers %d" % peer_count() if is_online() else "")
 `;
