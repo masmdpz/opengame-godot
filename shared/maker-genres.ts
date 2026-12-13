@@ -1266,14 +1266,14 @@ func _setup_racing() -> void:
     _build_car(player, Color(0.1, 0.7, 0.95))
     var rival := Node3D.new()
     rival.name = "Rival"
-    rival.position = Vector3(-14, 0, 30)
+    rival.position = Vector3(-16, 0, 34)
     add_child(rival)
     _build_car(rival, Color(0.95, 0.3, 0.25))
     _label3d(rival, Vector3(0, 2.6, 0), "RIVAL", Color(1, 0.6, 0.5))
     state["rival"] = rival
     state["rival_checkpoint"] = 0
     state["rival_lap"] = 1
-    state["rival_speed"] = 15.5
+    state["rival_speed"] = 14.2
     for spot in [Vector3(0, 0, 0), Vector3(-16, 0, -14), Vector3(16, 0, 14), Vector3(18, 0, -18), Vector3(-18, 0, 18)]:
         _decor_tree(spot, 1.25)
     dialog_text = "Ikuti checkpoint CP1 sampai CP4, 3 lap!"
@@ -1346,7 +1346,7 @@ func _tick_racing(dt: float) -> void:
     to_target.y = 0.0
     var player_progress := float((lap - 1) * 4 + checkpoint)
     var rival_progress := float((int(state["rival_lap"]) - 1) * 4 + int(state["rival_checkpoint"]))
-    var rival_speed := float(state["rival_speed"]) + clampf((player_progress - rival_progress) * 0.7, -2.0, 2.5)
+    var rival_speed := float(state["rival_speed"]) + clampf((player_progress - rival_progress) * 0.6, -2.0, 1.4)
     if to_target.length() > 0.5:
         rival.position += to_target.normalized() * rival_speed * dt
         rival.rotation.y = atan2(-to_target.x, -to_target.z)
@@ -2062,7 +2062,7 @@ func _tick_sports(dt: float) -> void:
         if absf(move_input.y) < 0.1:
             aim_z = 3.4 if ball.position.z <= 0.0 else -3.4
         var target := Vector3(26.0, 0.55, aim_z)
-        velocity = (target - ball.position).normalized() * 30.0
+        velocity = (target - ball.position).normalized() * 34.0
         _sfx("hit")
         _rig_action("attack")
         _banner("Tendangan ke gawang!")
@@ -2073,10 +2073,10 @@ func _tick_sports(dt: float) -> void:
         ball.position.z = clampf(ball.position.z, -15.2, 15.2)
         velocity.z = -velocity.z * 0.55
     # Goalkeeper tracks the ball and blocks close shots.
-    var goalie_speed := 7.5 if ball.position.x > 8.0 else 4.5
+    var goalie_speed := 5.4 if ball.position.x > 8.0 else 4.0
     goalie.position.z = move_toward(goalie.position.z, clampf(ball.position.z, -4.4, 4.4), goalie_speed * dt)
     goalie.position.x = 22.5
-    if ball.position.distance_to(goalie.position + Vector3(0, 0.55, 0)) < 1.7 and velocity.x > 3.0:
+    if ball.position.distance_to(goalie.position + Vector3(0, 0.55, 0)) < 1.35 and velocity.x > 3.0:
         velocity = Vector3(-13.0, 0, rng.randf_range(-7.0, 7.0))
         ball.position.x = 21.2
         _banner("Ditepis kiper!")
