@@ -983,7 +983,7 @@ function synthesizeGodotScaffold(
     { name: 'CameraRig', type: 'Node3D', position: [-42, 0, 42], script: 'scripts/camera_rig.gd' },
     { name: 'Camera', type: 'Camera3D', parent: 'CameraRig', position: [0, 34, 24], rotation: [-0.95, 0, 0], current: true, fov: 50 },
     { name: 'Hud', type: 'CanvasLayer' },
-    { name: 'HudTitle', type: 'Label', parent: 'Hud', position: [24, 18], size: [720, 28], text: features.moba ? 'MOBA OFFLINE - playable core (WASD move, Space attack, Q/E skills, B shop)' : 'Maker scaffold (WASD move, Space attack, Q/E skills, B shop)' },
+    { name: 'HudTitle', type: 'Label', parent: 'Hud', position: [24, 18], size: [720, 28], text: features.moba ? 'MOBA OFFLINE - playable core' : 'Maker scaffold - playable core' },
     { name: 'ObjectiveLabel', type: 'Label', parent: 'Hud', position: [24, 48], size: [720, 28], text: 'Objective: destroy an enemy turret, then the enemy base.' },
     { name: 'ScoreLabel', type: 'Label', parent: 'Hud', anchorsPreset: 'centerTop', position: [-190, 16], size: [380, 30], text: 'ALLY 0 - 0 ENEMY   00:00   K/D 0/0' },
     { name: 'HealthBar', type: 'ProgressBar', parent: 'Hud', position: [24, 84], size: [320, 22], minValue: 0, maxValue: 650, value: 650, showPercentage: false },

@@ -141,7 +141,7 @@ func _update_label() -> void:
     if label != null:
         label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
         label.font_size = 64
-        label.pixel_size = 0.02
+        label.pixel_size = 0.012
         label.text = "%s %d/%d" % [display_name, int(ceil(health)), int(max_health)]
 `;
 
@@ -817,7 +817,7 @@ func _update_label() -> void:
     if label != null:
         label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
         label.font_size = 64
-        label.pixel_size = 0.02
+        label.pixel_size = 0.012
         label.text = "%s %d/%d" % [display_name, int(ceil(health)), int(max_health)]
 `;
 
@@ -881,7 +881,7 @@ func _update_label() -> void:
     if label != null:
         label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
         label.font_size = 72
-        label.pixel_size = 0.02
+        label.pixel_size = 0.012
         var suffix := " (protected)" if is_protected() else ""
         label.text = "%s %d/%d%s" % [display_name, int(ceil(health)), int(max_health), suffix]
 `;
