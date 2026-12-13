@@ -720,7 +720,40 @@ are built at runtime so the authored scene stays inside the 200-node
 builder cap; runtime node count is therefore higher than the authored
 count and is measured in the v13 probe evidence. The arena is
 120×120 world units (a 240 m brief is not matched 1:1 — labeled
-limitation). Non-combat 3D briefs instead get an explorer core
+limitation). Briefs naming a genre instead get that genre's own
+playable core (`shared/maker-genres.ts`, detected from Indonesian or
+English prompt/title/tasks or the declared `genre` field; only an
+explicit MOBA/5v5 brief keeps the MOBA scaffold, so incidental words
+like turret/hero never swallow a genre brief): **platformer**
+(side-view gravity/double jump, coins, stompable patrol enemies, goal
+flag), **shooter** (TPS arena, aim-assist fire, magazine/reload, armed
+enemies that shoot back), **racing** (checkpoint circuit, 3 laps,
+rival AI, race position), **RPG** (NPC quest giver, dialog, slime
+hunt, XP/levels, gold, potions), **puzzle** (grid crate pushing onto
+target pads, move counter, reset), **survival** (3 zombie waves
+against player and base core, supply drops), **tower defense** (build
+pads, turret cost/upgrade, gold economy, pathing waves, base lives),
+**runner** (three lanes, jump/slide/dodge obstacles, coins, distance),
+**fighting** (1v1 light/heavy attacks, block, AI opponent, best-of-3
+rounds) and **sports** (soccer dribbling/kicking, goalkeeper AI,
+first to 3 goals). Every genre core carries menu, HUD, Android touch
+controls plus keyboard, pause, result screen and career save, with a
+real win/lose or score condition. Genres without their own core
+(horror, battle royale, stealth, sandbox/crafting, roguelike, visual
+novel/story, MMORPG, strategy/RTS, tycoon/simulation, rhythm, card/
+board/idle, dating, metroidvania, soulslike, match-3/sudoku,
+non-soccer sports, or any unrecognized declared genre) **degrade
+honestly**: the nearest playable core is generated and plan warnings
+plus `README-MAKER.md` name the requested genre and state the result
+is not that genre — never an error, never a generic scaffold claimed
+as the requested genre. Genre cores are 3D (side-view where the genre
+reads that way); a 2D brief naming a genre gets the 3D genre core with
+the dimension change labeled in warnings/README. On web briefs an
+unrecognized `genre` maps to the nearest web genre (rpg→story,
+survival→horror, puzzle/tower-defense/runner/fighting/sports→casual)
+and unrecognized `style`/`setting` values are omitted, each with a
+labeled warning instead of `INVALID_ARGUMENT`. Non-combat 3D briefs
+instead get an explorer core
 (menu/pause/settings/save, timer, orbs, beacon, win/lose result), and
 the 2D scaffold is a playable core of its own (menu/pause/settings/
 save, lives, timer, touch controls, coins, enemies, goal flag,

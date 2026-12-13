@@ -1158,7 +1158,7 @@ func _tick_shooter(dt: float) -> void:
     spawn_left -= dt
     if spawned < 12 and alive_count < 4 and spawn_left <= 0.0:
         spawn_left = 1.6
-        var gate_x := [-18.0, -6.0, 6.0, 18.0][spawned % 4]
+        var gate_x: float = [-18.0, -6.0, 6.0, 18.0][spawned % 4]
         _spawn_enemy(Vector3(gate_x, 0, -23), 68.0, 4.6, Color(0.9, 0.3, 0.25), "MUSUH")
         state["spawned"] = spawned + 1
     if secondary_pressed and ammo < 12 and reload_left <= 0.0:

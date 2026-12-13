@@ -269,6 +269,30 @@ simulation). `assertSinglePlayerAuthoring` forbids agent authoring of multiplaye
 277 built-in web game templates (`templates/games/`) + 3 kits (`arcade-2d`, `coop-3d`,
 `moba-5v5`) + vendor Three.js + Knight/Mage `.glb` characters. Creation is
 `GameBrief { prompt, genre, style, setting, multiplayer, orientation?, playableAd? }`
+
+**Genre coverage (OpenGame Maker, 2026-12-13):** prompt-only Godot
+briefs naming a genre synthesize that genre's playable core —
+platformer, shooter, racing, RPG, puzzle, survival, tower defense,
+runner, fighting and sports, each with menu/HUD/touch+keyboard
+controls/pause/result/save and a win/lose or score condition —
+detected from Indonesian or English briefs or the declared `genre`
+field. Explicit MOBA/5v5 briefs keep the MOBA scaffold; non-combat
+briefs keep the explorer core; plain 2D briefs keep the 2D core.
+Genres without their own core (horror, battle royale, stealth,
+sandbox/crafting, roguelike, visual novel/story, MMORPG,
+strategy/RTS, tycoon/simulation, rhythm, card/board/idle, dating,
+metroidvania, soulslike, match-3/sudoku, non-soccer sports, unknown
+declared genres) degrade to the nearest playable core with the
+requested-vs-delivered genre labeled in plan warnings and the
+generated `README-MAKER.md` — no error, no generic scaffold claimed
+as the requested genre. Genre cores are 3D (side-view where
+applicable); a 2D genre brief gets the 3D core with the dimension
+change labeled. Web briefs map unrecognized genre/style/setting
+values to the nearest supported value (or omit style/setting) with
+labeled warnings instead of `INVALID_ARGUMENT`. Preview tasks map to
+genre systems only inside their genre; unmapped tasks stay labeled
+not executed. The deliverable remains a Godot project ZIP, not an
+APK/.exe.
 (`shared/game-contract.ts:35`) — `create()` copies the matching kit/starter and returns
 `{ game, agentInstruction }`; it does **not** LLM-generate content. This path has the only
 visual verification in the product: deterministic `simulate()`, headless-browser
