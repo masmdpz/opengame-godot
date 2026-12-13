@@ -483,7 +483,7 @@ test('MOBA scaffold executes preview tasks as real gameplay systems', () => {
     'EnemyBotBottom', 'EnemyBotMid', 'EnemyBotRoam', 'EnemyBotSupport', 'EnemyBotTop',
   ]);
   assert.equal(byName.get('JungleMonster')?.script, 'scripts/bot.gd');
-  for (const hud of ['HealthBar', 'HealthLabel', 'GoldLabel', 'SkillLabel', 'ObjectiveLabel', 'Minimap', 'AttackButton', 'SkillQButton', 'SkillEButton', 'ShopButton']) {
+  for (const hud of ['HealthBar', 'HealthLabel', 'GoldLabel', 'SkillLabel', 'ObjectiveLabel', 'ScoreLabel', 'Minimap', 'AttackButton', 'SkillQButton', 'SkillEButton', 'ShopButton']) {
     assert.ok(nodes.some((node) => node.name === hud && node.parent === 'Hud'), `HUD contains ${hud}`);
   }
   const write = plan.steps.find((step) => step.tool === 'motion_godot_write_files');

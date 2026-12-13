@@ -834,7 +834,7 @@ function synthesizeGodotScaffold(
   });
   const rockSpots: Array<[number, number, number]> = [
     [-18, -12, 1.2], [18, 12, 1.0], [-30, 26, 0.8], [30, -26, 0.9],
-    [-6, -18, 0.7], [6, 18, 0.75], [-40, 18, 1.0], [40, -18, 1.1],
+    [-6, -18, 0.7], [6, 18, 0.75], [40, -18, 1.1],
   ];
   rockSpots.forEach(([x, z, scale], index) => {
     nodes.push({
@@ -985,6 +985,7 @@ function synthesizeGodotScaffold(
     { name: 'Hud', type: 'CanvasLayer' },
     { name: 'HudTitle', type: 'Label', parent: 'Hud', position: [24, 18], size: [720, 28], text: features.moba ? 'MOBA OFFLINE - playable core (WASD move, Space attack, Q/E skills, B shop)' : 'Maker scaffold (WASD move, Space attack, Q/E skills, B shop)' },
     { name: 'ObjectiveLabel', type: 'Label', parent: 'Hud', position: [24, 48], size: [720, 28], text: 'Objective: destroy an enemy turret, then the enemy base.' },
+    { name: 'ScoreLabel', type: 'Label', parent: 'Hud', anchorsPreset: 'centerTop', position: [-190, 16], size: [380, 30], text: 'ALLY 0 - 0 ENEMY   00:00   K/D 0/0' },
     { name: 'HealthBar', type: 'ProgressBar', parent: 'Hud', position: [24, 84], size: [320, 22], minValue: 0, maxValue: 650, value: 650, showPercentage: false },
     { name: 'HealthLabel', type: 'Label', parent: 'Hud', position: [356, 84], size: [240, 28], text: 'HP 650/650  Lv 1' },
     { name: 'GoldLabel', type: 'Label', parent: 'Hud', position: [24, 114], size: [420, 28], text: 'Gold 300  Items 0 (B: buy 200g)' },

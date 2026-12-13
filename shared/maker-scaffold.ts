@@ -381,6 +381,7 @@ var xp := 0
 var xp_next := 100
 var attack_cooldown_left := 0.0
 var heal_cooldown_left := 0.0
+var skill_cooldown_left := 6.0
 var respawn_left := 0.0
 var retreating := false
 var spawn_position := Vector3.ZERO
@@ -580,8 +581,19 @@ func _physics_process(delta: float) -> void:
         if global_position.distance_to(spawn_position) < 12.0:
             heal(50.0 * delta)
         return
+    skill_cooldown_left = maxf(0.0, skill_cooldown_left - delta)
     var target = _nearest_enemy(aggro_range)
     if target != null:
+        if skill_cooldown_left <= 0.0 and global_position.distance_to(target.global_position) <= 8.0:
+            skill_cooldown_left = 9.0
+            for unit in get_tree().get_nodes_in_group("combat_units"):
+                if unit == self or int(unit.get("team")) == team:
+                    continue
+                if bool(unit.call("is_alive")) and global_position.distance_to(unit.global_position) <= 7.5:
+                    unit.call("take_damage", 70.0, self)
+            var parent = get_parent()
+            if parent != null and parent.has_method("play_sfx"):
+                parent.call("play_sfx", "skill")
         if global_position.distance_to(target.global_position) <= attack_range:
             velocity = Vector3.ZERO
             if attack_cooldown_left <= 0.0:
@@ -890,12 +902,18 @@ const MinionScript = preload("res://scripts/minion.gd")
 var wave_timer := 3.0
 var wave_number := 0
 var game_over := false
+var match_time := 0.0
+var ally_kills := 0
+var enemy_kills := 0
+var hero_kills := 0
+var hero_deaths := 0
 var hero = null
 var health_bar = null
 var health_label = null
 var gold_label = null
 var skill_label = null
 var objective_label = null
+var score_label = null
 var sfx_players: Array = []
 var sfx_index := 0
 var last_sfx := ""
@@ -959,6 +977,7 @@ func _ready() -> void:
     gold_label = get_node_or_null("Hud/GoldLabel")
     skill_label = get_node_or_null("Hud/SkillLabel")
     objective_label = get_node_or_null("Hud/ObjectiveLabel")
+    score_label = get_node_or_null("Hud/ScoreLabel")
     for unit in get_tree().get_nodes_in_group("combat_units"):
         if unit.has_signal("died"):
             unit.died.connect(_on_unit_died)
@@ -991,6 +1010,8 @@ func _wire_button(node_path: String, method: String) -> void:
         button.pressed.connect(func() -> void: hero.call(method))
 
 func _process(delta: float) -> void:
+    if not game_over:
+        match_time += delta
     _update_hud()
     if game_over or not ENABLE_MINION_WAVES:
         return
@@ -1011,6 +1032,10 @@ func _update_hud() -> void:
         gold_label.text = "Gold %d  Items %d (B: buy 200g)" % [int(hero.get("gold")), int(hero.get("items_bought"))]
     if skill_label != null:
         skill_label.text = "Space attack  Q skill %.0fs  E heal %.0fs" % [float(hero.get("q_cooldown_left")), float(hero.get("e_cooldown_left"))]
+    if score_label != null:
+        var minutes := int(match_time) / 60
+        var seconds := int(match_time) % 60
+        score_label.text = "ALLY %d - %d ENEMY   %02d:%02d   K/D %d/%d" % [ally_kills, enemy_kills, minutes, seconds, hero_kills, hero_deaths]
 
 func _lane_waypoints(team: int) -> Array[Vector3]:
     var route: Array[Vector3] = [
@@ -1076,6 +1101,15 @@ func _spawn_wave() -> void:
 
 func _on_unit_died(unit, attacker) -> void:
     var kind := String(unit.get("unit_kind"))
+    if kind == "bot" or kind == "hero":
+        if int(unit.get("team")) == 1:
+            ally_kills += 1
+        elif int(unit.get("team")) == 0:
+            enemy_kills += 1
+        if is_instance_valid(attacker) and attacker == hero:
+            hero_kills += 1
+        if unit == hero:
+            hero_deaths += 1
     if is_instance_valid(attacker) and attacker.has_method("gain_rewards"):
         var reward_gold := 0
         var reward_xp := 0
