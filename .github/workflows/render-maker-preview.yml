@@ -1,0 +1,71 @@
+name: Render Maker Preview (Godot)
+run-name: "Maker Preview ${{ inputs.build-id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      brief-url:
+        description: "HTTPS URL of the Maker brief JSON"
+        required: true
+      brief-sha256:
+        description: "Expected SHA-256 of the brief (empty to skip)"
+        required: false
+        default: ""
+      build-id:
+        description: "Correlation ID from OASIS backend"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_STATUS: "stable"
+
+jobs:
+  render-maker-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Download and verify brief
+        env:
+          BRIEF_URL: ${{ inputs.brief-url }}
+          BRIEF_SHA: ${{ inputs.brief-sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$BRIEF_URL" in
+            https://api.github.com/*)
+              curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$BRIEF_URL" -o brief.json ;;
+            *)
+              curl -fL "$BRIEF_URL" -o brief.json ;;
+          esac
+          if [ -n "$BRIEF_SHA" ]; then echo "$BRIEF_SHA  brief.json" | sha256sum -c -; fi
+
+      - name: Install Godot, Xvfb, ffmpeg, Bun
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_STATUS}"
+          curl -fL "$BASE/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64.zip" -o godot.zip
+          unzip -q godot.zip && chmod +x "Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64"
+          echo "OPENGAME_GODOT_BIN=$PWD/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64" >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb ffmpeg libgl1-mesa-dri
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Render preview photo and video
+        run: |
+          mkdir -p preview-bundle
+          bun scripts/render-maker-preview.mjs brief.json preview-bundle
+          ls -la preview-bundle && sha256sum preview-bundle/*
+
+      - name: Upload preview media
+        uses: actions/upload-artifact@v4
+        with:
+          name: maker-preview-media
+          path: preview-bundle
+          if-no-files-found: error
+          retention-days: 30

@@ -731,6 +731,10 @@ export function formatSuperAgentToolLabel(tool: string, args?: Record<string, un
       return 'Started Maker run';
     case 'openmotion_maker_job_status':
       return 'Checked Maker job status';
+    case 'openmotion_maker_preview':
+      return 'Started Maker preview';
+    case 'openmotion_maker_preview_status':
+      return 'Checked Maker preview status';
     case 'openmotion_godot_create_project':
       return 'Created Godot project';
     case 'openmotion_godot_get_project':

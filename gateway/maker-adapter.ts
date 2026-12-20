@@ -71,13 +71,16 @@ import {
   PROJECT_REVISION_PLACEHOLDER,
   makerBriefContentHash,
   makerPlanContentHash,
+  normalizeMakerModelSelection,
   planMakerBrief,
   validateMakerPlanLimits,
   resolveMakerPlanGate,
   type MakerBriefInput,
   type MakerExecutionPlan,
   type MakerExecutionStep,
+  type MakerModelSelection,
 } from '../shared/maker-planner.ts';
+import { getMakerPreviewJob, startMakerPreview, type MakerPreviewInput } from './maker-preview.ts';
 
 /** Default overall run deadline (10 minutes; OG-8 recommends >= 300 s). */
 export const MAKER_RUN_DEFAULT_TIMEOUT_MS = 600_000;
@@ -121,6 +124,7 @@ export type MakerErrorCode =
   | 'UNSUPPORTED'
   | 'TIMEOUT'
   | 'NOT_FOUND'
+  | 'PROJECT_EXISTS'
   | 'INVALID_ARGUMENT'
   | 'TOOL_FAILED';
 
@@ -185,8 +189,12 @@ export function mapMakerError(error: unknown): MakerAdapterError {
     case 'GODOT_PROJECT_NOT_FOUND':
     case 'GODOT_TEMPLATE_NOT_FOUND':
       return makerFail('NOT_FOUND', 404, plain);
+    case 'GODOT_PROJECT_EXISTS':
+      return makerFail('PROJECT_EXISTS', 409,
+        `Godot project ${plain} already exists; refusing to overwrite it. Run again to allocate a fresh project id.`,
+        { projectId: plain });
     case 'GODOT_ARCHIVE_TOO_LARGE':
-      return makerFail('LIMIT_EXCEEDED', 400, plain, { limit: 'max-256mib-archive' });
+      return makerFail('LIMIT_EXCEEDED', 400, plain, { limit: 'archive-resource-guard' });
     case 'LIMIT_EXCEEDED':
       return makerFail('LIMIT_EXCEEDED', 400, plain);
     case 'UNSUPPORTED':
@@ -235,6 +243,14 @@ export type MakerJob = {
   contentHash: string;
   /** OpenGame execution-plan id once create_plan has run, else null. */
   openGamePlanId: string | null;
+  /**
+   * Plan warnings: implemented enrichments and labeled degradations
+   * (reference image not used yet, skipped model assets, LAN limits).
+   * Surfaced on every poll so a degraded feature is never silent.
+   */
+  warnings: string[];
+  /** User model selection recorded for this run, or null when none was sent. */
+  modelSelection: MakerModelSelection | null;
 };
 
 /** Explicit user approval attested by the OASIS backend (contract 8). */
@@ -288,6 +304,13 @@ export type MakerRunInput = {
    * live as long as the run record (in memory; terminal TTL applies).
    */
   idempotencyKey?: string;
+  /**
+   * User-selected planner model sent beside the brief/plan. Recorded on
+   * the plan/job and bound into the plan contentHash; never ignored.
+   */
+  plannerModel?: unknown;
+  /** Per-role model assignments sent beside the brief/plan. */
+  assignments?: unknown;
 };
 
 type MakerRunRecord = {
@@ -300,6 +323,8 @@ type MakerRunRecord = {
   /** Idempotency binding: caller key + hash of the received brief/plan. */
   idempotencyKey: string | null;
   inputContentHash: string;
+  /** True when approval.contentHash bound this run to the approved input. */
+  approvalBound: boolean;
   enqueuedAt: number;
   /** Set when execution actually starts; the deadline counts from here,
    * not from enqueue, so queue wait does not consume the run budget. */
@@ -494,6 +519,56 @@ async function dispatchMakerStep(
   throw makerFail('UNSUPPORTED', 400, `Maker plan step uses unsupported tool ${step.tool}.`, { tool: step.tool });
 }
 
+
+/**
+ * A re-run of the same brief reuses the deterministic projectId, so the
+ * project directory from the first run already exists and create_project
+ * would fail (or worse, overwrite it). Allocate a fresh unique id before
+ * the execution plan and approvals are created, rewriting every step
+ * argument bound to the old id and recomputing the plan content hash.
+ * The approved brief content is unchanged; only the on-disk project
+ * directory name differs, and the result reports the allocated id.
+ */
+async function allocateUniqueGodotProjectId(
+  plan: MakerExecutionPlan, workspace: string, runId: string,
+): Promise<string | null> {
+  if (plan.engine !== 'godot') return null;
+  const exists = async (id: string): Promise<boolean> => {
+    try {
+      await dispatchGodotTool('motion_godot_get_project', { id }, workspace);
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/GODOT_PROJECT_NOT_FOUND|ENOENT|not found/i.test(message)) return false;
+      return true; // unknown state: never risk overwriting
+    }
+  };
+  if (!(await exists(plan.projectId))) return null;
+  const suffix = `-${runId.replace(/[^a-z0-9]/gi, '').slice(-6).toLowerCase()}`;
+  let candidate = `${plan.projectId.slice(0, 40 - suffix.length)}${suffix}`;
+  for (let attempt = 2; await exists(candidate); attempt += 1) {
+    const tail = `${suffix}-${attempt}`;
+    candidate = `${plan.projectId.slice(0, 40 - tail.length)}${tail}`;
+  }
+  const oldId = plan.projectId;
+  plan.projectId = candidate;
+  for (const step of plan.steps) {
+    for (const key of ['name', 'id', 'projectId'] as const) {
+      if (step.args[key] === oldId) step.args[key] = candidate;
+    }
+    // Deterministic requestIds from the first run would replay/conflict
+    // against the changed input; scope them to this allocation.
+    if (typeof step.args.requestId === 'string') step.args.requestId = `${step.args.requestId}${suffix}`;
+  }
+  plan.contentHash = makerPlanContentHash(plan);
+  for (const step of plan.steps) {
+    if (step.tool === 'motion_execution_plan' && 'contentHash' in step.args) {
+      step.args.contentHash = plan.contentHash;
+    }
+  }
+  return candidate;
+}
+
 async function executeMakerRun(runId: string): Promise<void> {
   pruneMakerRuns();
   const record = runs.get(runId);
@@ -520,6 +595,14 @@ async function executeMakerRun(runId: string): Promise<void> {
   try {
     job.status = 'running';
     touch(job);
+    if (!openGamePlanId && record.approvalBound) {
+      const allocated = await allocateUniqueGodotProjectId(plan, workspace, runId);
+      if (allocated) {
+        job.projectId = allocated;
+        job.message = `Project id already existed; allocated fresh project ${allocated}.`;
+        touch(job);
+      }
+    }
 
     // --- Phase 1: plan + approvals (no project mutation yet) --------------
     const basePlan: MakerExecutionPlan = JSON.parse(JSON.stringify(plan)) as MakerExecutionPlan;
@@ -728,8 +811,8 @@ async function executeMakerRun(runId: string): Promise<void> {
 }
 
 /**
- * Start a Maker run. Synchronous pre-checks (reference image, planner
- * limits, missing approval) reject immediately with the shared error
+ * Start a Maker run. Synchronous pre-checks (planner limits,
+ * missing approval) reject immediately with the shared error
  * model and write nothing; a valid run is queued and executed in the
  * background, and the caller polls motion_maker_job_status with runId.
  */
@@ -745,16 +828,15 @@ export function startMakerRun(
   if (hasBrief === hasPlan) {
     throw makerFail('INVALID_ARGUMENT', 400, 'Exactly one of brief or plan is required to start a Maker run.');
   }
-  const referenceImage = (input as { referenceImage?: unknown }).referenceImage
-    ?? (hasBrief ? (input.brief as MakerBriefInput).referenceImage : undefined);
-  // Any present value counts, not just a non-empty string: an object,
-  // number, or array referenceImage must not slip through as "absent".
-  if (referenceImage !== undefined && referenceImage !== null
-    && !(typeof referenceImage === 'string' && !referenceImage.trim())) {
-    throw makerFail('UNSUPPORTED', 400, 'Reference images are not supported in Maker Phase 1.', {
-      feature: 'referenceImage',
-    });
-  }
+  // A reference image no longer rejects the run: it is accepted and
+  // degraded with a labeled warning (Phase 2). A run-level
+  // referenceImage is folded into the brief copy the planner sees so
+  // the warning lands in plan.warnings and README-MAKER.md; the
+  // approval content hash is still computed over the brief exactly as
+  // received, so approval binding is unchanged.
+  const runReferenceImage = (input as { referenceImage?: unknown }).referenceImage;
+  const hasRunReferenceImage = runReferenceImage !== undefined && runReferenceImage !== null
+    && !(typeof runReferenceImage === 'string' && !runReferenceImage.trim());
 
   const runtimeRequested = typeof input.runtime === 'boolean'
     ? input.runtime
@@ -764,9 +846,26 @@ export function startMakerRun(
     throw makerFail('INVALID_ARGUMENT', 400, `timeoutMs must be an integer between ${MAKER_RUN_MIN_TIMEOUT_MS} and ${MAKER_RUN_MAX_TIMEOUT_MS}.`);
   }
 
+  // User model selection sent beside the brief/plan: normalized here so
+  // a malformed selection rejects instead of being silently dropped.
+  let runModelSelection: MakerModelSelection | null;
+  try {
+    runModelSelection = normalizeMakerModelSelection(input);
+  } catch (error) {
+    throw makerFail('INVALID_ARGUMENT', 400, error instanceof Error ? error.message : String(error));
+  }
+
   let plan: MakerExecutionPlan;
   if (hasBrief) {
-    const planned = planMakerBrief(input.brief as MakerBriefInput, { godotRuntimeAvailable: runtimeRequested });
+    const brief = input.brief as MakerBriefInput;
+    const briefForPlanning = hasRunReferenceImage
+      && (brief.referenceImage === undefined || brief.referenceImage === null)
+      ? { ...brief, referenceImage: runReferenceImage as string }
+      : brief;
+    const planned = planMakerBrief(briefForPlanning, {
+      godotRuntimeAvailable: runtimeRequested,
+      ...(runModelSelection ? { modelSelection: input } : {}),
+    });
     if (planned.success === false) {
       throw makerFail(
         planned.error as MakerErrorCode,
@@ -783,6 +882,27 @@ export function startMakerRun(
       || !Array.isArray(plan.steps) || plan.steps.length === 0
       || !Array.isArray(plan.tasks) || plan.tasks.length === 0) {
       throw makerFail('INVALID_ARGUMENT', 400, 'plan must be a MakerExecutionPlan with projectId, engine, tasks, and steps.');
+    }
+    if (runModelSelection) {
+      // Record the run-level selection on the supplied plan (copy, never
+      // mutate the caller's object) so it binds into the content hash
+      // verified below; a selection already on the plan must match.
+      if (plan.modelSelection
+        && JSON.stringify(plan.modelSelection) !== JSON.stringify(runModelSelection)) {
+        throw makerFail('APPROVAL_BINDING_MISMATCH', 409,
+          'Run-level plannerModel/assignments do not match the model selection recorded on the supplied plan.',
+          { planId: plan.id });
+      }
+      plan = { ...plan, modelSelection: runModelSelection };
+      // Keep the gate steps' contentHash in sync with the bound plan.
+      const boundHash = makerPlanContentHash(plan);
+      plan = {
+        ...plan,
+        contentHash: boundHash,
+        steps: plan.steps.map((step) => step.tool === 'motion_execution_plan'
+          ? { ...step, args: { ...step.args, contentHash: boundHash } }
+          : step),
+      };
     }
     // Supplied plans bypass the planner, so re-derive the documented
     // Maker limits from the steps before anything is queued.
@@ -909,6 +1029,13 @@ export function startMakerRun(
     planId: plan.id,
     contentHash: planContentHash,
     openGamePlanId,
+    warnings: [
+      ...(Array.isArray(plan.warnings) ? plan.warnings : []),
+      ...(hasRunReferenceImage && !hasBrief
+        ? ['Reference image received but not used for generation yet (Maker Phase 2): the supplied plan was executed as approved and the image was recorded here instead of being silently discarded.']
+        : []),
+    ],
+    modelSelection: plan.modelSelection ?? runModelSelection ?? null,
   };
   runs.set(runId, {
     job,
@@ -919,6 +1046,7 @@ export function startMakerRun(
     timeoutMs,
     idempotencyKey,
     inputContentHash,
+    approvalBound: approvalContentHash !== undefined,
     enqueuedAt: Date.now(),
     startedAt: null,
     finishedAt: null,
@@ -949,6 +1077,13 @@ export async function dispatchMakerTool(name: string, args: Record<string, unkno
   }
   if (name === 'motion_maker_job_status') {
     return { success: true, job: getMakerJob(args.runId) };
+  }
+  if (name === 'motion_maker_preview') {
+    const { previewId, job } = await startMakerPreview(workspace, args as unknown as MakerPreviewInput);
+    return { success: true, previewId, job };
+  }
+  if (name === 'motion_maker_preview_status') {
+    return { success: true, job: await getMakerPreviewJob(workspace, args.previewId) };
   }
   throw makerFail('INVALID_ARGUMENT', 400, `Unknown Maker tool: ${name}`);
 }

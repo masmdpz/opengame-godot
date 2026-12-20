@@ -1,6 +1,14 @@
 # OpenGame ↔ OASIS Maker Compatibility Audit
 
-> **Status:** Audit only (Batch 11, step 1). No code was changed in this audit.
+"> **Status:** Audit only (Batch 11, step 1). No code was changed in this audit.
+> **Superseded (2026-12-13):** the Phase 1 rejections recorded below
+> (reference image, skeletal animation, OBJ/FBX/glTF, Godot multiplayer)
+> no longer apply. Skeletal animation and ENet LAN multiplayer are
+> implemented in the Maker scaffold, GLB/glTF skins/animations and OBJ
+> models import, and reference images / unimportable model assets
+> degrade with labeled warnings. See `docs/OPENGAME_MAKER_API.md` §8
+> for the current contract; this audit is kept as the historical
+> record of the 2026-12-11 state.
 > **Date:** 2026-12-11. **OpenGame HEAD:** `04ef613` (branch `batch5/godot-3d-foundation`,
 > Batch 10 complete: full suite 1,877 tests — 1,859 pass / 0 fail / 18 skip).
 > **OASIS references audited (read-only, extracted to
@@ -96,6 +104,25 @@ The three critical blockers are in §5.
 
 ## 3. What OpenGame provides today (audited from source at HEAD `04ef613`)
 
+> **Reconciliation note (2026-12-14, HEAD `b6905c2`):** this section was
+> originally audited at `04ef613`. The stale claims found since have been
+> corrected in place below: there is no application scene-node cap
+> (`MAX_SCENE_NODES` is unbounded), GLB/glTF (skins/animations, relative
+> external dependencies) and OBJ models are accepted, skeletal authoring
+> exists at builder level (`Skeleton3D`/`BoneAttachment3D`/bone tracks;
+> retargeting does not), Godot multiplayer exists as an ENet
+> dedicated-server scaffold plus `MultiplayerSpawner`/
+> `MultiplayerSynchronizer` builder nodes (LAN/direct-IP, no NAT
+> traversal, matchmaking, or TLS), templates are installable via
+> `openmotion_godot_apply_template`, Maker has four adapter tools
+> including pre-approval preview (`openmotion_maker_preview`/`_status`,
+> real render only when a Godot binary is available, otherwise labeled
+> unavailable), and per-game APK/server/preview/validate workflows exist
+> in `.github/workflows/` (`workflow_dispatch` still requires them on
+> the default branch; debug signing only). OpenGame is a
+> generator/scaffold/tooling layer over the Godot 4.7.2 and Three.js
+> runtimes, not a game engine of its own.
+
 ### 3.1 HTTP API + execution gate + MCP
 
 - Server: `server.ts:1791` `startServer()`, default port **4173**, loopback by default
@@ -155,20 +182,28 @@ The three critical blockers are in §5.
   `aoTexture`, `shared/godot-tools.ts:331-333`) or `ShaderMaterial` with typed params.
   Environment: fog, glow, tonemapping (incl. ACES/AGX), procedural sky, volumetric fog,
   SSAO/SSIL/SDFGI.
-- **Hard limits (verified in code):** max **200 child nodes** per scene (2D and 3D),
-  `godot-projects.ts:787`, enforced `:870-871`, `:1177-1178`; coordinates ±1,000,000;
-  node names ≤64 chars; **GLB only** (`.gltf`/`.obj`/`.fbx` rejected,
-  `godot-projects.ts:835`, `shared/godot-tools.ts:285`); GLB must be **self-contained**
-  (magic `glTF`, version 2, declared length must equal file size — any external `.bin` or
-  texture fails, `godot-projects.ts:166-187`); assets PNG/JPEG/WebP/WAV/Ogg/GLB only,
+- **Hard limits (verified in code):** no application scene-node cap
+  (`MAX_SCENE_NODES = Number.POSITIVE_INFINITY`, `godot-projects.ts`;
+  physical memory/transport limits still apply); coordinates ±1,000,000;
+  node names ≤64 chars; models are **GLB/glTF/OBJ** (FBX rejected):
+  GLB/glTF import as PackedScenes with skins and animations, glTF external
+  buffer/image URIs must be relative paths beside the model, OBJ imports
+  as an ArrayMesh; assets PNG/JPEG/WebP/WAV/Ogg/GLB/glTF/OBJ only,
   signature-checked, 12 bytes–32 MiB each; **imported-model children not editable** and
   **scripts cannot attach to `ImportedModel3D`** (`godot-projects.ts:1423-1424, 1455-1459`);
   text writes ≤8 MiB per file and per batch; project inventory capped at **500 files**;
   runtime snapshot cap 5,000 files / 512 MiB; archive cap 256 MiB.
-- **Still no authoring:** skeletal animation (`Skeleton3D`/skin/retargeting — grep empty);
-  multi-file glTF / OBJ / FBX / non-GLB meshes; 2D animations & TileMap; **Godot
-  multiplayer networking** (no `MultiplayerPeer`/`ENet`/`WebSocketPeer` anywhere in the
-  Godot files — multiplayer exists only on the web/JS side, §3.4).
+- **Authoring status (reconciled 2026-12-14):** skeletal animation is authored at
+  builder level (`Skeleton3D` bone hierarchies, `BoneAttachment3D`, bone tracks,
+  imported GLB/glTF skins/animations); retargeting between skeletons is not.
+  Multi-file glTF with relative dependencies and OBJ meshes are accepted; FBX is
+  not. 2D animations & TileMap are still not covered by the structured 2D builder.
+  **Godot multiplayer exists** as an ENet dedicated-server scaffold
+  (`shared/maker-scaffold.ts`: `--server` headless mode, lobby/rooms,
+  server-authoritative hero state, snapshot replication, reconnect tokens, plus an
+  `oasis-ws` WebSocket transport) and `MultiplayerSpawner`/`MultiplayerSynchronizer`
+  builder nodes — LAN/direct-IP only, no NAT traversal, matchmaking service, or TLS;
+  local bots/minions/structures are not replicated.
   - *Doc-correction:* the task brief's "no authoring yet" list is partly stale at this HEAD.
     AnimationTree, navigation, 3D audio, shaders, channel-mapped PBR, UI/HUD, save/load,
     combat, inventory, quest, NPC AI, terrain, world streaming, and LOD **do exist** as
@@ -197,15 +232,17 @@ The three critical blockers are in §5.
   `masmdpz/opengame-mobile-cpp.` (trailing dot; name without dot 404s), public stock
   godot-cpp template, entry symbol `example_library_init`, extension name `opengame_native`.
   Build: SCons 4.11.1 + godot-cpp + NDK r29 (`29.0.14206865`), JDK 17, Gradle 8.11.1 shim.
-  - **Not a pipeline:** `scripts/build-godot-android-apk-project.mjs` builds one hardcoded
-    `apk-scene`, never compiles C++; `openmotion_godot_prepare_android_export` only writes
-    `export_presets.cfg` + icon and always returns `apkBuilt: false`; the actual APK export
-    is a manual Godot CLI/editor step. The GitHub Actions workflow
-    (`.github/workflows/build-android.yml`) is manual-dispatch only, **never run**, has a
-    known bug (clones godot-cpp branch `4.7.2`, which does not exist), and can only be
-    dispatched from the default branch (it exists only on `batch5/godot-3d-foundation`;
-    dispatch would need a merge to `main`, not authorized). Signing is the Godot **debug
-    keystore only** — no release signing.
+  - **Pipeline status (reconciled 2026-12-14):** `openmotion_godot_prepare_android_export`
+    still only writes `export_presets.cfg` + icon and returns `apkBuilt: false`, but
+    per-game APK delivery now has an in-repo manual-dispatch workflow
+    (`.github/workflows/build-game-apk.yml`: project ZIP via public HTTPS or GitHub
+    release-asset URL, SHA-256 checked, per-game preset, **debug signing only** — no
+    release signing), alongside `build-game-server.yml`, `render-maker-preview.yml`,
+    and `validate-maker-brief.yml`. `workflow_dispatch` requires the workflow file on
+    the default branch; successful APK runs were reported from the OASIS side on
+    2026-12-14, while reliable artifact download to the phone backend remains an
+    OASIS-side hardening item. The older `build-android.yml` GDExtension workflow is
+    separate from per-game APK delivery.
   - **On-device status, stated carefully:** the user installed the APK on their phone on
     2026-12-10 and sent a screenshot showing the app running with the Batch 5 scene
     rendered and no crash. That screenshot evidence lives in chat context, not in the repo
@@ -232,16 +269,16 @@ procedural-scatter, navigator-3d, wind-sway.gdshader, event-trigger-3d, debug-ov
 behavior-tree, main-menu, game-state-recorder. Each has a headless probe and a test file,
 documented in `docs/godot-adapter-mvp.md:53-189`.
 
-**But: there is no MCP tool that installs or applies a template.** Grep for
-`godot-templates` in `godot-projects.ts`, `mcp-tools.ts`, `shared/`, `gateway/` returns
-nothing. The documented flow is manual: the agent copies the file via
-`openmotion_godot_write_files` and wires it through the builder's `script` field. No
-template is selected automatically from a natural-language prompt; composition (e.g.
-quest-giver wiring dialogue + quest + inventory) is manual. Templates are reusable source,
-not a prompt→system pipeline. Known template limits: terrain generator produces **no
+**Update (2026-12-14): `openmotion_godot_apply_template` installs a template**
+byte-for-byte through the gated transaction (allowlisted `godot-templates/*.gd`/
+`*.gdshader`, recorded in the project inventory with SHA-256; a target holding
+different content is refused). The Maker planner also applies templates as part of
+its run sequence. Composition across templates (e.g. quest-giver wiring dialogue +
+quest + inventory) is still scaffold/planner wiring, not a general
+prompt→system composition engine. Known template limits: terrain generator produces **no
 collision**; navigator-3d follows paths on the horizontal plane only, no gravity.
 
-### 3.4 Multiplayer / MOBA (Batch 8) — web/JS only
+### 3.4 Multiplayer / MOBA (Batch 8) — web/JS rooms plus Godot ENet scaffold
 
 Rooms are Node WebSocket servers over a web game's `logic.js` (`game-projects.ts:2534-2760`,
 `rooms-server.ts`, binds `127.0.0.1`, default port 3001). **Local-only by design** (host +
@@ -261,6 +298,43 @@ simulation). `assertSinglePlayerAuthoring` forbids agent authoring of multiplaye
 277 built-in web game templates (`templates/games/`) + 3 kits (`arcade-2d`, `coop-3d`,
 `moba-5v5`) + vendor Three.js + Knight/Mage `.glb` characters. Creation is
 `GameBrief { prompt, genre, style, setting, multiplayer, orientation?, playableAd? }`
+
+**Genre coverage (OpenGame Maker, 2026-12-13):** prompt-only Godot
+briefs naming a genre synthesize that genre's playable core —
+platformer, shooter, racing, RPG, puzzle, survival, tower defense,
+runner, fighting, sports, horror (flashlight/battery, 5 pages,
+stalker frozen by the beam, sanity, exit gate) and roguelike
+(seeded dungeon floors, locked stairs, brute finale, permadeath)
+rhythm (four direction lanes, combo, Fever) and battle royale
+(11 bots, shrinking zone, loot, placement) and match-3 (7x7
+board, cascades, hint) and stealth (guards, vision cones,
+alert meter, intel) and strategy (lane RTS, gold economy,
+base destruction) and sandbox/crafting (harvest, crafting
+chain, shelter, hunger, wolves) and visual novel (branching
+dialog, choices, endings) and tycoon/idle (stalls, passive
+income, upgrades) and soulslike (stamina, dodge, estus,
+two-phase boss, souls) and metroidvania (ability gating,
+key, locked door) card/memory (pairs, peek) and basketball (shooting meter,
+defender) and sudoku (6x6, checks, hints), each with menu/HUD/touch+keyboard
+controls/pause/result/save and a win/lose or score condition —
+detected from Indonesian or English briefs or the declared `genre`
+field. Explicit MOBA/5v5 briefs keep the MOBA scaffold; non-combat
+briefs keep the explorer core; plain 2D briefs keep the 2D core.
+Genres without their own core (
+MMORPG,
+tycoon/simulation, card/board/idle, dating,
+metroidvania, soulslike, sudoku/tetris, non-basketball sports, unknown
+declared genres) degrade to the nearest playable core with the
+requested-vs-delivered genre labeled in plan warnings and the
+generated `README-MAKER.md` — no error, no generic scaffold claimed
+as the requested genre. Genre cores are 3D (side-view where
+applicable); a 2D genre brief gets the 3D core with the dimension
+change labeled. Web briefs map unrecognized genre/style/setting
+values to the nearest supported value (or omit style/setting) with
+labeled warnings instead of `INVALID_ARGUMENT`. Preview tasks map to
+genre systems only inside their genre; unmapped tasks stay labeled
+not executed. The deliverable remains a Godot project ZIP, not an
+APK/.exe.
 (`shared/game-contract.ts:35`) — `create()` copies the matching kit/starter and returns
 `{ game, agentInstruction }`; it does **not** LLM-generate content. This path has the only
 visual verification in the product: deterministic `simulate()`, headless-browser

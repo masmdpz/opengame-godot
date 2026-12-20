@@ -1,0 +1,90 @@
+# Build the Godot dedicated server (Linux x86_64) for deployment on a
+# VPS from a Maker Godot project ZIP. Manual dispatch only; same ZIP
+# source contract as build-game-apk.yml (public HTTPS or GitHub
+# release-asset API URL + SHA-256). Output artifact server.zip contains
+# game-server.x86_64 + .pck + run.sh + systemd unit + README-VPS.md.
+name: Build Game Server VPS (Maker)
+run-name: "Maker Server ${{ inputs.build-id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      project-zip-url:
+        description: "HTTPS URL of the Godot project ZIP"
+        required: true
+      project-sha256:
+        description: "Expected SHA-256 of the ZIP (empty to skip)"
+        required: false
+        default: ""
+      build-id:
+        description: "Correlation ID from OASIS backend"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_STATUS: "stable"
+
+jobs:
+  build-game-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Download and verify project ZIP
+        env:
+          ZIP_URL: ${{ inputs.project-zip-url }}
+          ZIP_SHA: ${{ inputs.project-sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$ZIP_URL" in
+            https://api.github.com/*)
+              curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$ZIP_URL" -o game.zip ;;
+            *)
+              curl -fL "$ZIP_URL" -o game.zip ;;
+          esac
+          if [ -n "$ZIP_SHA" ]; then echo "$ZIP_SHA  game.zip" | sha256sum -c -; fi
+          mkdir -p game-src && unzip -q game.zip -d game-src
+          PROJECT_FILE="$(find game-src -name project.godot | head -1)"
+          test -n "$PROJECT_FILE" || { echo "project.godot not found in ZIP"; exit 1; }
+          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
+
+      - name: Generate Linux Dedicated Server preset
+        run: node scripts/prepare-game-server-preset.mjs "$PROJECT_DIR"
+
+      - name: Install Godot editor and export templates
+        run: |
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-${GODOT_STATUS}"
+          curl -fL "$BASE/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64.zip" -o godot.zip
+          unzip -q godot.zip && chmod +x "Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64"
+          echo "GODOT_BIN=$PWD/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_linux.x86_64" >> "$GITHUB_ENV"
+          curl -fL "$BASE/Godot_v${GODOT_VERSION}-${GODOT_STATUS}_export_templates.tpz" -o templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}"
+          unzip -q templates.tpz -d templates-unzip
+          cp -r templates-unzip/templates/* "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}/"
+
+      - name: Export dedicated server and package deploy bundle
+        run: |
+          mkdir -p server-bundle
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --import || true
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-release "Linux Dedicated Server" "$GITHUB_WORKSPACE/server-bundle/game-server.x86_64"
+          chmod +x server-bundle/game-server.x86_64
+          if [ -d "$PROJECT_DIR/server" ]; then cp -f "$PROJECT_DIR/server/run.sh" "$PROJECT_DIR/server/game-server.service" "$PROJECT_DIR/server/README-VPS.md" server-bundle/ 2>/dev/null || true; fi
+          test -f server-bundle/run.sh || printf '#!/usr/bin/env bash\nset -euo pipefail\ncd "$(dirname "$0")"\nexec ./game-server.x86_64 --headless -- --server --port="${GAME_SERVER_PORT:-7777}"\n' > server-bundle/run.sh
+          chmod +x server-bundle/run.sh
+          ls -la server-bundle && (cd server-bundle && zip -r ../server.zip .)
+          sha256sum server.zip
+
+      - name: Upload server bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-server-vps
+          path: server.zip
+          if-no-files-found: error
+          retention-days: 30
